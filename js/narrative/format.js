@@ -6,7 +6,7 @@
 // старые истории читаются байт в байт как раньше (тест T1). Одно расширение – на один разбор.
 // Чистый модуль: без страницы и DOM.
 import { parseStory, sceneKey } from '../parser.js';
-import { parseEffect, parseCondition } from './rules.js';
+import { parseEffect, parseCondition, hasKey, badName } from './rules.js';
 
 export const FORMAT_VERSION = 2;
 
@@ -23,6 +23,10 @@ const VAR_NAME_RE = /^[а-яёa-z][а-яёa-z0-9_]*$/;
 const TRUST_HINT = 'В формате 2 доверие – обычное число: объявите «- доверие: у героев, 0–10, сначала 5» в блоке «Переменные:» и пишите «меняет: доверие Ник +1»';
 // Между [голосование …] и кнопками можно ставить только это
 const BEFORE_VOTE_OK = ['effect', 'sound', 'vibrate'];
+// Команды формата 2: в файле без «Формат: 2» к ошибке «Неизвестная команда» добавляется подсказка
+const V2_COMMANDS = ['погиб', 'погибла', 'телефон', 'воспоминание', 'голосование', 'концовка'];
+export const V2_HINT = ' – это команда формата 2: нужна строка «Формат: 2» в шапке';
+const BAD_NAME_MSG = (what, s) => `${what} нельзя назвать «${s}»: это служебное слово программы`;
 
 // Номер формата по шапке (строки до первой сцены «== … ==»): 2 – «Формат: 2», иначе 1
 export function detectFormat(text) {
@@ -55,16 +59,16 @@ export function decisionIds(sceneK, k, choice) {
     for (const f of (o.flags || []).concat(o.remember ? [o.remember] : [])) if (fl.indexOf(nfc(f)) < 0) fl.push(nfc(f));
     return idKey(sceneK) + '#' + k + ':' + idKey(o.target) + ':' + fl.sort().join('+');
   });
-  const count = {};
+  const count = Object.create(null);
   for (const x of raw) count[x] = (count[x] || 0) + 1;
   return raw.map((x, i) => (count[x] > 1 ? x + '~' + i : x));
 }
 
 const optDefaults = (o) => {
-  if (!('remember' in o)) o.remember = '';
-  if (!('effects' in o)) o.effects = [];
-  if (!('vote' in o)) o.vote = null;
-  if (!('code' in o)) o.code = '';
+  if (!hasKey(o, 'remember')) o.remember = '';
+  if (!hasKey(o, 'effects')) o.effects = [];
+  if (!hasKey(o, 'vote')) o.vote = null;
+  if (!hasKey(o, 'code')) o.code = '';
 };
 
 // format – номер формата, если он уже известен (detectFormat); без него расширение включается строкой «Формат: 2»
@@ -74,7 +78,7 @@ export function makeExt(format = 0) {
   let block = '';
   const vars = {};
   const flagList = [];
-  const flagLine = {};
+  const flagLine = Object.create(null);
   const beforeRaw = [];
   const own = []; // ошибки формата 2: { line, msg, code } – в finish уходят в общий список
   const report = (line, msg, code) => own.push({ line, msg, code: code || 'S1' });
@@ -86,7 +90,8 @@ export function makeExt(format = 0) {
     const name = m[1].trim().toLowerCase();
     if (!VAR_NAME_RE.test(name)) { report(ln, `Имя числа «${m[1].trim()}»: только буквы, цифры и «_», первая – буква`); return; }
     if (RESERVED.has(name)) { report(ln, `«${name}» – слово формата, так число назвать нельзя`); return; }
-    if (vars[name]) { report(ln, `Число «${name}» уже объявлено в строке ${vars[name].line}`); return; }
+    if (badName(name)) { report(ln, BAD_NAME_MSG('Число', name), 'V1'); return; }
+    if (hasKey(vars, name)) { report(ln, `Число «${name}» уже объявлено в строке ${vars[name].line}`); return; }
     // heroes – у кого это число: «у героев Ник, Вики, Дэн» – только у них; просто «у героев» – пусто здесь,
     // в finish станет списком всех из «Персонажи:», кроме «не в чате» (техзадание 11.9)
     const d = { per: '', heroes: [], min: null, max: null, start: null, line: ln };
@@ -113,6 +118,7 @@ export function makeExt(format = 0) {
       if (!f) continue;
       if (/\s/.test(f)) { report(ln, `Флаг «${f}»: в имени не должно быть пробелов (флаги – через запятую)`); continue; }
       if (RESERVED.has(f.toLowerCase())) { report(ln, `«${f}» – слово формата, так флаг назвать нельзя`); continue; }
+      if (badName(f)) { report(ln, BAD_NAME_MSG('Флаг', f), 'V1'); continue; }
       if (flagList.indexOf(f) < 0) { flagList.push(f); flagLine[f] = ln; }
     }
   }
@@ -171,16 +177,21 @@ export function makeExt(format = 0) {
         else if (opt.vote) report(ln, 'У этой кнопки уже есть «голосование:»');
         else opt.vote = { id: 'v' + vm[1].slice(1), canon: !!vm[2] };
       } else if (!/^[\wа-яё.-]+$/i.test(v)) report(ln, 'Код решения – одно слово: буквы, цифры, «_», «.», «-»');
+      else if (badName(v)) report(ln, BAD_NAME_MSG('Код решения', v), 'V1');
       else if (opt.code) report(ln, 'У этой кнопки уже есть «код:»');
       else opt.code = v;
       return true;
     },
 
     // команда в квадратных скобках: узел сцены, null (ошибка уже записана) или undefined (не наша – как раньше)
-    command(cmd, arg, ln) {
-      if (!active) return undefined;
+    command(cmd, arg, ln, err) {
+      if (!active) {
+        // файл без «Формат: 2», а команда – из формата 2: та же ошибка парсера, но с подсказкой
+        if (err && V2_COMMANDS.indexOf(cmd) >= 0) { err(ln, `Неизвестная команда «[${cmd}]»` + V2_HINT); return null; }
+        return undefined;
+      }
       const who = arg.trim();
-      if (vars[cmd]) {
+      if (hasKey(vars, cmd)) {
         const r = parseEffect(cmd + ' ' + arg, decl);
         if (r.error) { report(ln, r.error, r.code); return null; }
         return Object.assign({ t: 'var' }, r.effect, { line: ln });
@@ -237,7 +248,7 @@ export function makeExt(format = 0) {
 
       const chars = new Set(story.charOrder.filter((n) => story.characters[n].declared));
       const flags = new Set(flagList);
-      for (const f of flagList) if (vars[f.toLowerCase()]) report(flagLine[f], `«${f}» – и флаг, и число: назовите по-разному`, 'V1');
+      for (const f of flagList) if (hasKey(vars, f.toLowerCase())) report(flagLine[f], `«${f}» – и флаг, и число: назовите по-разному`, 'V1');
       for (const n of story.charOrder) {
         if (OPTION_KEYS.indexOf(n.toLowerCase()) >= 0) report(0, `Героя «${n}» зовут как уточнение кнопки – его сообщение после кнопки прочитается как уточнение`, 'G4');
       }
@@ -258,7 +269,7 @@ export function makeExt(format = 0) {
       // число «у героев» – только у своих героев
       const needVarWho = (v, who, ln) => {
         if (!who || !needChar(who, ln)) return;
-        const d = vars[v];
+        const d = hasKey(vars, v) ? vars[v] : null;
         if (d && d.per === 'char' && d.heroes.indexOf(who) < 0) report(ln, `У героя «${who}» нет числа «${v}» (оно у: ${d.heroes.join(', ') || 'никого'})`, 'V1');
       };
       const needFlag = (f, ln) => {
@@ -282,20 +293,23 @@ export function makeExt(format = 0) {
           default: break; // 'invalid' – ошибка уже записана
         }
       };
-      const checkNode = (n) => {
+      const checkNode = (n0) => {
+        // «если а: если б: …» – вложенные условия обходим циклом, не рекурсией
+        let n = n0;
+        while (n && n.t === 'cond') { checkCond(n.cond, n.line); n = n.node; }
+        if (!n) return;
         switch (n.t) {
           case 'var': needVarWho(n.var, n.who, n.line); break;
           case 'kill': case 'phone': needChar(n.who, n.line); break;
           case 'flag': needFlag(n.name, n.line); break;
           case 'trust': report(n.line, TRUST_HINT, 'V4'); break;
           case 'jump': if (n.cond) checkCond(n.cond, n.line); break;
-          case 'cond': checkCond(n.cond, n.line); checkNode(n.node); break;
           default: break;
         }
       };
       story.before.forEach((e, i) => needEffect(e, beforeLines[i]));
 
-      const codes = {}, votes = {};
+      const codes = Object.create(null), votes = Object.create(null);
       for (const key of story.sceneOrder) {
         const items = story.scenes[key].items;
         let k = 0;
@@ -310,7 +324,7 @@ export function makeExt(format = 0) {
             else report(n.line, '[голосование …] ставится прямо перед кнопками выбора (между ними – только эффекты, звуки, вибрация)');
           }
           if (n.t !== 'choice') return;
-          if (!('vote' in n)) n.vote = null;
+          if (!hasKey(n, 'vote')) n.vote = null;
           for (const o of n.options) {
             optDefaults(o);
             if (o.trust && o.trust.length) report(o.line, TRUST_HINT, 'V4');

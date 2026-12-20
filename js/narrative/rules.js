@@ -7,15 +7,22 @@
 // Ключ числа в состоянии: 'страх:Вики' (у каждого героя своё) или 'уровень' (одно на историю)
 export const varKey = (name, who) => (who ? name + ':' + who : name);
 
+// Своё поле объекта, без унаследованных: флаг «toString» или число «constructor» не должны читаться как есть
+// (проверка безопасности 20.12.2026). Object.hasOwn нет на старых iPhone.
+export const hasKey = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
+// Служебные имена объектов JS (__proto__, constructor, toString…): так нельзя звать героя, число, флаг и код решения
+export const BAD_NAMES = Object.getOwnPropertyNames(Object.prototype).concat(['__proto__', 'constructor', 'prototype']);
+export const badName = (s) => BAD_NAMES.indexOf(s) >= 0;
+
 // Число в пределах объявления «0–10»
 export function clampVar(story, name, value) {
-  const d = story && story.vars ? story.vars[name] : null;
+  const d = story && hasKey(story.vars, name) ? story.vars[name] : null;
   const v = Math.round(Number(value) || 0);
   return d ? Math.max(d.min, Math.min(d.max, v)) : v;
 }
 
-const startOf = (story, name) => (story && story.vars && story.vars[name] ? story.vars[name].start : 0);
-const isAlive = (state, who) => !(state.chars && state.chars[who] && state.chars[who].alive === false);
+const startOf = (story, name) => (story && hasKey(story.vars, name) ? story.vars[name].start : 0);
+const isAlive = (state, who) => !(hasKey(state.chars, who) && state.chars[who] && state.chars[who].alive === false);
 const OPS = ['>=', '<=', '>', '<', '='];
 function compare(a, op, b) {
   switch (op) {
@@ -35,7 +42,7 @@ export const EFFECTS = {
   add: {
     apply(state, e, story) {
       const k = varKey(e.var, e.who);
-      const old = k in state.vars ? state.vars[k] : startOf(story, e.var);
+      const old = hasKey(state.vars, k) ? state.vars[k] : startOf(story, e.var);
       state.vars[k] = clampVar(story, e.var, old + e.value);
       return state.vars[k] !== old;
     },
@@ -74,7 +81,7 @@ export const CONDITIONS = {
   var: {
     test(state, c, story) {
       const k = varKey(c.var, c.who);
-      return compare(k in state.vars ? state.vars[k] : startOf(story, c.var), c.op, c.value);
+      return compare(hasKey(state.vars, k) ? state.vars[k] : startOf(story, c.var), c.op, c.value);
     },
     reads: (c) => ['var:' + varKey(c.var, c.who)],
     label: (c) => c.var + whoPart(c) + ' ' + c.op + ' ' + c.value,
@@ -91,7 +98,12 @@ export const CONDITIONS = {
   },
   and: {
     test: (state, c, story) => c.parts.every((p) => testCondition(state, p, story)),
-    reads: (c) => [].concat(...c.parts.map(readsOf)),
+    reads(c) {
+      // одним списком, без spread и concat в цикле: частей может быть очень много
+      const all = [];
+      for (const p of c.parts) for (const x of readsOf(p)) all.push(x);
+      return all;
+    },
     label: (c) => c.parts.map(labelOf).join(' и '),
   },
 };
@@ -99,17 +111,20 @@ export const CONDITIONS = {
 // Вид действия: у строки сцены [погиб …] – t 'kill', у остальных – op
 const effOp = (e) => e.op || (e.t === 'kill' ? 'kill' : '');
 
+const effDef = (e) => (hasKey(EFFECTS, effOp(e)) ? EFFECTS[effOp(e)] : null);
+const condDef = (c) => (hasKey(CONDITIONS, c.type) ? CONDITIONS[c.type] : null);
+
 export function applyEffect(state, e, story) {
-  const def = EFFECTS[effOp(e)];
+  const def = effDef(e);
   return def ? def.apply(state, e, story) : false;
 }
 
 // Условие любого вида, в том числе старые «флаг» / «не флаг» внутри «и» и «не»
 export function testCondition(state, c, story) {
   if (!c) return true;
-  const def = CONDITIONS[c.type];
+  const def = condDef(c);
   if (def) return def.test(state, c, story);
-  if (c.type === 'flag') return !!(state.flags && state.flags[c.name]) !== !!c.neg;
+  if (c.type === 'flag') return !!(hasKey(state.flags, c.name) && state.flags[c.name]) !== !!c.neg;
   return false; // 'invalid' – строка с ошибкой разбора
 }
 
@@ -117,14 +132,14 @@ export function testCondition(state, c, story) {
 export function readsOf(x) {
   if (!x) return [];
   if (x.type) {
-    if (CONDITIONS[x.type]) return CONDITIONS[x.type].reads(x);
+    if (condDef(x)) return condDef(x).reads(x);
     return x.type === 'flag' ? ['flag:' + x.name] : [];
   }
-  const def = EFFECTS[effOp(x)];
+  const def = effDef(x);
   return def ? def.reads(x) : [];
 }
 export function writesOf(x) {
-  const def = x && !x.type ? EFFECTS[effOp(x)] : null;
+  const def = x && !x.type ? effDef(x) : null;
   return def ? def.writes(x) : [];
 }
 
@@ -132,11 +147,11 @@ export function writesOf(x) {
 export function labelOf(x) {
   if (!x) return '';
   if (x.type) {
-    if (CONDITIONS[x.type]) return CONDITIONS[x.type].label(x);
+    if (condDef(x)) return condDef(x).label(x);
     if (x.type === 'flag') return (x.neg ? 'не ' : '') + x.name;
     return x.text || '';
   }
-  const def = EFFECTS[effOp(x)];
+  const def = effDef(x);
   return def ? def.label(x) : '';
 }
 
@@ -154,7 +169,7 @@ export function parseEffect(text, decl) {
   m = s.match(VAR_EFFECT_RE);
   if (!m) return { error: `Не понял «${s}»: нужно «страх Вики +2», «страх Вики = 5» или «погибла Вики»`, code: 'S1' };
   const name = m[1].toLowerCase();
-  const d = decl && decl.vars ? decl.vars[name] : null;
+  const d = decl && hasKey(decl.vars, name) ? decl.vars[name] : null;
   if (!d) {
     if (name === 'доверие') return { error: TRUST_HINT, code: 'V4' };
     return { error: `Нет числа «${m[1]}»: его нужно объявить в блоке «Переменные:»`, code: 'V1' };
@@ -189,16 +204,21 @@ const OP_RE = '(>=|<=|>|<|=)';
 const ALIVE_COUNT_RE = new RegExp('^живы\\s*' + OP_RE + '\\s*(\\d+)\\s+из\\s+(.+)$', 'i');
 const VAR_COND_RE = new RegExp('^(\\S+)(?:\\s+(.+?))?\\s*' + OP_RE + '\\s*(-?\\d+)$');
 
+// «не не жив Вики»: все «не» в начале снимаем сразу и считаем (чётное число – условие как есть).
+// Без рекурсии: глубину не задаёт текст истории (тысячи «не» не уронят стек – проверка 20.12.2026)
 function condAtom(s, decl) {
   s = s.trim();
-  let m = s.match(/^не\s+(.+)$/i);
-  if (m) {
-    const inner = condAtom(m[1], decl);
-    if (inner.error) return inner;
-    if (inner.cond.type === 'flag') return { cond: { type: 'flag', name: inner.cond.name, neg: !inner.cond.neg } };
-    return { cond: { type: 'not', c: inner.cond } };
-  }
-  m = s.match(/^(жив|жива)\s+(.+)$/i);
+  const nm = s.match(/^((?:не\s+)+)(\S.*)$/i);
+  if (!nm) return condBase(s, decl);
+  const neg = nm[1].trim().split(/\s+/).length % 2 === 1;
+  const inner = condBase(nm[2].trim(), decl);
+  if (inner.error || !neg) return inner;
+  if (inner.cond.type === 'flag') return { cond: { type: 'flag', name: inner.cond.name, neg: !inner.cond.neg } };
+  return { cond: { type: 'not', c: inner.cond } };
+}
+
+function condBase(s, decl) {
+  let m = s.match(/^(жив|жива)\s+(.+)$/i);
   if (m) return { cond: { type: 'alive', who: m[2].trim() } };
   m = s.match(/^(погиб|погибла)\s+(.+)$/i);
   if (m) return { cond: { type: 'dead', who: m[2].trim() } };
@@ -211,7 +231,7 @@ function condAtom(s, decl) {
   m = s.match(VAR_COND_RE);
   if (m && OPS.indexOf(m[3]) >= 0) {
     const name = m[1].toLowerCase();
-    const d = decl && decl.vars ? decl.vars[name] : null;
+    const d = decl && hasKey(decl.vars, name) ? decl.vars[name] : null;
     if (!d) {
       if (name === 'доверие') return { error: TRUST_HINT, code: 'V4' };
       return { error: `Нет числа «${m[1]}»: его нужно объявить в блоке «Переменные:»`, code: 'V1' };
