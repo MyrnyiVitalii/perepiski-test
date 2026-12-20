@@ -7,7 +7,7 @@
 // Чистый модуль: без страницы и DOM; его зовут проверить_сюжет.mjs и проверить_приложение.mjs.
 import { StoryRunner } from './runner.js';
 import { hasKey, readsOf } from './rules.js';
-import { LETTERS, VOTES_SCHEMA, letterIndex, parseVotesFile, voteResult, voteId } from './votes.js';
+import { LETTERS, VOTES_SCHEMA, letterIndex, parseVotesFile, voteResult, voteId, voteProblem } from './votes.js';
 
 const MAX_CHOICES_ON_PATH = 200; // больше кнопок на одном пути – значит, круг без выхода (S5)
 const MAX_STATES = 20000;        // предел разных развилок на одну серию: дальше – предупреждение, а не зависание
@@ -177,9 +177,13 @@ function endRule(ctx, end, w) {
 }
 
 // Кусок пути до развилки или до конца. Ответ: { kind: 'fork', ch } | { kind: 'end', end } | { kind: 'error' }
+// Срок проверки смотрим и внутри длинного куска без кнопок (каждые 1024 шага): иначе круг без кнопок шёл бы
+// 100 000 шагов на каждое начало. Сцена, в которой путь уже не кончился (круг), второй раз не проходится
 function advance(story, run, w, ctx) {
   for (let guard = 0; guard < 100000; guard++) {
     const s = run.state;
+    if ((guard & 1023) === 1023 && overBudget(ctx, 0)) return { kind: 'error' };
+    if (ctx.loops.has(s.scene)) return { kind: 'error' };
     ctx.visited.add(s.scene); // и пустая сцена, в которой observer ничего не видит
     if (s.voteAt) return { kind: 'end', end: finish(run, w, 'vote') };
     if (s.ended !== null) {
@@ -196,7 +200,10 @@ function advance(story, run, w, ctx) {
     if (ch) return { kind: 'fork', ch };
     run.step();
   }
-  ctx.add('S5', 'E', ctx.file, 0, 'Путь не кончается – похоже на круг');
+  const at = run.state.scene;
+  ctx.loops.add(at);
+  const sc = hasKey(story.scenes, at) ? story.scenes[at] : null;
+  ctx.add('S5', 'E', ctx.file, sc ? sc.line : 0, 'Путь не кончается – похоже на круг' + (sc ? ` (сцена «${sc.name}»)` : ''));
   return { kind: 'error' };
 }
 
@@ -350,7 +357,7 @@ function nodesOf(story) {
 const digitOf = (letter) => { const i = letterIndex(letter); return i >= 0 ? LETTERS[i].digit : '?'; };
 
 // P4 и P6 у одного выбора-повтора (у кнопок «голосование: vN <номер>»). known – голосования сериала: код → кнопок
-function replayRules(n, story, file, add, known, votes) {
+function replayRules(n, story, file, add, known, votes, raw) {
   const opts = n.options;
   if (opts.length < 2) add('P4', 'E', file, n.line, 'Повтор голосования из одной кнопки: нужны кнопки всех вариантов голосования');
   const ids = [];
@@ -363,12 +370,12 @@ function replayRules(n, story, file, add, known, votes) {
   let canon = null;
   for (const o of opts) {
     if (!o.vote) continue;
-    const v = o.vote;
-    if (!v.letter) add('P4', 'E', file, o.line, `Нет номера варианта: нужно «голосование: ${v.id} 2 канон» или «голосование: ${v.id} 1» (цифра – место варианта в голосовании прошлой серии, 1 – первая кнопка)`);
-    else if (hasKey(seen, v.letter)) add('P4', 'E', file, o.line, `Номер ${digitOf(v.letter)} уже у кнопки в строке ${seen[v.letter]}: у каждого варианта голосования одна кнопка`);
-    else seen[v.letter] = o.line;
+    const v = o.vote, vl = o.voteLine || o.line; // строка «голосование:» (format.js), иначе строка кнопки
+    if (!v.letter) add('P4', 'E', file, vl, `Нет номера варианта: нужно «голосование: ${v.id} 2 канон» или «голосование: ${v.id} 1» (цифра – место варианта в голосовании прошлой серии, 1 – первая кнопка)`);
+    else if (hasKey(seen, v.letter)) add('P4', 'E', file, vl, `Номер ${digitOf(v.letter)} уже у кнопки в строке ${seen[v.letter]}: у каждого варианта голосования одна кнопка`);
+    else seen[v.letter] = vl;
     if (!v.canon) continue;
-    if (canon) add('P4', 'E', file, o.line, `Второй «канон» (первый – в строке ${canon.line}): канон один`);
+    if (canon) add('P4', 'E', file, vl, `Второй «канон» (первый – в строке ${canon.voteLine || canon.line}): канон один`);
     else canon = o;
   }
   if (!canon) add('P4', 'E', file, n.line, 'Нет «канон»: у одной кнопки повтора должно быть «канон» – по ней идёт сюжет');
@@ -377,13 +384,16 @@ function replayRules(n, story, file, add, known, votes) {
   // P6: канон – как утверждённый итог (только если итоги переданы: проверить_сюжет.mjs --голоса, проверить_приложение.mjs)
   if (votes && canon && canon.vote.letter) {
     const r = voteResult(votes, story.series, id);
-    if (!r) add('P6', 'W', file, n.line, `Нет утверждённого итога голосования ${id}: «канон» не с чем сравнить (при публикации – ошибка)`);
+    // файл есть, а итога нет: сказать почему (чужая schema, черновик, против большинства …) – QA C15
+    const why = r ? '' : voteProblem(raw, story.series, id);
+    if (!r && why) add('P6', 'W', file, n.line, `votes.json: итог ${id} не принят (${why}) – как будто итога нет, «канон» не с чем сравнить (при публикации – ошибка)`);
+    else if (!r) add('P6', 'W', file, n.line, `Нет утверждённого итога голосования ${id}: «канон» не с чем сравнить (при публикации – ошибка)`);
     else if (r.letter !== canon.vote.letter) add('P6', 'E', file, canon.line, `«канон» – вариант ${digitOf(canon.vote.letter)}, а зрители выбрали ${r.digit} («${r.label}»): канон должен совпадать с итогом голосования`);
   }
   const k = known.get(id) || 0;
   if (!k) return; // голосования нет в проверяемых сериях (или кнопки к нему не привязались – это уже S1)
   for (const o of opts) {
-    if (o.vote && o.vote.letter && letterIndex(o.vote.letter) >= k) add('P4', 'E', file, o.line, `В голосовании ${id} только ${k} варианта – номера ${digitOf(o.vote.letter)} в нём нет`);
+    if (o.vote && o.vote.letter && letterIndex(o.vote.letter) >= k) add('P4', 'E', file, o.voteLine || o.line, `В голосовании ${id} только ${k} варианта – номера ${digitOf(o.vote.letter)} в нём нет`);
   }
   for (let j = 0; j < k && j < LETTERS.length; j++) {
     if (!hasKey(seen, LETTERS[j].letter)) add('P4', 'E', file, n.line, `Нет кнопки с номером ${LETTERS[j].digit} (вариант ${LETTERS[j].digit} голосования ${id})`);
@@ -394,7 +404,7 @@ function replayRules(n, story, file, add, known, votes) {
 // Серия N+1 после серии N с голосованием vN: первый выбор – повтор vN, перед ним [итог vN] (иначе предупреждение).
 // Код голосования – только v1…v999 без нуля впереди (votes.js → voteId): иначе свой выбор зрителя не сохранить
 // и итог не найти
-function voteRules(eps, add, votes) {
+function voteRules(eps, add, votes, raw) {
   const known = new Map(); // код голосования → кнопок в нём (0 – кнопки к [голосование] не привязались)
   for (const ep of eps) {
     if (ep.story.format !== 2) continue;
@@ -410,9 +420,9 @@ function voteRules(eps, add, votes) {
     const all = nodesOf(story);
     for (const n of all) {
       if (n.t === 'vote' || n.t === 'result') badId(n.id, file, n.line);
-      if (n.t === 'choice') for (const o of n.options) if (o.vote) badId(o.vote.id, file, o.line);
+      if (n.t === 'choice') for (const o of n.options) if (o.vote) badId(o.vote.id, file, o.voteLine || o.line);
       if (n.t === 'result' && !known.has(n.id)) add('P4', 'W', file, n.line, `[итог ${n.id}]: голосования ${n.id} нет ни в одной проверенной серии сериала – опечатка?`);
-      if (n.t === 'choice' && n.options.some((o) => o.vote)) replayRules(n, story, file, add, known, votes);
+      if (n.t === 'choice' && n.options.some((o) => o.vote)) replayRules(n, story, file, add, known, votes, raw);
     }
     const prev = i > 0 ? eps[i - 1] : null;
     if (!prev || prev.story.format !== 2) return;
@@ -430,10 +440,15 @@ function voteRules(eps, add, votes) {
   });
 }
 
-// Числа, которые читают условия серий (для выборки начал): 'страх:Вики', 'уровень'
-function numbersRead(eps) {
-  const out = new Set();
-  const take = (c) => { for (const r of readsOf(c)) if (r.startsWith('var:')) out.add(r.slice(4)); };
+// Что читают условия серий (для выборки начал): числа 'страх:Вики', 'уровень' и флаги. { nums, flags }
+function readsFor(eps) {
+  const out = new Set(), fl = new Set();
+  const take = (c) => {
+    for (const r of readsOf(c)) {
+      if (r.startsWith('var:')) out.add(r.slice(4));
+      else if (r.startsWith('flag:')) fl.add(r.slice(5));
+    }
+  };
   for (const ep of eps) {
     if (ep.story.format !== 2) continue;
     for (const key of ep.story.sceneOrder) {
@@ -444,7 +459,7 @@ function numbersRead(eps) {
       }
     }
   }
-  return [...out].sort();
+  return { nums: [...out].sort(), flags: [...fl].sort() };
 }
 
 // Зерно выборки – от имени сериала (FNV-1a), случайные числа по зерну (mulberry32): тот же сериал – та же выборка
@@ -463,10 +478,13 @@ function random(seed) {
   };
 }
 
-// Выборка начал: всегда «без переноса» и начала с самым малым и самым большим значением каждого читаемого числа,
-// остальное – по зерну до max. Порядок – как в списке начал
-function sampleStarts(starts, max, seed, nums, story) {
+// Выборка начал: всегда «без переноса»; начала с самым малым и самым большим значением каждого читаемого числа;
+// для каждого читаемого флага – начало, где он стоит, а других стоит меньше всего (флаг «один»), и где его нет,
+// а других больше всего (QA C15: ловушка на сочетание флагов); начала с наибольшим и наименьшим числом флагов;
+// остальное – по зерну до max. Порядок – как в списке начал. Все сочетания этим не покрыть – S6 так и говорит
+function sampleStarts(starts, max, seed, reads, story) {
   const pick = new Set([0]);
+  const nums = reads.nums, flags = reads.flags;
   const val = (st, k) => {
     if (hasKey(st.carry.vars, k)) return st.carry.vars[k];
     const name = k.split(':')[0];
@@ -482,6 +500,22 @@ function sampleStarts(starts, max, seed, nums, story) {
     });
     if (lo >= 0) pick.add(lo);
     if (hi >= 0) pick.add(hi);
+  }
+  if (flags.length) {
+    const on = (st, f) => !!(st.carry.flags && hasKey(st.carry.flags, f) && st.carry.flags[f]);
+    const count = starts.map((st) => (st.carry ? flags.filter((f) => on(st, f)).length : -1));
+    const best = (ok, better) => {
+      let b = -1;
+      starts.forEach((st, j) => { if (st.carry && ok(st) && (b < 0 || better(count[j], count[b]))) b = j; });
+      if (b >= 0) pick.add(b);
+    };
+    const fewer = (x, y) => x < y, more = (x, y) => x > y;
+    best(() => true, more);
+    best(() => true, fewer);
+    for (const f of flags) {
+      best((st) => on(st, f), fewer);
+      best((st) => !on(st, f), more);
+    }
   }
   const rest = [];
   for (let j = 1; j < starts.length; j++) if (!pick.has(j)) rest.push(j);
@@ -536,8 +570,9 @@ export function analyzeSeries(episodes, opts = {}) {
   const max = opts.maxStates > 0 ? opts.maxStates : MAX_STATES, ms = opts.maxMs > 0 ? opts.maxMs : MAX_MS;
   const maxStarts = opts.maxStarts > 0 ? opts.maxStarts : MAX_STARTS;
   const v = opts.votes;
-  const votes = v && typeof v === 'object' && !Array.isArray(v)
-    ? parseVotesFile(v.schema === VOTES_SCHEMA && v.votes && typeof v.votes === 'object' ? v : { schema: VOTES_SCHEMA, votes: v }) : null;
+  // файл целиком (есть schema – даже чужая: тогда итогов нет, и P6 скажет почему) или уже разобранный ответ
+  const raw = v && typeof v === 'object' && !Array.isArray(v) ? (hasKey(v, 'schema') ? v : { schema: VOTES_SCHEMA, votes: v }) : null;
+  const votes = raw ? parseVotesFile(raw) : null;
   const budget = { states: 0, max, ms, deadline: Date.now() + ms, stopped: false };
   const keyset = new Set();
   const add = (code, sev, file, line, msg) => {
@@ -576,7 +611,7 @@ export function analyzeSeries(episodes, opts = {}) {
     for (const f of ep.story.flagList || []) if (!uses[i].reads.has(f) && !uses[i].writes.has(f)) add('V2', 'W', ep.file, 0, `Флаг «${f}» объявлен, но в серии не используется`);
   });
   // P4, P6: повтор голосования прошлой серии, [итог vN]
-  voteRules(eps, add, votes);
+  voteRules(eps, add, votes, raw);
   const seed = seedOf(String(eps.length ? eps[0].story.series || eps[0].file : '').normalize('NFC').trim().toLowerCase());
 
   // пути: серия n+1 – от каждого разного конца серии n и без переноса («До серии»)
@@ -591,20 +626,21 @@ export function analyzeSeries(episodes, opts = {}) {
     if (budget.stopped) { stats.episodes.push({ file: ep.file, paths: 0, ends: 0, starts: 0, startsAll: starts.length, stopped: true }); return; }
     // серия с концовками (последняя): каждый путь – к [концовка хорошая|плохая] (N1)
     const final = story.sceneOrder.some((k) => story.scenes[k].items.some((n) => { const x = inner(n); return x && x.t === 'end' && x.kind; }));
-    const ctx = { file: ep.file, add, visited: new Set(), graph: g, memo: new Map(), s3: new Set(), crashed: new Set(), budget, final, n1: new Set() };
+    const ctx = { file: ep.file, add, visited: new Set(), graph: g, memo: new Map(), s3: new Set(), crashed: new Set(), budget, final, n1: new Set(), loops: new Set() };
     budget.states = 0; // предел развилок – на каждую серию свой
     const t0 = Date.now();
     // предел начал: больше maxStarts – выборка по зерну (S6)
     let list = starts;
     if (starts.length > maxStarts) {
-      list = sampleStarts(starts, maxStarts, seed, numbersRead(eps.slice(i)), story);
-      add('S6', 'W', ep.file, 0, `Проверены ${list.length} из ${starts.length} начал серии ${story.episode || i + 1} (выборка, зерно ${seed})`);
+      list = sampleStarts(starts, maxStarts, seed, readsFor(eps.slice(i)), story);
+      add('S6', 'W', ep.file, 0, `Проверены ${list.length} из ${starts.length} начал серии ${story.episode || i + 1} – не все сочетания флагов и чисел проверены (выборка: «без переноса», крайние значения чисел, каждый флаг с ним и без него; зерно ${seed})`);
     }
     let paths = 0;
     const next = new Map();
     const lines = new Set();
     const reached = []; // N1: { carry, kinds } по каждому началу
     for (const st of list) {
+      if (overBudget(ctx, 0)) break; // срок вышел – следующие начала не проходим
       const r = enumerate(story, st, ctx);
       reached.push({ carry: !!st.carry, kinds: r.kinds });
       paths += r.paths;

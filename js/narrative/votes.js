@@ -27,12 +27,14 @@ const isCount = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) ===
 
 // Подпись варианта для экрана: управляющие знаки (и U+0080–U+009F, в том числе U+0085) – пробел, знаки смены
 // направления текста (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C) и невидимые (U+200B, U+200C, U+FEFF,
-// U+00AD, U+034F, U+115F, U+1160, U+17B4, U+17B5, U+180E, U+2060–U+2064, U+3164, U+FFA0, U+FFFC) – убираются,
-// пробелы схлопнуты, не длиннее 80. U+200D оставлен: из него собраны эмодзи. Не строка – ''
+// U+00AD, U+034F, U+115F, U+1160, U+17B4, U+17B5, U+180E, U+2060–U+2064, U+3164, U+FFA0, U+FFFC, U+2800, U+1D159,
+// U+1D173–U+1D17A, теги U+E0000–U+E007F) – убираются, пробелы схлопнуты, не длиннее 80. U+200D оставлен: из него
+// собраны эмодзи. Знаки за U+FFFF – парами (без флага u). Не строка – ''
 export function cleanLabel(x) {
   if (typeof x !== 'string') return '';
   return x.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
-    .replace(/[\u200b\u200c\u200e\u200f\u061c\ufeff\u202a-\u202e\u2066-\u2069\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u2060-\u2064\u3164\uffa0\ufffc]/g, '')
+    .replace(/[\u200b\u200c\u200e\u200f\u061c\ufeff\u202a-\u202e\u2066-\u2069\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u2060-\u2064\u3164\uffa0\ufffc\u2800]/g, '')
+    .replace(/\udb40[\udc00-\udc7f]|\ud834[\udd59\udd73-\udd7a]/g, '')
     .replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
 }
 
@@ -78,22 +80,32 @@ export function voteId(s) {
   return m ? 'v' + m[1] : '';
 }
 
-// Одна запись голосования из файла → проверенная копия или null. Черновик (draft) – только в тестовом режиме
-function cleanEntry(e, test) {
-  if (!isObj(e)) return null;
-  if (hasKey(e, 'draft') && e.draft !== false && !test) return null;
+// Почему запись голосования не годится: '' – годится, иначе причина словами (без текста из файла).
+// Черновик (draft) годится только в тестовом режиме
+function entryProblem(e, test) {
+  if (!isObj(e)) return 'запись не объект';
+  if (hasKey(e, 'draft') && e.draft !== false && !test) return 'черновик (draft), не утверждена';
   const opts = e.options;
-  if (!Array.isArray(opts) || opts.length < 2 || opts.length > LETTERS.length) return null;
-  if (!opts.every((x) => cleanLabel(x))) return null;
+  if (!Array.isArray(opts) || opts.length < 2 || opts.length > LETTERS.length) return 'вариантов не 2–4';
+  if (!opts.every((x) => cleanLabel(x))) return 'у варианта пустая подпись';
   const total = e.total;
-  if (!Array.isArray(total) || total.length !== opts.length || !total.every(isCount)) return null;
+  if (!Array.isArray(total) || total.length !== opts.length || !total.every(isCount)) return 'голоса – не целые числа ≥ 0 по одному на вариант';
   let result = -1;
   for (let i = 0; i < opts.length; i++) if (e.result === LETTERS[i].letter) result = i;
-  if (result < 0) return null;
+  if (result < 0) return 'итог – не буква одного из вариантов';
   // итог против большинства (не самая большая сторона и не ничья) при 10 голосах и больше – такой записи быть не может:
   // как будто итога нет. Меньше 10 голосов – выбор автора канала (--выбор), он может быть и против большинства
   const sum = total.reduce((a, b) => a + b, 0);
-  if (sum >= FEW_VOTES && total[result] < Math.max.apply(null, total)) return null;
+  if (sum >= FEW_VOTES && total[result] < Math.max.apply(null, total)) return `итог против большинства при ${FEW_VOTES} голосах и больше`;
+  return '';
+}
+
+// Одна запись голосования из файла → проверенная копия или null
+function cleanEntry(e, test) {
+  if (entryProblem(e, test)) return null;
+  const opts = e.options, total = e.total;
+  let result = -1;
+  for (let i = 0; i < opts.length; i++) if (e.result === LETTERS[i].letter) result = i;
   return {
     episode: isCount(e.episode) && e.episode >= 1 && e.episode <= 999 ? e.episode : 0,
     rev: isCount(e.rev) && e.rev >= 1 ? e.rev : 1,
@@ -159,4 +171,29 @@ export function voteResult(votes, series, id) {
     percent: pc[index],
     percents: pc,
   };
+}
+
+// Для проверки сюжета (P6): почему у сериала нет итога vN, хотя файл есть. '' – в файле такой записи нет или итог
+// читается; иначе причина словами: чужая schema, запись не годится (черновик, против большинства …). Текст из файла
+// в ответ не попадает
+export function voteProblem(input, series, id, opts) {
+  let o = input;
+  if (typeof input === 'string') {
+    try { o = JSON.parse(input); } catch (e) { return 'файл не JSON'; }
+  }
+  if (!isObj(o)) return 'файл не объект';
+  if (o.schema !== VOTES_SCHEMA) return `schema ${typeof o.schema === 'number' && isFinite(o.schema) ? o.schema : 'не число'}, а нужна ${VOTES_SCHEMA} – файл не читается`;
+  if (!isObj(o.votes)) return 'в файле нет votes';
+  const key = seriesKey(series), vid = voteId(id);
+  if (!key || !vid) return '';
+  for (const s of Object.keys(o.votes)) {
+    if (seriesKey(s) !== key || !isObj(o.votes[s])) continue;
+    for (const k of Object.keys(o.votes[s])) {
+      if (voteId(k) !== vid) continue;
+      const why = entryProblem(o.votes[s][k], !!(opts && opts.test));
+      if (why) return why;
+      return voteResult(parseVotesFile(o, opts), series, id) ? '' : 'запись не прочиталась (больше 50 сериалов или голосований, или ключ повторяется)';
+    }
+  }
+  return '';
 }

@@ -199,7 +199,10 @@ export function makeExt(format = 0) {
         const vm = v.match(/^([vв]\d+)(?:\s+([1-4абвгabcd]))?(?:\s+(канон))?$/i);
         if (!vm) report(ln, 'Нужно «голосование: v1 2 канон» или «голосование: v1 1» (цифра – место варианта в голосовании прошлой серии, 1 – первая кнопка)');
         else if (opt.vote) report(ln, 'У этой кнопки уже есть «голосование:»');
-        else opt.vote = { id: 'v' + vm[1].slice(1), letter: vm[2] ? LETTERS[letterIndex(vm[2])].letter : '', canon: !!vm[3] };
+        else {
+          opt.vote = { id: 'v' + vm[1].slice(1), letter: vm[2] ? LETTERS[letterIndex(vm[2])].letter : '', canon: !!vm[3] };
+          opt.voteLine = ln; // строка «голосование:» – для ошибок проверки сюжета (P4)
+        }
       } else if (!/^[\wа-яё.-]+$/i.test(v)) report(ln, 'Код решения – одно слово: буквы, цифры, «_», «.», «-»');
       else if (badName(v)) report(ln, BAD_NAME_MSG('Код решения', v), 'V1');
       else if (opt.code) report(ln, 'У этой кнопки уже есть «код:»');
