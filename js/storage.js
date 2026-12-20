@@ -1,10 +1,18 @@
 // Хранение на телефоне (IndexedDB): истории, прогресс, настройки, картинки.
 
-// Тестовая копия сайта (/perepiski-test/) лежит на том же адресе myrnyivitalii.github.io, что и основной сайт Иры,
-// поэтому у неё своя база (20.12.2026). Основной сайт (/perepiski/) и запуск на компьютере («/») – прежнее имя
-// 'perepiski': прогресс Иры остаётся на месте. Та же проверка – в sw.js (TEST_SITE).
-const TEST_SITE = typeof location !== 'undefined' && location.pathname.split('/')[1].toLowerCase() === 'perepiski-test';
-const DB_NAME = TEST_SITE ? 'perepiski-test' : 'perepiski';
+// Чья это копия сайта (20.12.2026, после проверки безопасности – «белый список»). Все копии лежат на одном адресе
+// myrnyivitalii.github.io, у каждой своя база. Прежнее имя 'perepiski' (прогресс Иры) – только у основного сайта
+// (первая непустая часть пути папки ровно 'perepiski') и у запуска на компьютере (127.0.0.1, localhost) из корня.
+// Любая другая копия – имя по своей первой части пути: /perepiski-test/ → 'perepiski-test', /foo/ → 'foo'.
+// Пустые части пропускаем: GitHub Pages отдаёт и //perepiski-test/. Берём папку (до последнего «/»), а не файл:
+// /index.html на компьютере – это корень. Та же проверка – в sw.js (SITE).
+function siteName(loc) {
+  const seg = (loc.pathname.slice(0, loc.pathname.lastIndexOf('/') + 1).split('/').filter(Boolean)[0] || '').toLowerCase();
+  if (seg === 'perepiski') return 'perepiski';
+  if (!seg && ['127.0.0.1', 'localhost', '[::1]'].includes(loc.hostname)) return 'perepiski';
+  return seg || 'root';
+}
+const DB_NAME = typeof location !== 'undefined' ? siteName(location) : 'perepiski';
 const DB_VERSION = 1;
 const STORES = ['stories', 'progress', 'settings', 'assets'];
 

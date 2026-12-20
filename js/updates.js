@@ -110,7 +110,11 @@ export function startUpdateBar() {
 
   const swc = navigator.serviceWorker;
   if (!swc || typeof swc.register !== 'function') { finish(verLabel() || t('loadDone'), 'ok'); return; }
+  // Слушаем только своего помощника (20.12.2026): старый помощник основного сайта (до 20.12), пока телефон не обновился,
+  // шлёт сообщения всем окнам адреса – и окнам тестовой копии. Нет e.source – как раньше
+  const ownSw = new URL('sw.js', location.href).href;
   swc.addEventListener('message', (e) => {
+    if (e.source && e.source.scriptURL && e.source.scriptURL !== ownSw) return;
     if (e.data && e.data.type === 'progress') onProgress(e.data);
     if (e.data && e.data.type === 'update-ready') onUpdateReady();
   });

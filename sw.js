@@ -9,13 +9,23 @@
 // которые уже есть в памяти, заново не качает. Всё качается по 6 файлов сразу, а не по одному.
 // Приложение при каждом запуске просит «sync»: докачать картинки новых историй, которых ещё нет в памяти.
 
-// Тестовая копия сайта (/perepiski-test/) лежит на том же адресе myrnyivitalii.github.io, что и основной сайт Иры
-// (20.12.2026): у неё своя память, и каждый помощник стирает только свои старые памяти и пишет только своим страницам.
-// Основной сайт (/perepiski/) и запуск на компьютере («/») – прежнее имя 'perepiski-v2'. Та же проверка – в js/storage.js.
-const TEST_SITE = self.location.pathname.split('/')[1].toLowerCase() === 'perepiski-test';
-const CACHE = TEST_SITE ? 'perepiski-test-v2' : 'perepiski-v2'; // v2 (23.11.2026): старая память со старыми картинками стирается при обновлении
-// Своя ли это память: у тестового сайта – 'perepiski-test…', у основного – остальные 'perepiski…' (была 'perepiski-v1')
-const ownCache = (k) => (TEST_SITE ? k.startsWith('perepiski-test') : k.startsWith('perepiski') && !k.startsWith('perepiski-test'));
+// Чья это копия сайта (20.12.2026, после проверки безопасности – «белый список»). Все копии лежат на одном адресе
+// myrnyivitalii.github.io: у каждой своя память, каждый помощник стирает только свои старые памяти и пишет только
+// своим страницам. Прежнее имя 'perepiski-v2' – только у основного сайта (первая непустая часть пути папки ровно
+// 'perepiski') и у запуска на компьютере (127.0.0.1, localhost) из корня. Другие копии – по своей первой части пути:
+// /perepiski-test/ → 'perepiski-test-v2', /foo/ → 'foo-v2'. Пустые части пропускаем (GitHub Pages отдаёт и
+// //perepiski-test/). Та же проверка – в js/storage.js (siteName).
+const SITE = (() => {
+  const p = self.location.pathname;
+  const seg = (p.slice(0, p.lastIndexOf('/') + 1).split('/').filter(Boolean)[0] || '').toLowerCase();
+  if (seg === 'perepiski') return 'perepiski';
+  if (!seg && ['127.0.0.1', 'localhost', '[::1]'].includes(self.location.hostname)) return 'perepiski';
+  return seg || 'root';
+})();
+const CACHE = SITE + '-v2'; // у основного – 'perepiski-v2' (23.11.2026): старая память со старыми картинками стирается при обновлении
+// Своя ли это память: ровно «<имя сайта>-v<число>» (у основного была 'perepiski-v1'). Чужие 'perepiski-test-v2', 'foo-v2'
+// под правило основного не подходят, и наоборот
+const ownCache = (k) => k.startsWith(SITE + '-v') && /^\d+$/.test(k.slice(SITE.length + 2));
 // Окна только этого сайта: includeUncontrolled отдаёт все окна адреса, а с ним и окна второго сайта
 async function siteClients() {
   const scope = self.registration.scope;

@@ -77,7 +77,9 @@ async function route() {
   }
   const m = location.hash.match(/^#chat\/(.+)$/);
   if (m) {
-    const rec = records.find((r) => r.id === decodeURIComponent(m[1]));
+    let id = '';
+    try { id = decodeURIComponent(m[1]); } catch (e) { /* битый адрес (#chat/%) – откроется список, а не вечная «Загрузка…» */ }
+    const rec = id && records.find((r) => r.id === id);
     if (rec) {
       if (rec.errors.length && !rec.isDemo) { showErrors(rec); return; }
       await openChat(root, rec, {
@@ -97,7 +99,7 @@ async function route() {
   if (f) {
     let name = '';
     try { name = decodeURIComponent(f[1]); } catch (e) { /* битый адрес – откроется список */ }
-    if (records.some((r) => r.group === name)) {
+    if (name && records.some((r) => r.group === name)) { // пустое имя – не папка: у историй без папки group = ''
       openedFromList = false;
       await renderFolder(root, name, records, {
         onOpen: (rec) => { openedFromList = true; chatFrom = folderHash(name); location.hash = '#chat/' + encodeURIComponent(rec.id); },
