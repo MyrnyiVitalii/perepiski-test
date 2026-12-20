@@ -2,7 +2,7 @@
 import { parseStory } from './parser.js';
 import { detectFormat, parseStory2 } from './narrative/format.js';
 import { saveKey, prevKey } from './narrative/saves.js';
-import { testMode } from './testpanel.js';
+import { testMode, testOnly } from './testpanel.js';
 import { askPersistent, db } from './storage.js';
 import { loadSettings } from './settings.js';
 import { renderLibrary, renderFolder } from './library.js';
@@ -40,7 +40,7 @@ async function loadBundled(id, folder, isDemo, v = 1) {
 
 const loadDemo = () => loadBundled('demo', 'demo', true);
 
-// Истории с "test": true в stories/index.json – только на тестовом сайте и на компьютере (testMode).
+// Истории с "test" в stories/index.json (кроме "test": false) – только на тестовом сайте и на компьютере (testMode, testOnly).
 // На основном сайте их нет в списке, и телефон их не качает (askSync)
 let hiddenTest = [];
 
@@ -48,9 +48,9 @@ async function loadStoryList() {
   try {
     const list = await fetch('stories/index.json', { cache: 'no-cache' }).then((r) => r.json());
     const test = testMode();
-    hiddenTest = list.filter((s) => s.test === true && !test).map((s) => s.id);
+    hiddenTest = list.filter((s) => testOnly(s) && !test).map((s) => s.id);
     // все истории грузим одновременно (без интернета так быстрее открывается)
-    const loaded = await Promise.all(list.filter((s) => !isDeleted(s.id, s.v || 1) && !(s.test === true && !test)).map((s) =>
+    const loaded = await Promise.all(list.filter((s) => !isDeleted(s.id, s.v || 1) && !(testOnly(s) && !test)).map((s) =>
       loadBundled(s.id, 'stories/' + s.folder, false, s.v || 1)
         .then((r) => { r.date = s.date || ''; r.order = list.indexOf(s); r.group = s.group || ''; return r; })
         .catch((e) => { console.error(e); return null; })));

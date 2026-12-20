@@ -10,3 +10,7 @@ export function testMode(loc = typeof location !== 'undefined' ? location : null
   if (LOCAL.indexOf(loc.hostname) >= 0) return true;
   return siteName(loc) === 'perepiski-test';
 }
+
+// Тестовая ли запись stories/index.json. Закрыто по умолчанию: всем видна только запись без «test» или с «test»: false;
+// «test»: true, "true", 1, null и любое другое значение – только тестовый сайт и компьютер (ревью безопасности C8)
+export const testOnly = (s) => !!s && Object.prototype.hasOwnProperty.call(s, 'test') && s.test !== false;
