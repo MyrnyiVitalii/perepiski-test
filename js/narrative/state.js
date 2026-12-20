@@ -75,3 +75,55 @@ export function heroChanges(story, before, after, chars) {
   }
   return out;
 }
+
+// Плашка (C8b): новые изменения, пока плашка видна, идут в ту же плашку. Тот же герой и то же число – последнее
+// направление на прежнем месте; новые – в конец. Ответ – новый список (старый не меняется)
+export function mergeChanges(list, more) {
+  const out = (list || []).map((c) => ({ hero: c.hero, name: c.name, dir: c.dir }));
+  for (const c of more || []) {
+    const old = out.find((x) => x.hero === c.hero && x.name === c.name);
+    if (old) old.dir = c.dir;
+    else out.push({ hero: c.hero, name: c.name, dir: c.dir });
+  }
+  return out;
+}
+
+// Строки плашки: не больше max, остальные – одной строкой «и ещё N» (техзадание 11.11). Ответ { rows, more }
+export function bannerRows(list, max = 3) {
+  const all = list || [];
+  return all.length <= max ? { rows: all.slice(), more: 0 } : { rows: all.slice(0, max), more: all.length - max };
+}
+
+// Экран «Герои» (C8b): кого показать и что. Герой есть на экране, если он объявлен, не «не в чате», у него есть
+// числа «у героев» и он уже писал в чат или погиб (будущих героев не выдаём). Порядок – как в «Персонажи:».
+// Ответ: [{ name, alive, at, gender: 'ж' | 'м' | '', about, bars: [{ name, value, pct, dir }], last }];
+// у погибшего bars пустой; dir – куда число сдвинулось последний раз (state.lastDir: 1, -1, 0 – не менялось);
+// last – последнее сообщение героя (сама строка из state.log, не копия: только читать) или null
+export function heroCards(story, state) {
+  const s = state || {};
+  const perChar = Object.keys(story.vars || {}).filter((n) => story.vars[n] && story.vars[n].per === 'char');
+  const log = Array.isArray(s.log) ? s.log : [];
+  const out = [];
+  for (const name of story.charOrder || []) {
+    const c = story.characters && story.characters[name];
+    if (!c || !c.declared || c.outside) continue;
+    const keys = perChar.filter((v) => hasKey(s.vars, varKey(v, name)));
+    if (!keys.length) continue;
+    const ch = hasKey(s.chars, name) ? s.chars[name] : null;
+    const alive = !(ch && ch.alive === false);
+    let last = null;
+    for (let i = log.length - 1; i >= 0 && !last; i--) {
+      const it = log[i];
+      if (it && it.t === 'msg' && it.who === name) last = it;
+    }
+    if (alive && !last) continue;
+    const bars = !alive ? [] : keys.map((v) => {
+      const d = story.vars[v], value = s.vars[varKey(v, name)];
+      const span = d.max - d.min;
+      const dir = s.lastDir && hasKey(s.lastDir, varKey(v, name)) ? s.lastDir[varKey(v, name)] : 0;
+      return { name: v, value, pct: span > 0 ? Math.max(0, Math.min(100, Math.round(((value - d.min) / span) * 100))) : 0, dir: dir === 1 || dir === -1 ? dir : 0 };
+    });
+    out.push({ name, alive, at: alive ? '' : (ch.at || ''), gender: c.gender === 'ж' || c.gender === 'м' ? c.gender : '', about: c.about || '', bars, last });
+  }
+  return out;
+}

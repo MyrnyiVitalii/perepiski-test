@@ -37,6 +37,7 @@ function cleanChars(o) {
 const cleanFlags = (o) => cleanMap(o, (v) => v === true);
 const copyOwn = (o) => cleanMap(o, () => true);
 const cleanVars = (o) => cleanMap(o, (v) => typeof v === 'number' && isFinite(v));
+const cleanDirs = (o) => cleanMap(o, (v) => v === 1 || v === -1); // state.lastDir: только 1 и -1
 const cleanDecisions = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string').slice(0, MAX_DECISIONS) : []);
 
 // Наибольший номер сообщения в ленте
@@ -62,6 +63,8 @@ export function migrateSave(o) {
       state.decisions = cleanDecisions(st.decisions);
       state.tail = isInt(st.tail) && st.tail >= 0 ? st.tail : 0;
       state.voteAt = typeof st.voteAt === 'string' ? st.voteAt : null;
+      // стрелки «Герои» (C8b) – необязательное поле: есть – только 1 и -1 со своими ключами
+      if (hasKey(st, 'lastDir')) state.lastDir = isObj(st.lastDir) ? cleanDirs(st.lastDir) : null;
       // поля Engine, без которых ход читается неверно: нет ended – это «идёт», а не «кончилась»
       state.ended = typeof st.ended === 'string' ? st.ended : null;
       state.atChoice = st.atChoice === true;
@@ -79,6 +82,7 @@ export function migrateSave(o) {
         r.seq = isInt(sn.seq) && sn.seq >= 0 ? Math.min(sn.seq, state.seq) : state.seq;
         if (hasKey(sn, 'chars')) r.chars = cleanChars(sn.chars);
         if (hasKey(sn, 'vars')) r.vars = cleanVars(sn.vars);
+        if (hasKey(sn, 'lastDir')) r.lastDir = isObj(sn.lastDir) ? cleanDirs(sn.lastDir) : null;
         return r;
       });
       return {

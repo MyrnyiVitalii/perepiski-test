@@ -9,7 +9,8 @@ import { play, vibrate, vibrateForEffect, unlockAudio, hapticNow, voiceBuffer, p
 import { signalGlitch, tvNoise } from './fx.js';
 import { showIntro, showTransition } from './intro.js';
 import { loadV2, packSave, saveKey, prevKey, carryKey2, mayOverwrite } from './narrative/saves.js';
-import { heroChanges } from './narrative/state.js';
+import { heroChanges, heroCards } from './narrative/state.js';
+import { heroBanner, openHeroes } from './heroes.js';
 
 const TAP_MAX_MOVE = 10;     // пикселей: если палец сдвинулся больше – это прокрутка, а не тап
 const TAP_MAX_TIME = 350;    // миллисекунд: дольше – это долгое нажатие (выделение текста)
@@ -149,8 +150,12 @@ export async function openChat(root, rec, { onExit, onNext }) {
   let headAva = headAvatar();
   // Нажатие на аватарку или название чата – информация о чате (как в Telegram)
   const titles = h('div', { class: 'top-titles', onclick: () => openChatInfo() }, titleEl, subEl);
+  // формат 2: значок «герои» в шапке – чтобы зритель знал, что шапка открывает экран «Герои» (техзадание 11.11 п. 3)
+  const heroesBtn = v2 ? iconBtn('people', () => openChatInfo(), 'heroes-btn') : null;
+  if (heroesBtn) heroesBtn.setAttribute('aria-label', t('heroesOpen'));
   const top = h('header', { class: 'top' },
     iconBtn('back', () => onExit()), headAva, titles,
+    heroesBtn,
     iconBtn('dots', openMenu),
   );
   headAva.addEventListener('click', () => openChatInfo());
@@ -173,6 +178,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
     bgLayer, h('div', { class: 'chat-shade' }), sceneA, sceneB, sceneShade, top, pinBar, feed, downBtn, replyBar, bottom);
   root.replaceChildren(chat);
   paintChatBg(bgLayer);
+  // формат 2: плашка «Вики · страх ↑» под шапкой (heroes.js)
+  const heroBan = v2 ? heroBanner(chat, (name) => avatar(avaUrl(name), name, nameColor(name))) : null;
   // «Снег: да» в шапке истории – за сообщениями падает снег (новогодние серии, Виталик 08.12.2026)
   // «Снег: обычный» – ровный спокойный снег без метели, не зависит от часов (Виталик 19.12.2026, «Новогодний дом»: «слишком сильный, как метель»)
   const snowMode = String(story.snow || '').trim().toLowerCase();
@@ -930,6 +937,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
 
   // ---------- Информация о чате (нажатие на шапку) ----------
   function openChatInfo() {
+    if (v2) { openHeroList(); return; }
     if (roomNow()) { openProfile(roomNow().title); return; }
     if (!story.isGroup) { openProfile(story.others[0]); return; }
     const big = avatar(chatAvaUrl(), story.chatTitle, '#5c6bc0');
@@ -950,6 +958,16 @@ export async function openChat(root, rec, { onExit, onNext }) {
     );
     big.addEventListener('click', () => { const u = chatAvaUrl(); if (u) viewer(u); });
     const s = sheet(box);
+  }
+
+  // Формат 2: шапка открывает экран «Герои» вместо сведений о чате (техзадание 11.11 п. 3); в личном чате – с этого героя
+  function openHeroList() {
+    const cards = heroCards(story, engine.state).map((c) => {
+      const it = c.last;
+      return { ...c, url: avaUrl(c.name), color: nameColor(c.name),
+        lastText: it ? emo(snippet({ ...it, text: textOf(it) })) : '', lastTime: it ? it.time || '' : '' };
+    });
+    openHeroes(cards, { title: story.chatTitle, start: roomNow() ? roomNow().title : '', fmt: emo });
   }
 
   async function saveCarry() {
@@ -976,6 +994,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
   let gone = false; // из чата ушли (см. onLeave в конце) – больше ничего не показываем и не играем
   function renderAll() {
     gen += 1;
+    if (heroBan) heroBan.clear(); // открытие, откат, начать заново – без плашки
     cancelTyping();
     if (voiceAnim) voiceAnim.finish();
     vanishing.clear();
@@ -1026,8 +1045,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const changes = heroChanges(story, before, engine.state.vars, engine.state.chars);
     if (changes.length) showHeroChanges(changes);
   }
-  // Плашка «Вики · страх ↑» (техзадание 11.10–11.11): вид ещё не утверждён – пока только место, откуда её позовут
-  function showHeroChanges(changes) { /* плашка – после макета */ }
+  // Плашка «Вики · страх ↑» (техзадание 11.10–11.11, макет 11 вариант Б): 3 секунды, новые изменения – в ту же плашку
+  function showHeroChanges(changes) { if (heroBan && !gone) heroBan.show(changes); }
 
   // То, что рисуется отдельной строкой в ленте (реакции рисуются на сообщениях)
   // После метки «очистить чат» рисуется только то, что было после неё
@@ -1608,6 +1627,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
     document.removeEventListener('visibilitychange', onVisible);
     gone = true;
     gen += 1;
+    if (heroBan) heroBan.clear();
+    document.querySelectorAll('.heroes-page').forEach((p) => p.remove());
     hideCall(); stopVoice(); cancelTyping();
     if (voiceAnim) voiceAnim.finish();
     useSoundSet(null); // свой набор звуков сериала – только пока открыт его чат (иначе в настройках списка играли бы звуки «Платы»)

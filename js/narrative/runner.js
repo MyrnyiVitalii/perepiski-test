@@ -2,7 +2,7 @@
 // Всё старое (сообщения, флаги, откат, звонки, чаты) делает Engine; здесь – только новое (техзадание 5.2).
 // Чистый модуль: без страницы и DOM, работает и в Node (тесты T3, T4, проверка сюжета).
 import { Engine } from '../engine.js';
-import { initState, copyNarr } from './state.js';
+import { initState, copyNarr, heroChanges, varKey } from './state.js';
 import { applyEffect, testCondition, hasKey, CONDITIONS } from './rules.js';
 
 // Серая строка после ответа Иры на кнопке с «запомнится:»
@@ -56,6 +56,7 @@ export class StoryRunner extends Engine {
     snap.decLen = s.decisions.length;
     snap.tail = s.tail;
     snap.voteAt = s.voteAt;
+    snap.lastDir = s.lastDir ? ownCopy(s.lastDir) : null;
   }
 
   restore(snap) {
@@ -77,6 +78,18 @@ export class StoryRunner extends Engine {
     if (typeof snap.decLen === 'number' && snap.decLen <= s.decisions.length) s.decisions.length = snap.decLen;
     if (typeof snap.tail === 'number') s.tail = snap.tail;
     if (snap.voteAt !== undefined) s.voteAt = snap.voteAt;
+    if (snap.lastDir !== undefined) s.lastDir = snap.lastDir ? ownCopy(snap.lastDir) : null;
+  }
+
+  // Куда последний раз сдвинулось каждое число героя – стрелки на экране «Герои» (C8b): state.lastDir['страх:Вики'] = 1 | -1.
+  // Необязательное поле (schema не меняется): сохранение без него – «стрелок нет»; откат возвращает его из снимка
+  noteDirs(before) {
+    const s = this.state;
+    const ch = heroChanges(this.story, before, s.vars, s.chars);
+    if (!ch.length) return;
+    const d = ownCopy(s.lastDir);
+    for (const c of ch) d[varKey(c.name, c.hero)] = c.dir;
+    s.lastDir = d;
   }
 
   // Условия формата 2 и флаги – через реестр (флаги – только свои поля); старое «доверие» – как в Engine
@@ -116,10 +129,12 @@ export class StoryRunner extends Engine {
 
   // Тап. tail – сколько тапов с последнего решения (для повтора после правки текста, saves.js)
   step() {
+    const before = ownCopy(this.state.vars);
     const ctx = super.step();
     if (!ctx) return ctx;
     if (!ctx.deaths) ctx.deaths = [];
     const s = this.state;
+    this.noteDirs(before);
     s.tail += 1;
     const ch = this.currentChoice();
     if (ch && ch.vote && s.voteAt !== ch.vote.id) { s.voteAt = ch.vote.id; ctx.voteReached = true; }
@@ -129,6 +144,7 @@ export class StoryRunner extends Engine {
   // Кнопка: сообщения Иры, флаги и переход – Engine; потом «меняет:», «запомнится:», код решения
   choose(i, typed) {
     const node = this.currentChoice();
+    const before = ownCopy(this.state.vars);
     const ctx = super.choose(i, typed);
     if (!ctx) return ctx;
     ctx.deaths = [];
@@ -144,6 +160,7 @@ export class StoryRunner extends Engine {
       s.log.push(it);
       ctx.items.push(it); // ctx.item не трогаем: это ответ Иры (к нему цепляется цитата в chat.js)
     }
+    this.noteDirs(before);
     s.decisions.push(node.ids && node.ids[i] ? node.ids[i] : String(i));
     s.tail = 0;
     s.voteAt = null;
