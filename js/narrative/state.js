@@ -1,0 +1,52 @@
+// Состояние сюжета формата 2 (сюжетный движок, этап 1): кто жив, числа героев, флаги в начале серии.
+// Начало серии: перенос из прошлой серии (carry), а если его нет – строка «До серии: …».
+// Чистый модуль: без страницы и DOM. Копии – через JSON (structuredClone нет на старых iPhone).
+import { varKey, clampVar, applyEffect } from './rules.js';
+
+export { varKey, clampVar };
+
+export const copyNarr = (x) => (x === undefined ? undefined : JSON.parse(JSON.stringify(x)));
+
+// Объявленные герои (из «Персонажи:»), по порядку
+const declaredNames = (story) => story.charOrder.filter((n) => story.characters[n] && story.characters[n].declared);
+
+// { chars, vars, flags } для начала серии.
+//   chars – каждый объявленный герой: { alive: true } или { alive: false, at: 'ЧЧ:ММ', ep: номер серии };
+//   vars  – все объявленные числа («у героев» – на каждого из d.heroes, их уже собрал format.js), значения «сначала …»;
+//   flags – из переноса; без переноса пусто.
+// carry = { chars, vars, flags } из конца прошлой серии (уже проверенный saves.migrateCarry) или null.
+// Без переноса – «До серии: …» (и в 1-й серии: там переноса не бывает, техзадание 11.9).
+export function initState(story, carry = null) {
+  const names = declaredNames(story);
+  const chars = {};
+  for (const n of names) chars[n] = { alive: true };
+  const vars = {};
+  for (const name of Object.keys(story.vars || {})) {
+    const d = story.vars[name];
+    if (d.per === 'char') for (const n of d.heroes || names) vars[varKey(name, n)] = d.start;
+    else vars[name] = d.start;
+  }
+  let flags = {};
+  if (carry) {
+    // берём только то, что есть в этой серии: новый герой – жив, новое число – «сначала …»
+    for (const n of Object.keys(carry.chars || {})) {
+      const c = carry.chars[n];
+      if (n in chars && c && c.alive === false) chars[n] = { alive: false, at: c.at || '', ep: c.ep || 0 };
+    }
+    for (const k of Object.keys(carry.vars || {})) {
+      const v = carry.vars[k];
+      if (k in vars && typeof v === 'number' && isFinite(v)) vars[k] = clampVar(story, k.split(':')[0], v);
+    }
+    flags = Object.assign({}, carry.flags || {});
+  } else {
+    // «До серии: погиб Дэн, страх Вики = 6» – когда серию открыли без прошлой
+    // (необъявленные имена и числа пропускаем – о них уже сказала проверка в format.js)
+    const st = { chars, vars, flags, time: '' };
+    for (const e of story.before || []) {
+      // смерть до серии: время неизвестно, серия – прошлая
+      if (e.op === 'kill') { if (e.who in chars) chars[e.who] = { alive: false, at: '', ep: Math.max(0, (story.episode || 1) - 1) }; continue; }
+      if (varKey(e.var, e.who) in vars) applyEffect(st, e, story);
+    }
+  }
+  return { chars, vars, flags };
+}
