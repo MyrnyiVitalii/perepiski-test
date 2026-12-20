@@ -840,3 +840,23 @@ button.back-to-choices svg { width: 24px; height: 24px; }
 @media (prefers-reduced-motion: reduce) {
   .hero-banner *, .heroes-page, .heroes-page * { animation: none !important; transition: none !important; }
 }
+
+/* Формат 2: панель «Тест: состояние» (C9) – только тестовый сайт и компьютер; погибший – серым */
+.testpanel { text-align: left; padding: 4px 2px 8px; }
+.tp-title { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 17px; font-weight: 600; margin-bottom: 10px; }
+.tp-sig { font-size: 12px; font-weight: 400; color: var(--header-sub); font-family: ui-monospace, Menlo, Consolas, monospace; }
+.tp-table { width: 100%; border-collapse: collapse; font-size: 14.5px; }
+.tp-table th { text-align: left; font-size: 12.5px; font-weight: 600; color: var(--accent); padding: 0 6px 6px 0; }
+.tp-table td { padding: 6px 6px 6px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.tp-table .tp-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tp-table tr.dead td { opacity: .45; }
+.tp-name { font-weight: 600; }
+.tp-sub { font-size: 12.5px; color: var(--header-sub); }
+.tp-section { margin-top: 14px; }
+.tp-label { font-size: 13px; color: var(--accent); margin-bottom: 4px; }
+.tp-line { font-size: 14.5px; }
+.tp-flags { display: flex; flex-wrap: wrap; gap: 6px; }
+.tp-flag { font-size: 13px; padding: 3px 8px; border-radius: 10px; background: rgba(127, 145, 164, .14); color: var(--header-sub); }
+.tp-flag.on { color: var(--header-text); background: rgba(94, 181, 247, .22); }
+.tp-dec { margin: 0; padding-left: 22px; font-size: 14.5px; }
+.tp-dec li { padding: 2px 0; }

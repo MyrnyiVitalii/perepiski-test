@@ -147,6 +147,16 @@ export default {
   barTrust: 'Доверие к Ире',
   barTrustLo: 'не слушает',
   barTrustHi: 'слушает',
+  // панель «Тест: состояние» (формат 2, только тестовый сайт и компьютер)
+  testPanel: 'Тест: состояние',
+  tpChars: 'Герои',
+  tpVars: 'Общие числа',
+  tpFlags: 'Флаги',
+  tpChoices: 'Решения',
+  tpAlive: 'жив(а)',
+  tpDead: 'погиб(ла)',
+  tpDeadAt: 'погиб(ла) в {time}',
+  tpOutside: 'не в чате',
 
   endTitle: 'Конец',
 

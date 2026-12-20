@@ -11,6 +11,7 @@ import { showIntro, showTransition } from './intro.js';
 import { loadV2, packSave, saveKey, prevKey, carryKey2, mayOverwrite } from './narrative/saves.js';
 import { heroChanges, heroCards } from './narrative/state.js';
 import { heroBanner, openHeroes } from './heroes.js';
+import { testMode, openTestPanel } from './testpanel.js';
 
 const TAP_MAX_MOVE = 10;     // пикселей: если палец сдвинулся больше – это прокрутка, а не тап
 const TAP_MAX_TIME = 350;    // миллисекунд: дольше – это долгое нажатие (выделение текста)
@@ -1508,6 +1509,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
       }),
       item('undo', t('menuBackOne'), backOne),
       item('undoChoice', t('menuBackChoice'), backChoice),
+      // формат 2, тестовый сайт и компьютер: точные числа героев, флаги, решения (C9). На основном сайте пункта нет
+      v2 && testMode() ? item('gear', t('testPanel'), () => openTestPanel(engine, story, rec.sig)) : null,
     );
     const back = h('div', { class: 'menu-back', onclick: (e) => { if (e.target === back) close(); } }, menu);
     document.body.append(back);
