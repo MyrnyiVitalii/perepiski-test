@@ -1,5 +1,8 @@
 // Главный файл: запуск приложения и переходы между экранами.
 import { parseStory } from './parser.js';
+import { detectFormat, parseStory2 } from './narrative/format.js';
+import { saveKey, prevKey } from './narrative/saves.js';
+import { testMode, testOnly } from './testpanel.js';
 import { askPersistent, db } from './storage.js';
 import { loadSettings } from './settings.js';
 import { renderLibrary, renderFolder } from './library.js';
@@ -24,10 +27,12 @@ async function loadBundled(id, folder, isDemo, v = 1) {
     fetch(folder + '/story.txt', { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error('Не загрузилась история ' + id + ': ' + r.status); return r.text(); }),
     fetch(folder + '/assets.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({})),
   ]);
-  const { story, errors } = parseStory(text);
+  // формат 2 («Формат: 2» в шапке, сюжетный движок) – разбор с расширением; формат 1 – как всегда
+  const format = detectFormat(text);
+  const { story, errors } = format === 2 ? parseStory2(text) : parseStory(text);
   if (errors.length) console.warn('Ошибки в истории ' + id, errors);
   return {
-    id, isDemo, story, errors, sig: textSig(text), v,
+    id, isDemo, story, errors, sig: textSig(text), v, format,
     resolve: (file) => (file && map[file] ? folder + '/' + map[file] : ''),
     files: Object.values(map).map((v) => folder + '/' + v), // все картинки истории – чтобы заранее загрузить, пока читают
   };
@@ -35,11 +40,17 @@ async function loadBundled(id, folder, isDemo, v = 1) {
 
 const loadDemo = () => loadBundled('demo', 'demo', true);
 
+// Истории с "test" в stories/index.json (кроме "test": false) – только на тестовом сайте и на компьютере (testMode, testOnly).
+// На основном сайте их нет в списке, и телефон их не качает (askSync)
+let hiddenTest = [];
+
 async function loadStoryList() {
   try {
     const list = await fetch('stories/index.json', { cache: 'no-cache' }).then((r) => r.json());
+    const test = testMode();
+    hiddenTest = list.filter((s) => testOnly(s) && !test).map((s) => s.id);
     // все истории грузим одновременно (без интернета так быстрее открывается)
-    const loaded = await Promise.all(list.filter((s) => !isDeleted(s.id, s.v || 1)).map((s) =>
+    const loaded = await Promise.all(list.filter((s) => !isDeleted(s.id, s.v || 1) && !(testOnly(s) && !test)).map((s) =>
       loadBundled(s.id, 'stories/' + s.folder, false, s.v || 1)
         .then((r) => { r.date = s.date || ''; r.order = list.indexOf(s); r.group = s.group || ''; return r; })
         .catch((e) => { console.error(e); return null; })));
@@ -130,8 +141,10 @@ const isDeleted = (id, v) => deleted[id] != null && deleted[id] >= v;
 async function deleteStory(rec) {
   deleted[rec.id] = rec.v || 1;
   try { await db.set('settings', 'deleted', { ...deleted }); } catch (e) { /* нет */ }
-  // Стираем прогресс и свои фото героев/чата этой истории
+  // Стираем прогресс и свои фото героев/чата этой истории (у формата 2 – ещё его сохранение и копия до повтора)
   try { await db.del('progress', rec.id); } catch (e) { /* нет */ }
+  try { await db.del('progress', saveKey(rec.id)); } catch (e) { /* нет */ }
+  try { await db.del('progress', prevKey(rec.id)); } catch (e) { /* нет */ }
   try {
     for (const { key } of await db.all('assets')) if (typeof key === 'string' && key.startsWith(`av|${rec.id}|`)) await db.del('assets', key);
   } catch (e) { /* нет */ }
@@ -144,9 +157,9 @@ async function deleteStory(rec) {
 function startOffline() {
   const swc = navigator.serviceWorker;
   if (!swc || typeof swc.register !== 'function') return;
-  // Просим помощника докачать картинки новых историй (удалённые – пропустить)
+  // Просим помощника докачать картинки новых историй (удалённые и скрытые тестовые – пропустить)
   const askSync = () => swc.ready
-    .then((reg) => reg.active && reg.active.postMessage({ type: 'sync', skip: Object.keys(deleted) }))
+    .then((reg) => reg.active && reg.active.postMessage({ type: 'sync', skip: Object.keys(deleted).concat(hiddenTest) }))
     .catch(() => {});
   swc.register('sw.js').then(askSync).catch((e) => console.warn('Без интернета не заработает:', e));
   window.addEventListener('online', askSync);
@@ -177,12 +190,13 @@ async function start() {
   try { startOffline(); } catch (e) { console.warn(e); }
 }
 
-// Серии одного сериала: у каждой серии запоминаем следующую (для кнопки «Следующая серия»)
+// Серии одного сериала: у каждой серии запоминаем следующую (для кнопки «Следующая серия»).
+// Формат тот же: у старого «Новогоднего дома» (dom-*) и нового (ndom-*, формат 2) одно имя сериала
 function linkSeries(list) {
   for (const r of list) {
     const s = r.story;
     if (!s.series) { r.next = null; continue; }
-    const next = list.find((x) => x.story.series && x.story.series.toLowerCase() === s.series.toLowerCase() && x.story.episode === s.episode + 1);
+    const next = list.find((x) => x.story.series && x.story.series.toLowerCase() === s.series.toLowerCase() && x.story.episode === s.episode + 1 && (x.format || 1) === (r.format || 1));
     r.next = next ? next.id : null;
   }
 }

@@ -8,6 +8,10 @@ import { pickImage, cropAvatar, saveAsset, assetUrl, removeAsset, LIMITS } from 
 import { play, vibrate, vibrateForEffect, unlockAudio, hapticNow, voiceBuffer, playVoice, useSoundSet } from './sounds.js';
 import { signalGlitch, tvNoise } from './fx.js';
 import { showIntro, showTransition } from './intro.js';
+import { loadV2, packSave, saveKey, prevKey, carryKey2, mayOverwrite } from './narrative/saves.js';
+import { heroChanges, heroCards } from './narrative/state.js';
+import { heroBanner, openHeroes } from './heroes.js';
+import { testMode, openTestPanel } from './testpanel.js';
 
 const TAP_MAX_MOVE = 10;     // пикселей: если палец сдвинулся больше – это прокрутка, а не тап
 const TAP_MAX_TIME = 350;    // миллисекунд: дольше – это долгое нажатие (выделение текста)
@@ -17,6 +21,42 @@ const CHAT_KEY = '__chat__'; // ключ для фото самого чата
 const REACTIONS = ['❤️', '👍', '😂', '😮', '😢', '😱', '🔥', '👎'];
 
 export const carryKey = (series, episode) => `carry|${series.toLowerCase()}|${episode}`;
+
+// Запись формата 2 (ключи v2|…): по одной, по очереди, каждая ждёт базу не дольше 3 с – зависшая база не держит
+// следующие записи (порядок самих записей держит IndexedDB: транзакции идут в порядке создания). Не записалось –
+// следующий тап запишет всё состояние заново. Можно ли писать поверх – chat.js знает заранее (writable), здесь не читаем
+const V2_WAIT = 3000;
+// обещание p, но не дольше 3 с: { ok, value }; ok false – база не ответила или ошиблась
+const v2Timed = (p) => new Promise((resolve) => {
+  const t = setTimeout(() => resolve({ ok: false }), V2_WAIT);
+  p.then((value) => { clearTimeout(t); resolve({ ok: true, value }); }, () => { clearTimeout(t); resolve({ ok: false }); });
+});
+let v2Queue = Promise.resolve();
+function putV2(key, value) {
+  const job = v2Queue.then(() => v2Timed(db.set('progress', key, value))).then((r) => r.ok);
+  v2Queue = job;
+  return job;
+}
+// Можно ли писать поверх записи под key (saves.mayOverwrite): true / false; null – база не ответила (узнаем позже)
+async function v2May(key) {
+  const r = await v2Timed(db.get('progress', key));
+  return r.ok ? mayOverwrite(r.value) : null;
+}
+
+// Открыть серию формата 2: сохранение v2|<id> и перенос v2|carry|… (серия 2, 3…). Сохранение до повтора решений
+// (текст серии правили) – в v2|<id>|prev, до первой записи. Ответ saves.loadV2: { runner, readOnly, backup, replayed }
+async function openV2(story, rec) {
+  let saved, carry, savedOk = true;
+  try { saved = await db.get('progress', saveKey(rec.id)); } catch (e) { savedOk = false; /* нет сохранения */ }
+  if (story.series && story.episode > 1) {
+    try { carry = await db.get('progress', carryKey2(story.series, story.episode)); } catch (e) { /* нет */ }
+  }
+  const r = loadV2(story, rec, saved, carry);
+  // запись под v2|<id> уже прочитана: можно ли писать поверх, ясно сразу (null – база не ответила)
+  r.mayWrite = savedOk ? mayOverwrite(saved) : null;
+  if (r.backup && (await v2May(prevKey(rec.id))) === true) await putV2(prevKey(rec.id), r.backup);
+  return r;
+}
 
 // Картинки открытой истории грузим заранее, по 3 сразу, в порядке из assets.json (= порядок в истории):
 // пока Ира читает первые сообщения, следующие фото уже в памяти телефона и показываются сразу (08.12.2026)
@@ -41,15 +81,28 @@ export async function openChat(root, rec, { onExit, onNext }) {
     onNext = nx && ((...a) => { hideCall(); stopVoice(); return nx(...a); }); }
   const { story, resolve } = rec;
   preloadImages(rec.files || []);
+  // Формат 2 (сюжетный движок, техзадание 5.5): свои ключи v2|…, ход – StoryRunner; старые ключи не читаем и не пишем
+  const v2 = rec.format === 2;
+  const opened = v2 ? await openV2(story, rec) : null;
+  let readOnly = !!(opened && opened.readOnly); // запись новой версии приложения: ничего не пишем, предлагаем «Начать заново»
   let saved = null;
-  try { saved = await db.get('progress', rec.id); } catch (e) { /* нет сохранения */ }
+  if (!v2) try { saved = await db.get('progress', rec.id); } catch (e) { /* нет сохранения */ }
   if (saved && rec.sig && saved.sig !== rec.sig) saved = null; // историю изменили – начинаем с начала
   // Серия 2, 3…: доверие и «запомненное» приходят из конца прошлой серии
   let carry = null;
-  if (story.series && story.episode > 1) {
+  if (!v2 && story.series && story.episode > 1) {
     try { carry = await db.get('progress', carryKey(story.series, story.episode)); } catch (e) { /* нет */ }
   }
-  const engine = new Engine(story, saved, carry);
+  const engine = v2 ? opened.runner : new Engine(story, saved, carry);
+  // Формат 2: можно ли писать поверх своих ключей (saves.mayOverwrite) – узнаём при открытии и когда вкладка снова
+  // видна (другая вкладка или новая версия приложения могли записать своё). false – не пишем ничего, кроме
+  // «Начать заново»; null – база не ответила, узнаем перед следующей записью (ревью C8: без чтения перед каждой записью)
+  const writable = new Map();
+  const carryOutKey = v2 && story.series ? carryKey2(story.series, story.episode + 1) : '';
+  if (v2) {
+    writable.set(saveKey(rec.id), opened.mayWrite);
+    if (carryOutKey) writable.set(carryOutKey, await v2May(carryOutKey));
+  }
   // «Печатать самой» убрано 23.11.2026: если в старом сохранении реплика ждала набора – она уже в чате
   engine.state.composing = null;
   if (!engine.state.myReact) engine.state.myReact = {};
@@ -75,7 +128,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
     return `var(--peer-${AUTO_ORDER[i % 7]})`;
   };
   const avaUrl = (name) => custom.get(name) || resolve(char(name).avatar);
-  const avaOf = (name) => { const c = char(name); return avatar(avaUrl(name), c.name, nameColor(name)); };
+  // Формат 2: аватарка знает, чья она (data-who), у погибшего – серая (.dead)
+  const v2Ava = (a, name) => { if (v2) { a.dataset.who = name; a.classList.toggle('dead', engine.isDead(name)); } return a; };
+  const avaOf = (name) => { const c = char(name); return v2Ava(avatar(avaUrl(name), c.name, nameColor(name)), name); };
   // Аватарка у сообщения: нажатие открывает профиль героя (фото, имя, «О себе»; фото в профиле – на весь экран). Виталик 08.12.2026
   const msgAva = (name) => {
     const a = avaOf(name);
@@ -96,8 +151,12 @@ export async function openChat(root, rec, { onExit, onNext }) {
   let headAva = headAvatar();
   // Нажатие на аватарку или название чата – информация о чате (как в Telegram)
   const titles = h('div', { class: 'top-titles', onclick: () => openChatInfo() }, titleEl, subEl);
+  // формат 2: значок «герои» в шапке – чтобы зритель знал, что шапка открывает экран «Герои» (техзадание 11.11 п. 3)
+  const heroesBtn = v2 ? iconBtn('people', () => openChatInfo(), 'heroes-btn') : null;
+  if (heroesBtn) heroesBtn.setAttribute('aria-label', t('heroesOpen'));
   const top = h('header', { class: 'top' },
     iconBtn('back', () => onExit()), headAva, titles,
+    heroesBtn,
     iconBtn('dots', openMenu),
   );
   headAva.addEventListener('click', () => openChatInfo());
@@ -120,6 +179,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
     bgLayer, h('div', { class: 'chat-shade' }), sceneA, sceneB, sceneShade, top, pinBar, feed, downBtn, replyBar, bottom);
   root.replaceChildren(chat);
   paintChatBg(bgLayer);
+  // формат 2: плашка «Вики · страх ↑» под шапкой (heroes.js)
+  const heroBan = v2 ? heroBanner(chat, (name) => avatar(avaUrl(name), name, nameColor(name))) : null;
   // «Снег: да» в шапке истории – за сообщениями падает снег (новогодние серии, Виталик 08.12.2026)
   // «Снег: обычный» – ровный спокойный снег без метели, не зависит от часов (Виталик 19.12.2026, «Новогодний дом»: «слишком сильный, как метель»)
   const snowMode = String(story.snow || '').trim().toLowerCase();
@@ -195,6 +256,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const sys = engine.state.log.filter((x) => x.t === 'system').map((x) => x.text);
     return story.charOrder.filter((n) => {
       if (outsiders.has(n)) return false;
+      if (v2 && (engine.isDead(n) || char(n).outside)) return false; // формат 2: погибшие и «не в чате» – не участники
       let inChat = !lateJoiners.has(n);
       for (const t of sys) { if (isJoin(t, n)) inChat = true; else if (isLeave(t, n)) inChat = false; }
       return inChat;
@@ -204,7 +266,31 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const setSub = (text, typing = false) => { subEl.textContent = text; subEl.classList.toggle('typing', typing); };
   setSub(idleSub());
 
-  const save = () => db.set('progress', rec.id, { ...engine.serialize(), sig: rec.sig }).catch(() => {});
+  // формат 2: запись по writable (выше); force – «Начать заново» поверх записи новой версии приложения
+  async function writeV2(key, value, force = false) {
+    if (!force) {
+      if (writable.get(key) == null) writable.set(key, await v2May(key));
+      if (writable.get(key) !== true) return false;
+    }
+    const ok = await putV2(key, value);
+    if (ok && force) writable.set(key, true);
+    return ok;
+  }
+  // вкладка снова видна – проверяем заново; своё сохранение стало чужим (новая версия) – «только чтение» и предложение
+  async function checkWritable() {
+    for (const k of [saveKey(rec.id), carryOutKey].filter(Boolean)) {
+      const was = writable.get(k);
+      const now = await v2May(k);
+      if (now === null) continue;
+      writable.set(k, now);
+      if (k === saveKey(rec.id) && was === true && now === false && !readOnly && !gone) { readOnly = true; offerRestart(); }
+    }
+  }
+  const onVisible = () => { if (document.visibilityState === 'visible' && !gone) checkWritable(); };
+  if (v2) document.addEventListener('visibilitychange', onVisible);
+  // формат 2: «только чтение» – не пишем (кроме «Начать заново»)
+  const saveV2 = (force = false) => (readOnly && !force ? Promise.resolve(false) : writeV2(saveKey(rec.id), packSave(engine, rec), force));
+  const save = () => (v2 ? saveV2() : db.set('progress', rec.id, { ...engine.serialize(), sig: rec.sig }).catch(() => {}));
 
   // ---------- Рисование сообщений ----------
   const rows = new Map();
@@ -510,7 +596,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       item = { ...item, kind: 'text' };
     }
     if (item.t === 'date' || item.t === 'system') {
-      return h('div', { class: 'sys' + (animate ? ' new' : '') }, rich(item.text));
+      return h('div', { class: 'sys' + (item.notice ? ' notice' : '') + (animate ? ' new' : '') }, rich(item.text));
     }
     // «слова автора» ([автор …]): одно большое сообщение без отправителя, во всю ширину ленты
     if (item.t === 'author') {
@@ -852,6 +938,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
 
   // ---------- Информация о чате (нажатие на шапку) ----------
   function openChatInfo() {
+    if (v2) { openHeroList(); return; }
     if (roomNow()) { openProfile(roomNow().title); return; }
     if (!story.isGroup) { openProfile(story.others[0]); return; }
     const big = avatar(chatAvaUrl(), story.chatTitle, '#5c6bc0');
@@ -874,8 +961,20 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const s = sheet(box);
   }
 
+  // Формат 2: шапка открывает экран «Герои» вместо сведений о чате (техзадание 11.11 п. 3); в личном чате – с этого героя
+  function openHeroList() {
+    const cards = heroCards(story, engine.state).map((c) => {
+      const it = c.last;
+      return { ...c, url: avaUrl(c.name), color: nameColor(c.name),
+        lastText: it ? emo(snippet({ ...it, text: textOf(it) })) : '', lastTime: it ? it.time || '' : '' };
+    });
+    openHeroes(cards, { title: story.chatTitle, start: roomNow() ? roomNow().title : '', fmt: emo });
+  }
+
   async function saveCarry() {
     if (!story.series) return;
+    // формат 2: свой ключ и всё состояние сюжета (кто жив, числа, флаги, решения); «только чтение» – не пишем
+    if (v2) { if (!readOnly) await writeV2(carryOutKey, engine.carryOut(rec.id)); return; }
     const s = engine.state;
     try { await db.set('progress', carryKey(story.series, story.episode + 1), { trust: { ...s.trust }, flags: { ...s.flags } }); } catch (e) { /* нет */ }
   }
@@ -896,6 +995,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
   let gone = false; // из чата ушли (см. onLeave в конце) – больше ничего не показываем и не играем
   function renderAll() {
     gen += 1;
+    if (heroBan) heroBan.clear(); // открытие, откат, начать заново – без плашки
     cancelTyping();
     if (voiceAnim) voiceAnim.finish();
     vanishing.clear();
@@ -916,7 +1016,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       const tail = [...rowsEls].slice(-2);
       tail.forEach((el) => el.classList.add('fx-keep'));
     }
-    if (engine.state.ended !== null) saveCarry();
+    if (engine.state.ended !== null || engine.state.dark === 'choices' || engine.state.voteAt) saveCarry();
     drawPinBar();
     drawReplyBar();
     renderBottom();
@@ -929,6 +1029,25 @@ export async function openChat(root, rec, { onExit, onNext }) {
     headAva.replaceWith(a);
     headAva = a;
   }
+
+  // Формат 2: герой погиб – все его аватарки серые, в шапке на участника меньше (техзадание 5.5 п. 8)
+  function markDead(names) {
+    const dead = new Set(names);
+    document.querySelectorAll('.ava[data-who]').forEach((el) => { if (dead.has(el.dataset.who)) el.classList.add('dead'); });
+    refreshHeader();
+    setSub(idleSub());
+  }
+
+  // Формат 2, после живого шага (тап, кнопка): погибшие, перенос у голосования, изменения чисел героев.
+  // before – state.vars до шага. При открытии, повторе решений после правки текста и откате сюда не заходим
+  function afterV2(before, ctx) {
+    if (ctx.voteReached) saveCarry();
+    if (ctx.deaths && ctx.deaths.length) markDead(ctx.deaths);
+    const changes = heroChanges(story, before, engine.state.vars, engine.state.chars);
+    if (changes.length) showHeroChanges(changes);
+  }
+  // Плашка «Вики · страх ↑» (техзадание 11.10–11.11, макет 11 вариант Б): 3 секунды, новые изменения – в ту же плашку
+  function showHeroChanges(changes) { if (heroBan && !gone) heroBan.show(changes); }
 
   // То, что рисуется отдельной строкой в ленте (реакции рисуются на сообщениях)
   // После метки «очистить чат» рисуется только то, что было после неё
@@ -1186,6 +1305,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
         chat.classList.add('fx-dark', 'fx-dark-choices');
         darkAt = performance.now();
         engine.state.dark = 'choices'; save();
+        // голосование – это конец серии: [конец] за кнопками не наступает, поэтому выборы серии
+        // сохраняем для следующей здесь (баг до 20.12.2026: серия 2 «Новогоднего дома» не помнила серию 1)
+        saveCarry();
         waits.push(sleep(3000));
       } else if (n.startsWith('темнот')) {
         // экран медленно темнеет, виден только последний пузырь
@@ -1234,6 +1356,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (isFresh() && !fromStart) { pulse(bottom.querySelector('.start-btn')); return; }
     { const hid = closedHidden(); if (hid) { nudgeHidden(hid); return; } }
     if (s.atChoice) { pulse(bottom.querySelector('.choice-zone')); return; }
+    const before = v2 ? { ...s.vars } : null;
     let ctx;
     try {
       ctx = engine.step();
@@ -1242,6 +1365,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
         const more = engine.step();
         if (!more) break;
         for (const k of ['effects', 'toasts', 'sounds', 'vibro']) more[k] = [...ctx[k], ...more[k]];
+        if (v2) { more.deaths = [...(ctx.deaths || []), ...(more.deaths || [])]; more.voteReached = more.voteReached || ctx.voteReached; }
         more.bgChanged = more.bgChanged || ctx.bgChanged;
         more.transition = more.transition || ctx.transition;
         more.cleared = more.cleared || ctx.cleared;
@@ -1252,6 +1376,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (!ctx) return;
     hapticNow(ctx);
     save();
+    if (v2) afterV2(before, ctx);
     if (fromStart) renderBottom();
     busy = true;
     const myGen = gen;
@@ -1309,6 +1434,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (engine.state.dark === 'choices') return;
     if (gone || typing || busy || vanishWait) return;
     { const hid = closedHidden(); if (hid) { nudgeHidden(hid); return; } }
+    const before = v2 ? { ...engine.state.vars } : null;
     const ctx = engine.choose(i, typed);
     if (!ctx) return;
     hapticNow(ctx);
@@ -1317,6 +1443,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     replyTo = null;
     drawReplyBar();
     save();
+    if (v2) afterV2(before, ctx);
     renderBottom();
     (ctx.items && ctx.items.length ? ctx.items : [ctx.item]).filter(Boolean).forEach((it) => appendItem(it));
     ctx.sounds.forEach((n) => play(n));
@@ -1382,6 +1509,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
       }),
       item('undo', t('menuBackOne'), backOne),
       item('undoChoice', t('menuBackChoice'), backChoice),
+      // формат 2, тестовый сайт и компьютер: точные числа героев, флаги, решения (C9). На основном сайте пункта нет
+      v2 && testMode() ? item('gear', t('testPanel'), () => openTestPanel(engine, story, rec.sig)) : null,
     );
     const back = h('div', { class: 'menu-back', onclick: (e) => { if (e.target === back) close(); } }, menu);
     document.body.append(back);
@@ -1390,8 +1519,16 @@ export async function openChat(root, rec, { onExit, onNext }) {
 
   function restart() {
     engine.reset();
-    save();
+    // формат 2: зритель сам попросил начать заново (с вопросом) – пишем и поверх записи новой версии приложения
+    if (v2) { readOnly = false; saveV2(true); } else save();
     renderAll();
+  }
+  // Формат 2, «только чтение» (сохранение записала более новая версия приложения): не тупик – предлагаем начать
+  // заново, с обычным вопросом «Начать историю заново?» (ревью безопасности C3b–C6, п. 3)
+  async function offerRestart() {
+    const go = await askYesNo(t('readOnlyTitle'), t('readOnlyText'), { yes: t('menuRestart'), no: t('readOnlyLater') });
+    if (!go || gone) return;
+    if (await askYesNo(t('menuRestart'), t('confirmRestart'), { yes: t('yes'), no: t('no'), danger: true })) restart();
   }
   function backOne() {
     if (!engine.backOne()) { flashMsg(t('nothingToUndo')); return; }
@@ -1475,6 +1612,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const s = sheet(h('div', { class: 'profile' },
       big,
       h('div', { class: 'p-name', style: { color: nameColor(name) } }, name),
+      // формат 2: погибший – «был(а) в сети в 00:03» (время смерти из [время]; погиб до серии – «давно»)
+      v2 && engine.isDead(name) ? h('div', { class: 'p-sub' }, engine.deadAt(name) ? t('lastSeenAt', { time: engine.deadAt(name) }) : t('lastSeenLong')) : null,
       h('button', { type: 'button', class: 'btn-small', onclick: async () => {
         if (await changePhoto(name)) { s.close(); openProfile(name); }
       } }, t('changePhoto')),
@@ -1488,8 +1627,11 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const onLeave = () => {
     if (stillHere()) return;
     window.removeEventListener('hashchange', onLeave);
+    document.removeEventListener('visibilitychange', onVisible);
     gone = true;
     gen += 1;
+    if (heroBan) heroBan.clear();
+    document.querySelectorAll('.heroes-page').forEach((p) => p.remove());
     hideCall(); stopVoice(); cancelTyping();
     if (voiceAnim) voiceAnim.finish();
     useSoundSet(null); // свой набор звуков сериала – только пока открыт его чат (иначе в настройках списка играли бы звуки «Платы»)
@@ -1497,6 +1639,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
   window.addEventListener('hashchange', onLeave);
 
   renderAll();
+  if (readOnly) offerRestart();
 }
 
 // Падающий снег за сообщениями: мягкие хлопья разного размера, медленно и чуть вбок, как в окне.

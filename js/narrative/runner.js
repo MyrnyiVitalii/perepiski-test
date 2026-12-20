@@ -1,0 +1,188 @@
+// Ход истории формата 2 (сюжетный движок, этап 1): Engine + кто жив, числа героев, решения, голосование.
+// Всё старое (сообщения, флаги, откат, звонки, чаты) делает Engine; здесь – только новое (техзадание 5.2).
+// Чистый модуль: без страницы и DOM, работает и в Node (тесты T3, T4, проверка сюжета).
+import { Engine } from '../engine.js';
+import { initState, copyNarr, heroChanges, varKey } from './state.js';
+import { applyEffect, testCondition, hasKey, CONDITIONS } from './rules.js';
+
+// Серая строка после ответа Иры на кнопке с «запомнится:»
+export const NOTICE_REMEMBER = 'Это решение запомнится';
+
+// Копия своих полей объекта (числа, флаги): без унаследованных и служебных имён
+const ownCopy = (o) => {
+  const r = {};
+  if (o && typeof o === 'object') for (const k of Object.keys(o)) if (k !== '__proto__') r[k] = o[k];
+  return r;
+};
+
+export class StoryRunner extends Engine {
+  constructor(story, saved, carry = null) {
+    super(story, saved, carry);
+    // observer(node, state) – видит каждую строку сцены перед выполнением (для проверки сюжета, analyzer.js)
+    this.observer = null;
+    // сохранение без новых полей (повреждено) – дополняем, чтобы ход не падал
+    const s = this.state;
+    if (!s.chars || !s.vars || !s.flags || !Array.isArray(s.decisions)) {
+      const n = initState(story, carry);
+      if (!s.chars || typeof s.chars !== 'object') s.chars = n.chars;
+      if (!s.vars || typeof s.vars !== 'object') s.vars = n.vars;
+      if (!s.flags || typeof s.flags !== 'object') s.flags = n.flags;
+      if (!Array.isArray(s.decisions)) s.decisions = [];
+    }
+    if (typeof s.tail !== 'number') s.tail = 0;
+    if (s.voteAt === undefined) s.voteAt = null;
+  }
+
+  // Начало серии: поля Engine + кто жив, числа, флаги (из переноса или «До серии»). trust формата 1 здесь не нужен
+  freshState() {
+    const s = super.freshState();
+    const n = initState(this.story, this.carry);
+    s.chars = n.chars;
+    s.vars = n.vars;
+    s.flags = n.flags;
+    s.decisions = [];
+    s.tail = 0;
+    s.voteAt = null;
+    return s;
+  }
+
+  // Снимок для отката: к снимку Engine добавляем своё
+  pushSnap() {
+    super.pushSnap();
+    const snap = this.snapshots[this.snapshots.length - 1];
+    const s = this.state;
+    snap.chars = copyNarr(s.chars);
+    snap.vars = ownCopy(s.vars);
+    snap.decLen = s.decisions.length;
+    snap.tail = s.tail;
+    snap.voteAt = s.voteAt;
+    snap.lastDir = s.lastDir ? ownCopy(s.lastDir) : null;
+  }
+
+  restore(snap) {
+    const s0 = this.state;
+    // снимок мог прийти из памяти телефона испорченным: длина ленты и место – только в разумных пределах
+    // (logLen 1e9 зависал бы на «Назад», -1 ронял бы ход). engine.js не трогаем – правим копию снимка
+    const sn = Object.create(null);
+    for (const k of Object.keys(snap || {})) sn[k] = snap[k];
+    const int = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x;
+    sn.logLen = int(sn.logLen) ? Math.max(0, Math.min(sn.logLen, s0.log.length)) : s0.log.length;
+    if (typeof sn.scene !== 'string' || !hasKey(this.story.scenes, sn.scene) || !int(sn.index) || sn.index < 0) { sn.scene = s0.scene; sn.index = s0.index; }
+    if (typeof sn.ended !== 'string') sn.ended = null;
+    sn.atChoice = sn.atChoice === true;
+    if (!int(sn.seq) || sn.seq < 0) sn.seq = s0.seq;
+    super.restore(sn);
+    const s = this.state;
+    if (snap.chars) s.chars = copyNarr(snap.chars);
+    if (snap.vars) s.vars = ownCopy(snap.vars);
+    if (typeof snap.decLen === 'number' && snap.decLen <= s.decisions.length) s.decisions.length = snap.decLen;
+    if (typeof snap.tail === 'number') s.tail = snap.tail;
+    if (snap.voteAt !== undefined) s.voteAt = snap.voteAt;
+    if (snap.lastDir !== undefined) s.lastDir = snap.lastDir ? ownCopy(snap.lastDir) : null;
+  }
+
+  // Куда последний раз сдвинулось каждое число героя – стрелки на экране «Герои» (C8b): state.lastDir['страх:Вики'] = 1 | -1.
+  // Необязательное поле (schema не меняется): сохранение без него – «стрелок нет»; откат возвращает его из снимка
+  noteDirs(before) {
+    const s = this.state;
+    const ch = heroChanges(this.story, before, s.vars, s.chars);
+    if (!ch.length) return;
+    const d = ownCopy(s.lastDir);
+    for (const c of ch) d[varKey(c.name, c.hero)] = c.dir;
+    s.lastDir = d;
+  }
+
+  // Условия формата 2 и флаги – через реестр (флаги – только свои поля); старое «доверие» – как в Engine
+  evalCond(c) {
+    if (c && (hasKey(CONDITIONS, c.type) || c.type === 'flag' || c.type === 'invalid')) return testCondition(this.state, c, this.story);
+    return super.evalCond(c);
+  }
+
+  // Строка сцены. «если а: если б: …» разворачиваем циклом (глубину не задаёт текст истории)
+  process(node, ctx) {
+    let n = node;
+    for (;;) {
+      if (this.observer) this.observer(n, this.state);
+      if (n.t !== 'cond') break;
+      if (!this.evalCond(n.cond)) return 'next';
+      n = n.node;
+    }
+    switch (n.t) {
+      case 'kill':
+        if (applyEffect(this.state, n, this.story)) (ctx.deaths || (ctx.deaths = [])).push(n.who);
+        return 'next';
+      case 'var':
+        applyEffect(this.state, n, this.story);
+        return 'next';
+      // [телефон Ник], [воспоминание], [голосование …] – пометки для проверки сюжета и кнопок; на ход не влияют
+      case 'phone': case 'flashback': case 'vote':
+        return 'next';
+      case 'end': {
+        const r = super.process(n, ctx);
+        if (n.kind && r && typeof r === 'object') r.kind = n.kind;
+        return r;
+      }
+      default:
+        return super.process(n, ctx);
+    }
+  }
+
+  // Тап. tail – сколько тапов с последнего решения (для повтора после правки текста, saves.js)
+  step() {
+    const before = ownCopy(this.state.vars);
+    const ctx = super.step();
+    if (!ctx) return ctx;
+    if (!ctx.deaths) ctx.deaths = [];
+    const s = this.state;
+    this.noteDirs(before);
+    s.tail += 1;
+    const ch = this.currentChoice();
+    if (ch && ch.vote && s.voteAt !== ch.vote.id) { s.voteAt = ch.vote.id; ctx.voteReached = true; }
+    return ctx;
+  }
+
+  // Кнопка: сообщения Иры, флаги и переход – Engine; потом «меняет:», «запомнится:», код решения
+  choose(i, typed) {
+    const node = this.currentChoice();
+    const before = ownCopy(this.state.vars);
+    const ctx = super.choose(i, typed);
+    if (!ctx) return ctx;
+    ctx.deaths = [];
+    const s = this.state;
+    const opt = node.options[i];
+    for (const e of opt.effects || []) {
+      if (applyEffect(s, e, this.story) && e.op === 'kill') ctx.deaths.push(e.who);
+    }
+    if (opt.remember) {
+      s.flags[opt.remember] = true;
+      // после сообщений Иры, в том же чате (makeItem помнит [чат …])
+      const it = this.makeItem({ t: 'system', text: NOTICE_REMEMBER, notice: 'remember' });
+      s.log.push(it);
+      ctx.items.push(it); // ctx.item не трогаем: это ответ Иры (к нему цепляется цитата в chat.js)
+    }
+    this.noteDirs(before);
+    s.decisions.push(node.ids && node.ids[i] ? node.ids[i] : String(i));
+    s.tail = 0;
+    s.voteAt = null;
+    return ctx;
+  }
+
+  isDead(name) {
+    const c = hasKey(this.state.chars, name) ? this.state.chars[name] : null;
+    return !!(c && c.alive === false);
+  }
+
+  // «ЧЧ:ММ» из [время] в момент смерти; '' – время неизвестно или герой жив
+  deadAt(name) {
+    return this.isDead(name) ? this.state.chars[name].at || '' : '';
+  }
+
+  // Перенос в следующую серию (ключ v2|carry|…, пишет chat.js): у голосования или в конце серии
+  carryOut(from = '') {
+    const s = this.state;
+    return {
+      schema: 1, from: String(from || ''),
+      chars: copyNarr(s.chars), vars: ownCopy(s.vars), flags: ownCopy(s.flags), decisions: s.decisions.slice(),
+    };
+  }
+}

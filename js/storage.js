@@ -6,7 +6,7 @@
 // Любая другая копия – имя по своей первой части пути: /perepiski-test/ → 'perepiski-test', /foo/ → 'foo'.
 // Пустые части пропускаем: GitHub Pages отдаёт и //perepiski-test/. Берём папку (до последнего «/»), а не файл:
 // /index.html на компьютере – это корень. Та же проверка – в sw.js (SITE).
-function siteName(loc) {
+export function siteName(loc) {
   const seg = (loc.pathname.slice(0, loc.pathname.lastIndexOf('/') + 1).split('/').filter(Boolean)[0] || '').toLowerCase();
   if (seg === 'perepiski') return 'perepiski';
   if (!seg && ['127.0.0.1', 'localhost', '[::1]'].includes(loc.hostname)) return 'perepiski';

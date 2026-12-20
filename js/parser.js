@@ -4,6 +4,11 @@ const PALETTE = ['#FF8A65', '#81C784', '#BA68C8', '#4DD0E1', '#FFD54F', '#F06292
 
 export const sceneKey = (s) => s.trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ');
 
+// Служебные имена объектов JS (__proto__, constructor, toString…): так нельзя звать героя и сцену – иначе запись
+// попала бы в общий прототип всех объектов (проверка безопасности 20.12.2026). Обычные истории это не задевает.
+const BAD_NAMES = Object.getOwnPropertyNames(Object.prototype).concat(['__proto__', 'constructor', 'prototype']);
+const ownKey = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
 const HEADER_KEYS = {
   'название': 'title',
   'описание': 'description',
@@ -18,7 +23,9 @@ const HEADER_KEYS = {
   'звуки': 'soundSet', // «Звуки: плата» – свой набор звуков сериала (sounds.js → SOUND_SETS)
 };
 
-export function parseStory(text) {
+// ext – расширение формата 2 (js/narrative/format.js → makeExt(), этап 1 сюжетного движка). Без него (null) и без
+// строки «Формат: 2» в шапке разбор такой же, как раньше, байт в байт (тест T1 в тесты_движка.mjs)
+export function parseStory(text, ext = null) {
   const story = {
     title: '', description: '', chatTitle: '', chatAvatar: '', type: '', me: '', lang: 'ru',
     characters: {}, charOrder: [], scenes: {}, sceneOrder: [],
@@ -31,8 +38,9 @@ export function parseStory(text) {
 
   const err = (ln, msg) => errors.push({ line: ln, msg });
 
-  const addChar = (name, props = {}) => {
-    if (!story.characters[name]) {
+  const addChar = (name, props = {}, ln = 0) => {
+    if (BAD_NAMES.indexOf(name) >= 0) { err(ln, `Героя нельзя звать «${name}»: это служебное слово программы`); return null; }
+    if (!ownKey(story.characters, name)) {
       story.characters[name] = { name, color: '', avatar: '', about: '', trust: 5, side: '', declared: false };
       story.charOrder.push(name);
     }
@@ -52,16 +60,21 @@ export function parseStory(text) {
     const sm = line.match(/^==\s*(.+?)\s*==$/);
     if (sm) {
       const key = sceneKey(sm[1]);
-      if (story.scenes[key]) err(ln, `Сцена «${sm[1]}» уже есть выше`);
       scene = { key, name: sm[1], items: [], line: ln };
-      story.scenes[key] = scene;
-      story.sceneOrder.push(key);
+      if (BAD_NAMES.indexOf(key) >= 0) err(ln, `Сцену нельзя назвать «${sm[1]}»: это служебное слово программы`); // строки сцены не попадут в историю
+      else {
+        if (ownKey(story.scenes, key)) err(ln, `Сцена «${sm[1]}» уже есть выше`);
+        story.scenes[key] = scene;
+        story.sceneOrder.push(key);
+      }
       mode = 'scene';
       lastMsg = null;
       continue;
     }
 
     if (mode !== 'scene') {
+      // формат 2: «Формат: 2», «Переменные:», «Флаги:», «До серии:»
+      if (ext && ext.headerLine(line, ln, story, err)) continue;
       if (/^персонажи\s*:?\s*$/i.test(line)) { mode = 'chars'; continue; }
       if (mode === 'chars' && line.startsWith('-')) {
         const parts = line.replace(/^-\s*/, '').split('|').map((p) => p.trim());
@@ -70,6 +83,7 @@ export function parseStory(text) {
         const props = { declared: true };
         for (const p of parts) {
           if (p.toLowerCase() === 'я') { story.me = story.me || name; continue; }
+          if (ext && ext.charPart(p, props, name, ln)) continue; // формат 2: «не в чате»
           const m = p.match(/^([^:]+):\s*(.*)$/);
           if (!m) { err(ln, `Не понял «${p}» у персонажа ${name}`); continue; }
           const k = m[1].trim().toLowerCase(), v = m[2].trim();
@@ -80,11 +94,11 @@ export function parseStory(text) {
           else if (k === 'сторона') props.side = v.toLowerCase().startsWith('спр') ? 'right' : 'left';
           else err(ln, `Неизвестное свойство «${m[1]}» у персонажа ${name}`);
         }
-        addChar(name, props);
+        addChar(name, props, ln);
         continue;
       }
       const hm = line.match(/^([^:]+):\s*(.*)$/);
-      if (hm && HEADER_KEYS[hm[1].trim().toLowerCase()]) {
+      if (hm && ownKey(HEADER_KEYS, hm[1].trim().toLowerCase())) {
         story[HEADER_KEYS[hm[1].trim().toLowerCase()]] = hm[2].trim();
         mode = 'header';
         continue;
@@ -132,7 +146,7 @@ export function parseStory(text) {
         if (v === '-') { opt.text = ''; opt.msgs = []; }
         else {
           // каждая строка «текст:» – отдельное сообщение героини; первая заменяет текст кнопки
-          const node = parseSceneLine('Я: ' + v, ln, err);
+          const node = parseSceneLine('Я: ' + v, ln, err, ext);
           if (!opt.msgs || !opt.msgsFromText) { opt.msgs = []; opt.msgsFromText = true; }
           if (node && node.t === 'msg') opt.msgs.push(node);
           opt.text = opt.msgs.length ? opt.msgs[0].text : v;
@@ -153,8 +167,10 @@ export function parseStory(text) {
       }
       continue;
     }
+    // формат 2: «запомнится:», «меняет:», «голосование:», «код:» под кнопкой
+    if (ext && lastNode && lastNode.t === 'choice' && ext.choiceKey(line, lastNode, ln, err)) continue;
 
-    const node = parseSceneLine(line, ln, err);
+    const node = parseSceneLine(line, ln, err, ext);
     if (!node) continue;
     push(node);
     lastMsg = (node.t === 'msg' || node.t === 'author') ? node : (node.t === 'cond' && node.node.t === 'msg' ? node.node : null);
@@ -176,7 +192,7 @@ export function parseStory(text) {
       if (n.t === 'jump') targets.push(n);
       if (n.t === 'choice') targets.push(...n.options);
       for (const tg of targets) {
-        if (!story.scenes[tg.target]) err(tg.line, `Нет сцены «${tg.target}» (нужна строка «== ${tg.target} ==»)`);
+        if (!ownKey(story.scenes, tg.target)) err(tg.line, `Нет сцены «${tg.target}» (нужна строка «== ${tg.target} ==»)`);
       }
     }
   }
@@ -186,9 +202,9 @@ export function parseStory(text) {
   }
   for (const who of speakers) {
     if (who === 'Я') continue;
-    if (!story.characters[who]) addChar(who);
+    if (!ownKey(story.characters, who)) addChar(who);
   }
-  if (!story.characters[story.me] && story.me !== 'Я') addChar(story.me);
+  if (!ownKey(story.characters, story.me) && story.me !== 'Я') addChar(story.me);
 
   let pi = 0;
   for (const name of story.charOrder) {
@@ -213,13 +229,15 @@ export function parseStory(text) {
   story.episode = parseInt(story.episode, 10) || 0;
   if (!story.episode) story.series = '';
 
+  if (ext) ext.finish(story, errors);
   return { story, errors };
 }
 
 const clamp = (n) => Math.max(0, Math.min(10, n));
 
-function parseCond(s, ln, err) {
+function parseCond(s, ln, err, ext) {
   s = s.trim();
+  if (ext) { const c = ext.cond(s, ln, err); if (c) return c; }
   const tm = s.match(/^доверие\s+(.+?)\s*(>=|<=|>|<|=)\s*(-?\d+)$/i);
   if (tm) return { type: 'trust', who: tm[1].trim(), op: tm[2], value: parseInt(tm[3], 10) };
   const nm = s.match(/^не\s+(\S+)$/i);
@@ -229,7 +247,7 @@ function parseCond(s, ln, err) {
   return { type: 'flag', name: s, neg: false };
 }
 
-function parseSceneLine(line, ln, err) {
+function parseSceneLine(line, ln, err, ext) {
   // Переход
   let m = line.match(/^->\s*(.+)$/);
   if (m) return { t: 'jump', target: sceneKey(m[1]), line: ln };
@@ -241,12 +259,12 @@ function parseSceneLine(line, ln, err) {
     const iArrow = rest.indexOf('->');
     const iColon = rest.indexOf(':');
     if (iArrow >= 0 && (iColon < 0 || iArrow < iColon)) {
-      return { t: 'jump', target: sceneKey(rest.slice(iArrow + 2)), cond: parseCond(rest.slice(0, iArrow), ln, err), line: ln };
+      return { t: 'jump', target: sceneKey(rest.slice(iArrow + 2)), cond: parseCond(rest.slice(0, iArrow), ln, err, ext), line: ln };
     }
     if (iColon >= 0) {
-      const inner = parseSceneLine(rest.slice(iColon + 1).trim(), ln, err);
+      const inner = parseSceneLine(rest.slice(iColon + 1).trim(), ln, err, ext);
       if (!inner) return null;
-      return { t: 'cond', cond: parseCond(rest.slice(0, iColon), ln, err), node: inner, line: ln };
+      return { t: 'cond', cond: parseCond(rest.slice(0, iColon), ln, err, ext), node: inner, line: ln };
     }
     err(ln, 'После «если …» нужно «-> сцена» или «: сообщение»');
     return null;
@@ -256,6 +274,8 @@ function parseSceneLine(line, ln, err) {
   m = line.match(/^\[\s*([^\s\]]+)\s*(.*?)\s*\]$/);
   if (m) {
     const cmd = m[1].toLowerCase(), arg = m[2];
+    // формат 2: [погиб …], [страх Вики +2], [голосование …] и другие; undefined – команда не из формата 2
+    if (ext) { const r = ext.command(cmd, arg, ln, err); if (r !== undefined) return r; }
     switch (cmd) {
       case 'время': return { t: 'time', value: arg, line: ln };
       case 'дата': return { t: 'date', text: arg, line: ln };
