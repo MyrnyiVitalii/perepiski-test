@@ -1218,8 +1218,12 @@ export async function openChat(root, rec, { onExit, onNext }) {
         h('button', { class: 'start-btn', type: 'button', onclick: startStory }, t('start'))));
     } else if (choice) {
       // Выбор – всегда кнопками: нажатие сразу отправляет ответ (печатать ничего не нужно)
-      const box = h('div', { class: 'choices choice-zone' + (choice.options.length > 1 ? ' many' : '') });
+      // Голосование зрителей в конце серии (формат 2): у кнопок цифры 1, 2 – Ира просит писать в комментариях «1 или 2»
+      // (Виталик 20.12.2026: «если у нас есть выбор 1 или 2, значит и в приложении… должны быть эти цифры»)
+      const marks = v2 && !!choice.vote;
+      const box = h('div', { class: 'choices choice-zone' + (choice.options.length > 1 ? ' many' : '') + (marks ? ' vote-marks' : '') });
       choice.options.forEach((o, i) => box.append(h('button', { class: 'choice', type: 'button', onclick: () => choose(i) },
+        marks ? h('span', { class: 'choice-mark' }, String(i + 1)) : null,
         h('span', { class: 'choice-label' }, emo(o.label)),
         o.desc ? h('span', { class: 'choice-desc' }, `(${emo(o.desc)})`) : null)));
       bottom.replaceChildren(box);
