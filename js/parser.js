@@ -18,7 +18,9 @@ const HEADER_KEYS = {
   'звуки': 'soundSet', // «Звуки: плата» – свой набор звуков сериала (sounds.js → SOUND_SETS)
 };
 
-export function parseStory(text) {
+// ext – расширение формата 2 (js/narrative/format.js → makeExt(), этап 1 сюжетного движка). Без него (null) и без
+// строки «Формат: 2» в шапке разбор такой же, как раньше, байт в байт (тест T1 в тесты_движка.mjs)
+export function parseStory(text, ext = null) {
   const story = {
     title: '', description: '', chatTitle: '', chatAvatar: '', type: '', me: '', lang: 'ru',
     characters: {}, charOrder: [], scenes: {}, sceneOrder: [],
@@ -62,6 +64,8 @@ export function parseStory(text) {
     }
 
     if (mode !== 'scene') {
+      // формат 2: «Формат: 2», «Переменные:», «Флаги:», «До серии:»
+      if (ext && ext.headerLine(line, ln, story, err)) continue;
       if (/^персонажи\s*:?\s*$/i.test(line)) { mode = 'chars'; continue; }
       if (mode === 'chars' && line.startsWith('-')) {
         const parts = line.replace(/^-\s*/, '').split('|').map((p) => p.trim());
@@ -70,6 +74,7 @@ export function parseStory(text) {
         const props = { declared: true };
         for (const p of parts) {
           if (p.toLowerCase() === 'я') { story.me = story.me || name; continue; }
+          if (ext && ext.charPart(p, props, name, ln)) continue; // формат 2: «не в чате»
           const m = p.match(/^([^:]+):\s*(.*)$/);
           if (!m) { err(ln, `Не понял «${p}» у персонажа ${name}`); continue; }
           const k = m[1].trim().toLowerCase(), v = m[2].trim();
@@ -132,7 +137,7 @@ export function parseStory(text) {
         if (v === '-') { opt.text = ''; opt.msgs = []; }
         else {
           // каждая строка «текст:» – отдельное сообщение героини; первая заменяет текст кнопки
-          const node = parseSceneLine('Я: ' + v, ln, err);
+          const node = parseSceneLine('Я: ' + v, ln, err, ext);
           if (!opt.msgs || !opt.msgsFromText) { opt.msgs = []; opt.msgsFromText = true; }
           if (node && node.t === 'msg') opt.msgs.push(node);
           opt.text = opt.msgs.length ? opt.msgs[0].text : v;
@@ -153,8 +158,10 @@ export function parseStory(text) {
       }
       continue;
     }
+    // формат 2: «запомнится:», «меняет:», «голосование:», «код:» под кнопкой
+    if (ext && lastNode && lastNode.t === 'choice' && ext.choiceKey(line, lastNode, ln, err)) continue;
 
-    const node = parseSceneLine(line, ln, err);
+    const node = parseSceneLine(line, ln, err, ext);
     if (!node) continue;
     push(node);
     lastMsg = (node.t === 'msg' || node.t === 'author') ? node : (node.t === 'cond' && node.node.t === 'msg' ? node.node : null);
@@ -213,13 +220,15 @@ export function parseStory(text) {
   story.episode = parseInt(story.episode, 10) || 0;
   if (!story.episode) story.series = '';
 
+  if (ext) ext.finish(story, errors);
   return { story, errors };
 }
 
 const clamp = (n) => Math.max(0, Math.min(10, n));
 
-function parseCond(s, ln, err) {
+function parseCond(s, ln, err, ext) {
   s = s.trim();
+  if (ext) { const c = ext.cond(s, ln, err); if (c) return c; }
   const tm = s.match(/^доверие\s+(.+?)\s*(>=|<=|>|<|=)\s*(-?\d+)$/i);
   if (tm) return { type: 'trust', who: tm[1].trim(), op: tm[2], value: parseInt(tm[3], 10) };
   const nm = s.match(/^не\s+(\S+)$/i);
@@ -229,7 +238,7 @@ function parseCond(s, ln, err) {
   return { type: 'flag', name: s, neg: false };
 }
 
-function parseSceneLine(line, ln, err) {
+function parseSceneLine(line, ln, err, ext) {
   // Переход
   let m = line.match(/^->\s*(.+)$/);
   if (m) return { t: 'jump', target: sceneKey(m[1]), line: ln };
@@ -241,12 +250,12 @@ function parseSceneLine(line, ln, err) {
     const iArrow = rest.indexOf('->');
     const iColon = rest.indexOf(':');
     if (iArrow >= 0 && (iColon < 0 || iArrow < iColon)) {
-      return { t: 'jump', target: sceneKey(rest.slice(iArrow + 2)), cond: parseCond(rest.slice(0, iArrow), ln, err), line: ln };
+      return { t: 'jump', target: sceneKey(rest.slice(iArrow + 2)), cond: parseCond(rest.slice(0, iArrow), ln, err, ext), line: ln };
     }
     if (iColon >= 0) {
-      const inner = parseSceneLine(rest.slice(iColon + 1).trim(), ln, err);
+      const inner = parseSceneLine(rest.slice(iColon + 1).trim(), ln, err, ext);
       if (!inner) return null;
-      return { t: 'cond', cond: parseCond(rest.slice(0, iColon), ln, err), node: inner, line: ln };
+      return { t: 'cond', cond: parseCond(rest.slice(0, iColon), ln, err, ext), node: inner, line: ln };
     }
     err(ln, 'После «если …» нужно «-> сцена» или «: сообщение»');
     return null;
@@ -256,6 +265,8 @@ function parseSceneLine(line, ln, err) {
   m = line.match(/^\[\s*([^\s\]]+)\s*(.*?)\s*\]$/);
   if (m) {
     const cmd = m[1].toLowerCase(), arg = m[2];
+    // формат 2: [погиб …], [страх Вики +2], [голосование …] и другие; undefined – команда не из формата 2
+    if (ext) { const r = ext.command(cmd, arg, ln, err); if (r !== undefined) return r; }
     switch (cmd) {
       case 'время': return { t: 'time', value: arg, line: ln };
       case 'дата': return { t: 'date', text: arg, line: ln };
