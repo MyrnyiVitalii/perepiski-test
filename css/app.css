@@ -197,6 +197,10 @@ img { -webkit-user-drag: none; user-select: none; }
 .choices.many .choice { min-height: 66px; padding: 15px 18px; justify-content: center; }
 .choice-label { font-size: 1.08em; font-weight: 600; }
 .choice-desc { font-size: .8em; color: var(--choice-sub); font-weight: 400; }
+/* голосование зрителей (формат 2): крупная цифра слева – её видно на видео, зрители пишут её в комментариях (20.12.2026) */
+.choices.vote-marks .choice { position: relative; padding-left: 64px; padding-right: 20px; }
+.choice-mark { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 38px; height: 38px; border-radius: 50%;
+  display: grid; place-items: center; background: #fff; color: var(--choice-bg); font-size: 21px; font-weight: 800; line-height: 1; }
 .choice:nth-child(2) { animation-delay: .06s; }
 .choice:nth-child(3) { animation-delay: .12s; }
 .choice:active { filter: brightness(1.15); transform: scale(.99); }
