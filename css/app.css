@@ -761,7 +761,7 @@ button.back-to-choices svg { width: 24px; height: 24px; }
 /* Формат 2: плашка изменений у героев (макет 11, вариант Б – выбор Виталика 20.12). 3 секунды, нажатий не ловит */
 .hero-banner { position: absolute; left: 0; right: 0; top: calc(56px + var(--safe-top) + 10px); z-index: 4; display: flex; justify-content: center; pointer-events: none; }
 .hb-cap { display: grid; grid-template-columns: 28px auto 24px; align-items: center; gap: 7px 10px; padding: 8px 12px 8px 8px; color: #fff;
-  background: rgba(10, 15, 22, .93); border: 1px solid rgba(255, 255, 255, .08); border-radius: 18px; box-shadow: 0 10px 26px -6px rgba(0, 0, 0, .6);
+  background: #0b1017; border: 1px solid rgba(255, 255, 255, .12); border-radius: 18px; box-shadow: 0 10px 26px -6px rgba(0, 0, 0, .6);
   animation: hb-in .4s cubic-bezier(.22, 1, .36, 1) both; }
 .hero-banner.again .hb-cap { animation: none; }
 .hero-banner.out .hb-cap { animation: hb-out .28s cubic-bezier(.64, 0, .78, 0) both; }
