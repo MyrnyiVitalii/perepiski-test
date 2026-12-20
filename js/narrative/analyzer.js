@@ -12,7 +12,8 @@ import { LETTERS, VOTES_SCHEMA, letterIndex, parseVotesFile, voteResult, voteId 
 const MAX_CHOICES_ON_PATH = 200; // больше кнопок на одном пути – значит, круг без выхода (S5)
 const MAX_STATES = 20000;        // предел разных развилок на одну серию: дальше – предупреждение, а не зависание
 const MAX_MS = 60000;            // и предел времени на весь сериал
-const MAX_STARTS = 300;          // больше начал у серии – проходится выборка из них (S6)
+const MAX_STARTS = 1000;         // больше начал у серии – проходится выборка из них (S6); в техзадании 300, поднято до 1000
+                                 // (решение координатора 20.12: полная проверка ndom-2, 321 начало, – 5,7 с)
 const LOG_KEEP = 60;             // сколько последних сообщений ленты держит копия хода у развилки
 const VISIBLE = ['msg', 'system', 'author', 'voice', 'date', 'react', 'edit', 'pin', 'result', 'because'];
 const MESSAGE = ['msg', 'voice', 'author', 'system', 'result', 'because'];
@@ -528,7 +529,7 @@ function n1Reach(story, file, add, reached, real, sampled) {
 //   problems: [{ code, sev: 'E' | 'W', file, line, msg }]
 //   stats.episodes: [{ file, paths, ends, starts, startsAll, forks, stopped, ms }] – starts проверено из startsAll
 //   opts: { maxStates, maxMs } – предел проверки (по умолчанию 20 000 развилок на серию и 60 с на весь сериал);
-//   maxStarts – больше начал у серии – выборка (по умолчанию 300, S6); votes – итоги голосований для P6 (файл
+//   maxStarts – больше начал у серии – выборка (по умолчанию 1000, S6); votes – итоги голосований для P6 (файл
 //   votes.json целиком или ответ parseVotesFile; ещё раз через parseVotesFile). Без votes P6 не проверяется
 export function analyzeSeries(episodes, opts = {}) {
   const problems = [];
