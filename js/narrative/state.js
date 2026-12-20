@@ -54,3 +54,24 @@ export function initState(story, carry = null) {
   }
   return { chars, vars, flags };
 }
+
+// Что изменилось у героев за один шаг (тап или кнопка) – для плашки «Вики · страх ↑» (техзадание 11.10).
+// before / after – state.vars до и после шага; chars – state.chars после шага.
+// Только числа «у героев» (общие, вроде «уровень», – нет); погибшие не показываются; без чисел, только направление.
+// Порядок – герои как в «Персонажи:», у одного героя – числа как в «Переменные:». Ответ: [{ hero, name, dir: 1 | -1 }]
+export function heroChanges(story, before, after, chars) {
+  const out = [];
+  if (!before || !after || typeof before !== 'object' || typeof after !== 'object') return out;
+  const perChar = Object.keys(story.vars || {}).filter((name) => story.vars[name] && story.vars[name].per === 'char');
+  for (const hero of story.charOrder || []) {
+    if (hasKey(chars, hero) && chars[hero] && chars[hero].alive === false) continue;
+    for (const name of perChar) {
+      const k = varKey(name, hero);
+      if (!hasKey(before, k) || !hasKey(after, k)) continue;
+      const a = before[k], b = after[k];
+      if (typeof a !== 'number' || typeof b !== 'number' || a === b) continue;
+      out.push({ hero, name, dir: b > a ? 1 : -1 });
+    }
+  }
+  return out;
+}

@@ -6,6 +6,7 @@ import { loadNotes, savedAvatar, noteSnippet } from './notes.js';
 import { t, plural } from './i18n.js';
 import { db } from './storage.js';
 import { settings, openSettings, emo } from './settings.js';
+import { saveKey, migrateSave } from './narrative/saves.js';
 
 function lastText(log) {
   for (let i = log.length - 1; i >= 0; i--) {
@@ -46,7 +47,7 @@ const episodeTitle = (r, name) => { const s = r.story.title || ''; return s.star
 // Метка «новая серия»: последнюю серию папки на этом телефоне ещё ни разу не начинали (сохранения нет совсем).
 // Правка текста серии (другой sig) метку не возвращает.
 async function neverStarted(r) {
-  try { return !(await db.get('progress', r.id)); } catch (e) { return false; }
+  try { return !(await db.get('progress', r.format === 2 ? saveKey(r.id) : r.id)); } catch (e) { return false; }
 }
 
 export async function renderLibrary(root, records, { onOpen, onDelete, onOpenNotes, onOpenFolder }) {
@@ -117,8 +118,10 @@ async function folderRow(name, eps, onOpenFolder) {
 async function storyRow(r, title, isNew, listEl, { onOpen, onDelete, onEmpty }) {
   const st = r.story;
   let prog = null;
-  try { prog = await db.get('progress', r.id); } catch (e) { /* нет */ }
-  if (prog && r.sig && prog.sig !== r.sig) prog = null;
+  try { prog = await db.get('progress', r.format === 2 ? saveKey(r.id) : r.id); } catch (e) { /* нет */ }
+  // формат 2: своя запись v2|<id>, проверенная (мусор – как «не начата»); правка текста прогресс не стирает
+  if (r.format === 2) prog = migrateSave(prog);
+  else if (prog && r.sig && prog.sig !== r.sig) prog = null;
   const log = prog?.state?.log || [];
   let progressText = t('progressNew');
   if (prog?.state?.ended != null) progressText = t('progressEnded', { title: prog.state.ended || t('endTitle') });
