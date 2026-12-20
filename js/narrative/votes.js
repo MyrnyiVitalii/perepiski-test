@@ -26,10 +26,11 @@ const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const isCount = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x && x >= 0 && x <= MAX_COUNT;
 
 // Подпись варианта для экрана: управляющие знаки – пробел, знаки смены направления текста (U+202A–U+202E,
-// U+2066–U+2069) – убираются, пробелы схлопнуты, не длиннее 80. Не строка – ''
+// U+2066–U+2069, U+200E, U+200F, U+061C) и невидимые (U+200B, U+200C, U+FEFF) – убираются, пробелы схлопнуты,
+// не длиннее 80. U+200D оставлен: из него собраны эмодзи. Не строка – ''
 export function cleanLabel(x) {
   if (typeof x !== 'string') return '';
-  return x.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
+  return x.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\u200b\u200c\u200e\u200f\u061c\ufeff\u202a-\u202e\u2066-\u2069]/g, '')
     .replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
 }
 
@@ -86,8 +87,10 @@ function cleanEntry(e, test) {
   let result = -1;
   for (let i = 0; i < opts.length; i++) if (e.result === LETTERS[i].letter) result = i;
   if (result < 0) return null;
-  // итог против большинства (не самая большая сторона и не ничья) – такой записи быть не может: как будто итога нет
-  if (total[result] < Math.max.apply(null, total)) return null;
+  // итог против большинства (не самая большая сторона и не ничья) при 10 голосах и больше – такой записи быть не может:
+  // как будто итога нет. Меньше 10 голосов – выбор автора канала (--выбор), он может быть и против большинства
+  const sum = total.reduce((a, b) => a + b, 0);
+  if (sum >= FEW_VOTES && total[result] < Math.max.apply(null, total)) return null;
   return {
     episode: isCount(e.episode) && e.episode >= 1 && e.episode <= 999 ? e.episode : 0,
     rev: isCount(e.rev) && e.rev >= 1 ? e.rev : 1,
