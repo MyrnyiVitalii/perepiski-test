@@ -12,7 +12,9 @@ let finished = false;
 let hideTimer = 0, stuckTimer = 0;
 let updateReady = false;   // в памяти уже лежит новая версия кода – ждём нажатия «Обновить»
 
-const onLibrary = () => !location.hash || location.hash === '#';
+// Список историй или папка в нём (20.12.2026): там видна полоска и приложение может перезапуститься само –
+// перезапуск оставляет адрес, и папка откроется снова
+const onLibrary = () => !location.hash || location.hash === '#' || location.hash.startsWith('#folder/');
 
 function verLabel() {
   return ver ? t('loadVersion', { n: ver.n, date: ver.date }) : '';

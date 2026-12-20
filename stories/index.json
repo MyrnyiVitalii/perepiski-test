@@ -1,13 +1,13 @@
 [
-  { "id": "zevinsk-1", "folder": "zevinsk-1", "date": "2026-11-28T17:11:41+02:00" },
-  { "id": "zevinsk-2", "folder": "zevinsk-2", "date": "2026-11-28T17:11:41+02:00" },
-  { "id": "zevinsk-3", "folder": "zevinsk-3", "date": "2026-12-03T13:21:01+02:00" },
-  { "id": "zevinsk-4", "folder": "zevinsk-4", "date": "2026-12-05T14:40:54+02:00" },
-  { "id": "zevinsk-5", "folder": "zevinsk-5", "date": "2026-12-06T16:17:51+02:00" },
-  { "id": "zevinsk-6", "folder": "zevinsk-6", "date": "2026-12-19T16:42:21+02:00" },
-  { "id": "santa-1", "folder": "santa-1", "date": "2026-12-11T11:18:56+02:00" },
-  { "id": "santa-2", "folder": "santa-2", "date": "2026-12-13T14:30:24+02:00" },
-  { "id": "dom-1", "folder": "dom-1", "date": "2026-12-19T21:45:37+02:00" },
-  { "id": "dom-2", "folder": "dom-2", "date": "2026-12-19T21:57:11+02:00" },
-  { "id": "dom-3", "folder": "dom-3", "date": "2026-12-19T23:01:32+02:00" }
+  { "id": "zevinsk-1", "folder": "zevinsk-1", "group": "Светлый", "date": "2026-11-28T17:11:41+02:00" },
+  { "id": "zevinsk-2", "folder": "zevinsk-2", "group": "Светлый", "date": "2026-11-28T17:11:41+02:00" },
+  { "id": "zevinsk-3", "folder": "zevinsk-3", "group": "Светлый", "date": "2026-12-03T13:21:01+02:00" },
+  { "id": "zevinsk-4", "folder": "zevinsk-4", "group": "Светлый", "date": "2026-12-05T14:40:54+02:00" },
+  { "id": "zevinsk-5", "folder": "zevinsk-5", "group": "Светлый", "date": "2026-12-06T16:17:51+02:00" },
+  { "id": "zevinsk-6", "folder": "zevinsk-6", "group": "Светлый", "date": "2026-12-19T16:42:21+02:00" },
+  { "id": "santa-1", "folder": "santa-1", "group": "Тайный Санта", "date": "2026-12-11T11:18:56+02:00" },
+  { "id": "santa-2", "folder": "santa-2", "group": "Тайный Санта", "date": "2026-12-13T14:30:24+02:00" },
+  { "id": "dom-1", "folder": "dom-1", "group": "Новогодний дом", "date": "2026-12-19T21:45:37+02:00" },
+  { "id": "dom-2", "folder": "dom-2", "group": "Новогодний дом", "date": "2026-12-19T21:57:11+02:00" },
+  { "id": "dom-3", "folder": "dom-3", "group": "Новогодний дом", "date": "2026-12-19T23:01:32+02:00" }
 ]

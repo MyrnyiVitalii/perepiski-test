@@ -2,7 +2,7 @@
 import { parseStory } from './parser.js';
 import { askPersistent, db } from './storage.js';
 import { loadSettings } from './settings.js';
-import { renderLibrary } from './library.js';
+import { renderLibrary, renderFolder } from './library.js';
 import { openChat } from './chat.js';
 import { openNotes } from './notes.js';
 import { h, clearOverlays } from './ui.js';
@@ -12,6 +12,10 @@ import { startUpdateBar } from './updates.js';
 const root = document.getElementById('app');
 let records = [];
 let openedFromList = false;
+// Папки историй (20.12.2026): «Назад» ведёт чат → папка → список
+let chatFrom = '#';          // экран, из которого открыли чат: список «#» или папка «#folder/…»
+let folderFromList = false;  // папку открыли из списка – «Назад» = шаг назад по истории браузера
+const folderHash = (name) => '#folder/' + encodeURIComponent(name);
 
 // Встроенная история: папка с story.txt и assets.json (картинки рядом).
 // Демо лежит в папке demo, остальные истории – в stories/<папка>, список в stories/index.json
@@ -37,7 +41,7 @@ async function loadStoryList() {
     // все истории грузим одновременно (без интернета так быстрее открывается)
     const loaded = await Promise.all(list.filter((s) => !isDeleted(s.id, s.v || 1)).map((s) =>
       loadBundled(s.id, 'stories/' + s.folder, false, s.v || 1)
-        .then((r) => { r.date = s.date || ''; r.order = list.indexOf(s); return r; })
+        .then((r) => { r.date = s.date || ''; r.order = list.indexOf(s); r.group = s.group || ''; return r; })
         .catch((e) => { console.error(e); return null; })));
     // Сначала новые: по дате изменения из index.json («date», ставит обновить_даты_историй.py), без даты – в конце;
     // одна дата – выше та, что ниже в index.json (следующая серия над прошлой)
@@ -77,20 +81,40 @@ async function route() {
     if (rec) {
       if (rec.errors.length && !rec.isDemo) { showErrors(rec); return; }
       await openChat(root, rec, {
-        // Назад в список: если пришли из списка – шаг назад по истории (тогда кнопка «Назад» телефона работает правильно)
+        // Назад – в папку своей истории (без папки – в список). Если пришли именно оттуда – шаг назад по истории
+        // (тогда кнопка «Назад» телефона работает правильно), иначе (прямая ссылка на чат) – заменить адрес
         onExit: () => {
-          if (openedFromList) { openedFromList = false; history.back(); } else location.replace('#');
+          const back = rec.group ? folderHash(rec.group) : '#';
+          if (openedFromList && chatFrom === back) { openedFromList = false; history.back(); } else { openedFromList = false; location.replace(back); }
         },
-        onNext: (id) => { openedFromList = false; location.replace('#chat/' + encodeURIComponent(id)); },
+        // следующая серия встаёт на место этой: «Назад» из неё ведёт туда же, откуда открыли эту (папка та же)
+        onNext: (id) => { location.replace('#chat/' + encodeURIComponent(id)); },
+      });
+      return;
+    }
+  }
+  const f = location.hash.match(/^#folder\/(.+)$/);
+  if (f) {
+    let name = '';
+    try { name = decodeURIComponent(f[1]); } catch (e) { /* битый адрес – откроется список */ }
+    if (records.some((r) => r.group === name)) {
+      openedFromList = false;
+      await renderFolder(root, name, records, {
+        onOpen: (rec) => { openedFromList = true; chatFrom = folderHash(name); location.hash = '#chat/' + encodeURIComponent(rec.id); },
+        onDelete: deleteStory,
+        // Назад в список: если пришли из списка – шаг назад по истории, иначе (прямая ссылка, перезапуск) – заменить адрес
+        onBack: () => { if (folderFromList) { folderFromList = false; history.back(); } else location.replace('#'); },
       });
       return;
     }
   }
   openedFromList = false;
+  folderFromList = false;
   await renderLibrary(root, records, {
-    onOpen: (rec) => { openedFromList = true; location.hash = '#chat/' + encodeURIComponent(rec.id); },
+    onOpen: (rec) => { openedFromList = true; chatFrom = '#'; location.hash = '#chat/' + encodeURIComponent(rec.id); },
     onDelete: deleteStory,
     onOpenNotes: () => { openedFromList = true; location.hash = '#notes'; },
+    onOpenFolder: (name) => { folderFromList = true; location.hash = folderHash(name); },
   });
 }
 
