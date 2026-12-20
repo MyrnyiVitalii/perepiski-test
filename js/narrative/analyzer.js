@@ -7,6 +7,9 @@ import { StoryRunner } from './runner.js';
 import { hasKey, readsOf } from './rules.js';
 
 const MAX_CHOICES_ON_PATH = 200; // больше кнопок на одном пути – значит, круг без выхода (S5)
+const MAX_STATES = 20000;        // предел разных развилок на одну проверку сериала: дальше – предупреждение, а не зависание
+const MAX_MS = 30000;            // и предел времени
+const LOG_KEEP = 60;             // сколько последних сообщений ленты держит копия хода у развилки
 const VISIBLE = ['msg', 'system', 'author', 'voice', 'date', 'react', 'edit', 'pin'];
 const MESSAGE = ['msg', 'voice', 'author', 'system'];
 const SPEAK = ['msg', 'react', 'edit', 'pin'];
@@ -46,104 +49,175 @@ function within(g, start, depth) {
 }
 const msgCount = (story, key) => story.scenes[key].items.filter((n) => { const x = inner(n); return x && x.t === 'msg'; }).length;
 
-// Все пути серии: перебор кнопок (каждая кнопка – развилка). start = { carry, pending }:
-// перенос из прошлой серии (или null) и «запомнится» прошлых серий, которые ещё ждут отдачи
+// Ключ развилки: всё, от чего зависит дальнейший ход и проверка. Ключи объектов – по алфавиту:
+// порядок, в котором ставили флаги и числа, не должен давать «разные» состояния
+const sorted = (o) => JSON.stringify(Object.keys(o || {}).sort().map((k) => [k, o[k]]));
+function forkKey(st, w) {
+  const flags = Object.keys(st.flags || {}).filter((k) => st.flags[k]).sort();
+  return [st.scene, st.index, st.time || '', sorted(st.chars), sorted(st.vars), JSON.stringify(flags),
+    JSON.stringify([...w.pending.keys()].sort()), w.dark ? 1 : 0, w.label.join('|')].join('\n');
+}
+
+// Копия хода у развилки (вернуться к ней за следующей кнопкой). Лента – только хвост: дальше ход смотрит
+// лишь на недавние сообщения (ответ, правка, закреп), а полная лента делала бы копии всё дороже
+function freeze(run, w) {
+  const st = run.state, log = st.log;
+  st.log = log.slice(-LOG_KEEP);
+  const json = JSON.stringify(st);
+  st.log = log;
+  return { json, pending: [...w.pending.entries()], label: w.label.slice(), dark: w.dark, picks: w.picks.slice() };
+}
+function thaw(run, f) {
+  run.state = JSON.parse(f.json);
+  run.snapshots = [];
+  return { pending: new Map(f.pending), label: f.label.slice(), dark: f.dark, sawEnd: false, picks: f.picks.slice() };
+}
+
+// Предел проверки: больше MAX_STATES разных развилок или дольше MAX_MS – стоп с предупреждением, а не зависание
+function overBudget(ctx, line) {
+  const b = ctx.budget;
+  if (b.stopped) return true;
+  if (b.states < b.max && Date.now() <= b.deadline) return false;
+  b.stopped = true;
+  ctx.add('S5', 'W', ctx.file, line || 0, `Проверка остановлена: больше ${b.max} разных развилок или дольше ${Math.round(b.ms / 1000)} с – проверены не все пути (похоже на число, которое растёт без предела, или на круг кнопок)`);
+  return true;
+}
+
+// Все пути серии от одного начала. start = { carry, pending }: перенос из прошлой серии (или null)
+// и «запомнится» прошлых серий, которые ещё ждут отдачи. Каждая развилка с тем же состоянием проходится один раз
+// (ctx.memo, на всю серию): число путей считается сложением, а не перебором – две кнопки, которые сходятся
+// в одну сцену с тем же состоянием, не удваивают работу. Ответ: { paths, ends }
 function enumerate(story, start, ctx) {
+  const run = new StoryRunner(story, null, start.carry);
+  let w = { pending: new Map(start.pending), label: [], dark: false, sawEnd: false, picks: [] };
+  run.observer = (n, st) => observe(story, run, w, n, st, ctx);
   const ends = [];
-  const stack = [[]];
-  let paths = 0;
-  const forks = new Map(); // развилка (кнопки до неё) → { line, out }: дошёл ли отсюда хоть один путь до конца
+  const stack = [];
+  // итог одного куска пути: конец – 1 путь; известная развилка – её число путей; та же развилка выше на этом
+  // же пути – круг (0, путь повторяет уже пройденный); новая развилка – в стек (её пути прибавятся, когда пройдём)
+  const enter = (r, parent) => {
+    if (r.kind !== 'fork') {
+      if (r.end) ends.push(r.end);
+      if (parent) parent.entry.term = true;
+      return 1;
+    }
+    const key = forkKey(run.state, w);
+    if (parent) parent.entry.outs.push(key);
+    const known = ctx.memo.get(key);
+    if (known) return known.done ? known.count : 0;
+    if (overBudget(ctx, r.ch.line)) return 0;
+    if (stack.length >= MAX_CHOICES_ON_PATH) {
+      ctx.add('S5', 'E', ctx.file, r.ch.line, `На одном пути больше ${MAX_CHOICES_ON_PATH} кнопок – похоже на круг без выхода`);
+      if (parent) parent.entry.term = true;
+      return 1;
+    }
+    const entry = { count: 0, done: false, line: r.ch.line, outs: [], term: false };
+    ctx.memo.set(key, entry);
+    ctx.budget.states++;
+    stack.push({ entry, snap: freeze(run, w), ch: r.ch, i: 0 });
+    return 0;
+  };
+  const go = () => {
+    try { return advance(story, run, w, ctx); } catch (e) {
+      if (!ctx.crashed.has(e.message)) { ctx.crashed.add(e.message); ctx.add('S5', 'E', ctx.file, 0, `Ход упал: ${e.message} (кнопки: ${w.picks.join('-') || 'нет'})`); }
+      return { kind: 'error' };
+    }
+  };
+  let paths = enter(go(), null);
   while (stack.length) {
-    const prefix = stack.pop();
-    const res = runPath(story, start, prefix, ctx);
-    if (res.choice) {
-      forks.set(prefix.join(','), { line: res.choice.line, out: false });
-      for (let i = res.choice.options.length - 1; i >= 0; i--) stack.push(prefix.concat([i]));
+    if (overBudget(ctx, 0)) break;
+    const f = stack[stack.length - 1];
+    if (f.i >= f.ch.options.length) {
+      stack.pop();
+      f.entry.done = true;
+      if (stack.length) stack[stack.length - 1].entry.count += f.entry.count; else paths += f.entry.count;
       continue;
     }
-    if (res.cycle) continue; // вернулись к той же развилке с тем же состоянием – этот путь уже пройден
-    paths++;
-    if (res.end) ends.push(res.end);
-    for (let k = 0; k < prefix.length; k++) { const f = forks.get(prefix.slice(0, k).join(',')); if (f) f.out = true; }
+    const i = f.i++;
+    w = thaw(run, f.snap);
+    const opt = f.ch.options[i];
+    if (opt.remember) w.pending.set(opt.remember, { line: opt.line, file: ctx.file });
+    if (opt.vote && !collapses(story, ctx.graph, f.ch, opt)) w.label.push(opt.vote.id + ':' + i);
+    w.picks.push(i + 1);
+    let r;
+    try { run.choose(i); r = go(); } catch (e) { r = { kind: 'error' }; }
+    f.entry.count += enter(r, f);
   }
-  // S5: от развилки все кнопки ведут по кругу назад – выхода нет
-  for (const f of forks.values()) if (!f.out) ctx.add('S5', 'E', ctx.file, f.line, 'От этих кнопок ни один путь не доходит до конца или голосования – круг без выхода');
   return { paths, ends };
 }
 
-// Один путь по списку кнопок. Ответ: { choice } – дошли до новой развилки; { end } – путь кончился; {} – ошибка
-function runPath(story, start, picks, ctx) {
-  const run = new StoryRunner(story, null, start.carry);
-  const file = ctx.file;
-  let dark = false, sawEnd = false, pi = 0;
-  const pending = new Map(start.pending); // «запомнится: F» → { line, file }: ждёт отдачи на этом пути
-  const label = []; // P2: голосования, по которым пошли не по канону
-  const seenAt = new Set(); // развилки на пути: сцена|строка|состояние – круг
-  run.observer = (n, st) => {
-    ctx.visited.add(st.scene);
-    if (n.t === 'end') sawEnd = true;
-    // G2: после [эффект темнота…] видно только конец и кнопки голосования
-    if (dark && VISIBLE.indexOf(n.t) >= 0) ctx.add('G2', 'E', file, n.line, 'После [эффект темнота] на экране ничего не должно появляться (видно только конец или кнопки голосования)');
-    if (n.t === 'effect' && /^темнот/.test(n.name)) dark = true;
-    // D1: погибший пишет, ставит реакцию, правит, закрепляет
-    if (SPEAK.indexOf(n.t) >= 0 && n.who && !run.isMe(n.who) && run.isDead(n.who) && !deadMay(story, st.scene, st.index, n.who)) {
-      ctx.add('D1', 'E', file, n.line, `${n.who} погиб(ла), но ${n.t === 'msg' ? 'пишет' : n.t === 'react' ? 'ставит реакцию' : n.t === 'edit' ? 'правит сообщение' : 'закрепляет'} (нужно [телефон ${n.who}] или [воспоминание] выше в этой сцене)`);
-    }
-    if (n.t === 'room' && n.title && run.isDead(n.title) && !deadMay(story, st.scene, st.index, n.title, true)) {
-      ctx.add('D1', 'W', file, n.line, `Личный чат с погибшим ${n.title} без [телефон ${n.title}]`);
-    }
-    // R1: отдача «запомнится» – условие верно именно потому, что флаг стоит
-    if (pending.size && (n.t === 'cond' || (n.t === 'jump' && n.cond))) {
-      const shown = n.t === 'jump' || MESSAGE.indexOf((inner(n.node) || {}).t) >= 0 || (inner(n.node) || {}).t === 'jump';
-      if (shown && run.evalCond(n.cond)) {
-        for (const f of [...pending.keys()]) {
-          if (!st.flags[f] || readsOf(n.cond).indexOf('flag:' + f) < 0) continue;
-          delete st.flags[f];
-          const without = run.evalCond(n.cond);
-          st.flags[f] = true;
-          if (!without) pending.delete(f);
-        }
+// Кусок пути до развилки или до конца. Ответ: { kind: 'fork', ch } | { kind: 'end', end } | { kind: 'error' }
+function advance(story, run, w, ctx) {
+  for (let guard = 0; guard < 100000; guard++) {
+    const s = run.state;
+    ctx.visited.add(s.scene); // и пустая сцена, в которой observer ничего не видит
+    if (s.voteAt) return { kind: 'end', end: finish(run, w, 'vote') };
+    if (s.ended !== null) {
+      const sc = hasKey(story.scenes, s.scene) ? story.scenes[s.scene] : null;
+      // переход в сцену, которой нет, – это уже S2 (ошибка разбора «Нет сцены»), второй раз не говорим;
+      // одна и та же дыра – одна строка, а не по строке на каждый путь
+      if (!w.sawEnd && sc && !ctx.s3.has(sc.line)) {
+        ctx.s3.add(sc.line);
+        ctx.add('S3', 'E', ctx.file, sc.line, `Путь кончается без [конец], [концовка] или голосования (сцена «${sc.name}», например кнопки: ${w.picks.join('-') || 'нет'})`);
       }
+      return { kind: 'end', end: finish(run, w, 'end') };
     }
-  };
-  try {
-    for (let guard = 0; guard < 100000; guard++) {
-      const s = run.state;
-      ctx.visited.add(s.scene); // и пустая сцена, в которой observer ничего не видит
-      if (s.voteAt) return finish('vote');
-      if (s.ended !== null) {
-        const sc = hasKey(story.scenes, s.scene) ? story.scenes[s.scene] : null;
-        // переход в сцену, которой нет, – это уже S2 (ошибка разбора «Нет сцены»), второй раз не говорим
-        if (!sawEnd && sc) ctx.add('S3', 'E', file, sc.line, `Путь кончается без [конец], [концовка] или голосования (сцена «${sc.name}», кнопки: ${picks.join('-') || 'нет'})`);
-        return finish('end');
-      }
-      const ch = run.currentChoice();
-      if (ch) {
-        if (pi >= picks.length) {
-          if (picks.length >= MAX_CHOICES_ON_PATH) { ctx.add('S5', 'E', file, ch.line, `На одном пути больше ${MAX_CHOICES_ON_PATH} кнопок – похоже на круг без выхода`); return {}; }
-          // та же развилка с тем же состоянием уже была на этом пути – круг (например, неверный код), дальше не идём
-          const key = s.scene + '|' + s.index + '|' + JSON.stringify([s.chars, s.vars, s.flags]);
-          if (seenAt.has(key)) return { cycle: true };
-          return { choice: ch };
-        }
-        seenAt.add(s.scene + '|' + s.index + '|' + JSON.stringify([s.chars, s.vars, s.flags]));
-        const opt = ch.options[picks[pi]];
-        if (opt.remember) pending.set(opt.remember, { line: opt.line, file });
-        if (opt.vote && !collapses(story, ctx.graph, ch, opt)) label.push(opt.vote.id + ':' + picks[pi]);
-        run.choose(picks[pi++]);
-        continue;
-      }
-      run.step();
-    }
-    ctx.add('S5', 'E', file, 0, 'Путь не кончается – похоже на круг');
-    return {};
-  } catch (e) {
-    ctx.add('S5', 'E', file, 0, `Ход упал: ${e.message} (кнопки: ${picks.join('-') || 'нет'})`);
-    return {};
+    const ch = run.currentChoice();
+    if (ch) return { kind: 'fork', ch };
+    run.step();
   }
+  ctx.add('S5', 'E', ctx.file, 0, 'Путь не кончается – похоже на круг');
+  return { kind: 'error' };
+}
 
-  function finish(how) {
-    return { end: { how, carry: run.carryOut(), pending: [...pending.entries()], label: label.join('|') } };
+const finish = (run, w, how) => ({ how, carry: run.carryOut(), pending: [...w.pending.entries()], label: w.label.join('|') });
+
+// Каждая строка сцены перед выполнением: G2, D1, R1
+function observe(story, run, w, n, st, ctx) {
+  const file = ctx.file;
+  ctx.visited.add(st.scene);
+  if (n.t === 'end') w.sawEnd = true;
+  // G2: после [эффект темнота…] видно только конец и кнопки голосования
+  if (w.dark && VISIBLE.indexOf(n.t) >= 0) ctx.add('G2', 'E', file, n.line, 'После [эффект темнота] на экране ничего не должно появляться (видно только конец или кнопки голосования)');
+  if (n.t === 'effect' && /^темнот/.test(n.name)) w.dark = true;
+  // D1: погибший пишет, ставит реакцию, правит, закрепляет
+  if (SPEAK.indexOf(n.t) >= 0 && n.who && !run.isMe(n.who) && run.isDead(n.who) && !deadMay(story, st.scene, st.index, n.who)) {
+    ctx.add('D1', 'E', file, n.line, `${n.who} погиб(ла), но ${n.t === 'msg' ? 'пишет' : n.t === 'react' ? 'ставит реакцию' : n.t === 'edit' ? 'правит сообщение' : 'закрепляет'} (нужно [телефон ${n.who}] или [воспоминание] выше в этой сцене)`);
+  }
+  if (n.t === 'room' && n.title && run.isDead(n.title) && !deadMay(story, st.scene, st.index, n.title, true)) {
+    ctx.add('D1', 'W', file, n.line, `Личный чат с погибшим ${n.title} без [телефон ${n.title}]`);
+  }
+  // R1: отдача «запомнится» – условие верно именно потому, что флаг стоит
+  if (w.pending.size && (n.t === 'cond' || (n.t === 'jump' && n.cond))) {
+    const shown = n.t === 'jump' || MESSAGE.indexOf((inner(n.node) || {}).t) >= 0 || (inner(n.node) || {}).t === 'jump';
+    if (shown && run.evalCond(n.cond)) {
+      for (const f of [...w.pending.keys()]) {
+        if (!st.flags[f] || readsOf(n.cond).indexOf('flag:' + f) < 0) continue;
+        delete st.flags[f];
+        const without = run.evalCond(n.cond);
+        st.flags[f] = true;
+        if (!without) w.pending.delete(f);
+      }
+    }
+  }
+}
+
+// Точное значение вне пределов числа: [страх Ник = 15] при 0–10 – станет 10 (предупреждение)
+function rangeRules(story, file, add) {
+  const check = (e, line, where) => {
+    if (!e || e.op !== 'set' || !hasKey(story.vars, e.var)) return;
+    const d = story.vars[e.var];
+    if (e.value >= d.min && e.value <= d.max) return;
+    add('V1', 'W', file, line || 0, `${where}«${e.var}${e.who ? ' ' + e.who : ''} = ${e.value}» – вне пределов ${d.min}–${d.max}: станет ${e.value < d.min ? d.min : d.max}`);
+  };
+  for (const e of story.before || []) check(e, 0, '«До серии»: ');
+  for (const key of story.sceneOrder) {
+    for (const n0 of story.scenes[key].items) {
+      const n = inner(n0);
+      if (!n) continue;
+      if (n.t === 'var') check(n, n.line, '');
+      if (n.t === 'choice') for (const o of n.options) for (const e of o.effects || []) check(e, o.line, '«меняет:» ');
+    }
   }
 }
 
@@ -254,8 +328,11 @@ function flagUse(story) {
 
 // episodes: [{ file, story, errors }] одной истории (сериала), по номеру серии. Ответ: { problems, stats }
 //   problems: [{ code, sev: 'E' | 'W', file, line, msg }]
-export function analyzeSeries(episodes) {
+//   opts: { maxStates, maxMs } – предел проверки (по умолчанию 20 000 развилок и 30 с на весь сериал)
+export function analyzeSeries(episodes, opts = {}) {
   const problems = [];
+  const max = opts.maxStates > 0 ? opts.maxStates : MAX_STATES, ms = opts.maxMs > 0 ? opts.maxMs : MAX_MS;
+  const budget = { states: 0, max, ms, deadline: Date.now() + ms, stopped: false };
   const keyset = new Set();
   const add = (code, sev, file, line, msg) => {
     const k = code + '|' + sev + '|' + file + '|' + line + '|' + msg;
@@ -301,7 +378,9 @@ export function analyzeSeries(episodes) {
     if (story.format !== 2) return;
     const g = sceneGraph(story);
     const reach = staticRules(story, ep.file, add, g);
-    const ctx = { file: ep.file, add, visited: new Set(), graph: g };
+    rangeRules(story, ep.file, add);
+    if (budget.stopped) { stats.episodes.push({ file: ep.file, paths: 0, ends: 0, starts: 0, stopped: true }); return; }
+    const ctx = { file: ep.file, add, visited: new Set(), graph: g, memo: new Map(), s3: new Set(), crashed: new Set(), budget };
     let paths = 0;
     const next = new Map();
     const lines = new Set();
@@ -310,13 +389,25 @@ export function analyzeSeries(episodes) {
       paths += r.paths;
       for (const e of r.ends) {
         lines.add(e.label);
-        const k = JSON.stringify([e.carry.chars, e.carry.vars, e.carry.flags, e.pending.map((x) => x[0]).sort()]);
+        const fl = Object.keys(e.carry.flags).filter((f) => e.carry.flags[f]).sort();
+        const k = JSON.stringify([sorted(e.carry.chars), sorted(e.carry.vars), fl, e.pending.map((x) => x[0]).sort()]);
         if (!next.has(k)) next.set(k, { carry: e.carry, pending: e.pending });
       }
     }
-    const later = afterVote(story, g);
-    for (const key of story.sceneOrder) {
-      if (reach.has(key) && !ctx.visited.has(key) && !later.has(key)) add('S4', 'W', ep.file, story.scenes[key].line, `Сцена «${story.scenes[key].name}» не встречается ни на одном пути`);
+    // проверку остановил предел – пройдены не все пути: S4 и «круг без выхода» не говорим (были бы ложными)
+    if (!budget.stopped) {
+      const later = afterVote(story, g);
+      for (const key of story.sceneOrder) {
+        if (reach.has(key) && !ctx.visited.has(key) && !later.has(key)) add('S4', 'W', ep.file, story.scenes[key].line, `Сцена «${story.scenes[key].name}» не встречается ни на одном пути`);
+      }
+      // S5: развилка, от которой ни одна цепочка кнопок не доходит до конца или голосования (все ведут назад по кругу)
+      const exit = new Set(), rev = new Map(), q = [];
+      for (const [k, e] of ctx.memo) {
+        for (const o of e.outs) { if (!rev.has(o)) rev.set(o, []); rev.get(o).push(k); }
+        if (e.term) { exit.add(k); q.push(k); }
+      }
+      while (q.length) for (const p of rev.get(q.pop()) || []) if (!exit.has(p)) { exit.add(p); q.push(p); }
+      for (const [k, e] of ctx.memo) if (!exit.has(k)) add('S5', 'E', ep.file, e.line, 'От этих кнопок ни один путь не доходит до конца или голосования – круг без выхода');
     }
     // P3: не последняя серия без голосования
     const hasVote = story.sceneOrder.some((k) => story.scenes[k].items.some((n) => n.t === 'vote'));
@@ -324,9 +415,9 @@ export function analyzeSeries(episodes) {
     if (!hasVote && !final) add('P3', 'W', ep.file, 0, 'Серия без голосования, хотя это не последняя серия (нет [концовка …])');
     // P2: в конце серии не больше двух главных линий
     if (lines.size > 2) add('P2', 'E', ep.file, 0, `В конце серии ${lines.size} главных линии (голосования, по которым пошли не по канону) – можно не больше двух`);
-    stats.episodes.push({ file: ep.file, paths, ends: next.size, starts: starts.length });
+    stats.episodes.push({ file: ep.file, paths, ends: next.size, starts: starts.length, forks: ctx.memo.size, stopped: budget.stopped });
     // последняя написанная серия: «запомнится» без отдачи – R1
-    if (i === eps.length - 1) for (const e of next.values()) for (const [f, at] of e.pending) r1.set(at.file + '|' + at.line + '|' + f, { flag: f, line: at.line, file: at.file });
+    if (i === eps.length - 1 && !budget.stopped) for (const e of next.values()) for (const [f, at] of e.pending) r1.set(at.file + '|' + at.line + '|' + f, { flag: f, line: at.line, file: at.file });
     starts = [{ carry: null, pending: [] }].concat([...next.values()]);
   });
   // R1 – пока предупреждение (этап 1); ошибкой станет, когда будут написаны серии n+1…n+2

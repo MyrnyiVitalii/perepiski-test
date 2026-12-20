@@ -7,6 +7,7 @@ import { hasKey, badName } from './rules.js';
 export const SAVE_SCHEMA = 1;
 const MAX_SNAPSHOTS = 400; // как в engine.js
 const MAX_DECISIONS = 2000;
+const MAX_LOG = 20000; // длиннее лента – не наша запись (самая длинная серия – меньше 1000 строк)
 
 // Ключи в хранилище progress
 export const saveKey = (id) => 'v2|' + id;
@@ -38,12 +39,17 @@ const copyOwn = (o) => cleanMap(o, () => true);
 const cleanVars = (o) => cleanMap(o, (v) => typeof v === 'number' && isFinite(v));
 const cleanDecisions = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string').slice(0, MAX_DECISIONS) : []);
 
+// Наибольший номер сообщения в ленте
+const maxId = (log) => log.reduce((m, it) => (isInt(it.id) && it.id > m ? it.id : m), 0);
+
 // Сохранение из базы → проверенная копия или null (нет schema, мусор). schema больше нашей – вернётся как есть
 // по виду, а loadV2 откроет его только для чтения (сохранение новой версии приложения не перезаписываем)
 export function migrateSave(o) {
   if (!isObj(o) || !isInt(o.schema) || o.schema < 1) return null;
   const st = o.state;
   if (!isObj(st) || typeof st.scene !== 'string' || !isInt(st.index) || st.index < 0 || !Array.isArray(st.log)) return null;
+  // каждая строка ленты – объект, и лента разумной длины (проверка безопасности: иначе ход падал или зависал)
+  if (st.log.length > MAX_LOG || !st.log.every(isObj)) return null;
   switch (o.schema) {
     // будущая версия: case 2 – перевод в нынешний вид
     default: {
@@ -56,9 +62,21 @@ export function migrateSave(o) {
       state.decisions = cleanDecisions(st.decisions);
       state.tail = isInt(st.tail) && st.tail >= 0 ? st.tail : 0;
       state.voteAt = typeof st.voteAt === 'string' ? st.voteAt : null;
-      const snapshots = (Array.isArray(o.snapshots) ? o.snapshots.filter(isObj).slice(-MAX_SNAPSHOTS) : []).map((sn) => {
+      // поля Engine, без которых ход читается неверно: нет ended – это «идёт», а не «кончилась»
+      state.ended = typeof st.ended === 'string' ? st.ended : null;
+      state.atChoice = st.atChoice === true;
+      state.seq = Math.max(isInt(st.seq) && st.seq >= 0 ? st.seq : 0, maxId(st.log));
+      state.time = typeof st.time === 'string' ? st.time : '';
+      state.myReact = copyOwn(st.myReact);
+      // снимок отката – только с разумными полями: длина ленты 1e9 зависала бы на «Назад», -1 роняла бы ход
+      const snapOk = (sn) => isObj(sn) && typeof sn.scene === 'string' && isInt(sn.index) && sn.index >= 0 &&
+        isInt(sn.logLen) && sn.logLen >= 0 && sn.logLen <= st.log.length;
+      const snapshots = (Array.isArray(o.snapshots) ? o.snapshots.filter(snapOk).slice(-MAX_SNAPSHOTS) : []).map((sn) => {
         const r = copyOwn(sn);
         r.flags = cleanFlags(sn.flags);
+        r.ended = typeof sn.ended === 'string' ? sn.ended : null;
+        r.atChoice = sn.atChoice === true;
+        r.seq = isInt(sn.seq) && sn.seq >= 0 ? Math.min(sn.seq, state.seq) : state.seq;
         if (hasKey(sn, 'chars')) r.chars = cleanChars(sn.chars);
         if (hasKey(sn, 'vars')) r.vars = cleanVars(sn.vars);
         return r;
@@ -146,14 +164,19 @@ export function replay(runner, decisions, tail) {
 // Открыть серию формата 2: { runner, readOnly, backup, replayed }.
 // saved – запись из базы под saveKey(rec.id) (или undefined), carry – запись под carryKey2 (или undefined).
 //   нет сохранения                    → свежий ход
-//   schema новее или textDate новее   → ход из сохранения, только чтение (старый текст из памяти телефона – урок 24.11)
+//   schema новее (даже испорченная)   → только чтение: запись новой версии приложения не перезаписываем никогда
+//   мусор (не наша запись)            → свежий ход, backup = запись (chat.js кладёт её в prevKey)
+//   textDate новее                    → ход из сохранения, только чтение (старый текст из памяти телефона – урок 24.11)
 //   тот же sig                         → ход из сохранения (как раньше)
 //   текст изменился                    → backup = сохранение (chat.js кладёт его в prevKey), свежий ход + повтор решений
+// readOnly – chat.js ничего не пишет и предлагает «Начать заново» (тогда запись затирается – по просьбе зрителя)
 export function loadV2(story, rec, saved, carry) {
   const c = migrateCarry(carry);
-  const s = migrateSave(saved);
   const fresh = () => new StoryRunner(story, null, c);
-  if (!s) return { runner: fresh(), readOnly: false, backup: null, replayed: null };
+  // решаем по самой записи, до проверки состояния: schema 99 с битым state – всё равно чужая новая запись
+  const rawNewer = isObj(saved) && isInt(saved.schema) && saved.schema > SAVE_SCHEMA;
+  const s = migrateSave(saved);
+  if (!s) return { runner: fresh(), readOnly: rawNewer, backup: rawNewer || saved == null ? null : saved, replayed: null };
   const sceneOk = hasKey(story.scenes, s.state.scene);
   const newer = s.schema > SAVE_SCHEMA || dateOf(s.textDate) > dateOf(rec.date);
   if (newer) return { runner: sceneOk ? new StoryRunner(story, s, c) : fresh(), readOnly: true, backup: null, replayed: null };

@@ -59,7 +59,18 @@ export class StoryRunner extends Engine {
   }
 
   restore(snap) {
-    super.restore(snap);
+    const s0 = this.state;
+    // снимок мог прийти из памяти телефона испорченным: длина ленты и место – только в разумных пределах
+    // (logLen 1e9 зависал бы на «Назад», -1 ронял бы ход). engine.js не трогаем – правим копию снимка
+    const sn = Object.create(null);
+    for (const k of Object.keys(snap || {})) sn[k] = snap[k];
+    const int = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x;
+    sn.logLen = int(sn.logLen) ? Math.max(0, Math.min(sn.logLen, s0.log.length)) : s0.log.length;
+    if (typeof sn.scene !== 'string' || !hasKey(this.story.scenes, sn.scene) || !int(sn.index) || sn.index < 0) { sn.scene = s0.scene; sn.index = s0.index; }
+    if (typeof sn.ended !== 'string') sn.ended = null;
+    sn.atChoice = sn.atChoice === true;
+    if (!int(sn.seq) || sn.seq < 0) sn.seq = s0.seq;
+    super.restore(sn);
     const s = this.state;
     if (snap.chars) s.chars = copyNarr(snap.chars);
     if (snap.vars) s.vars = ownCopy(snap.vars);
