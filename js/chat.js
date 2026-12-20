@@ -253,7 +253,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
     return new Set([...inRoom].filter((n) => !inGroup.has(n) && n !== story.me));
   })();
   function membersNow() {
-    const sys = engine.state.log.filter((x) => x.t === 'system').map((x) => x.text);
+    // строки-пометки формата 2 (notice: «запомнится», [итог], [потому что …]) – не про участников: «Потому что Вики
+    // покинула чат» не должна убирать Вики (C14b)
+    const sys = engine.state.log.filter((x) => x.t === 'system' && !x.notice).map((x) => x.text);
     return story.charOrder.filter((n) => {
       if (outsiders.has(n)) return false;
       if (v2 && (engine.isDead(n) || char(n).outside)) return false; // формат 2: погибшие и «не в чате» – не участники

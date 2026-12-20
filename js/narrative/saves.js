@@ -3,7 +3,7 @@
 // Чистый модуль: без страницы и DOM.
 import { StoryRunner } from './runner.js';
 import { hasKey, badName } from './rules.js';
-import { LETTERS, letterIndex } from './votes.js';
+import { LETTERS, letterIndex, cleanLabel } from './votes.js';
 
 export const SAVE_SCHEMA = 1;
 export const VOTE_SCHEMA = 1; // свой выбор зрителя на экране голосования (этап 2)
@@ -15,8 +15,13 @@ const MAX_LOG = 20000; // длиннее лента – не наша запис
 export const saveKey = (id) => 'v2|' + id;
 export const prevKey = (id) => 'v2|' + id + '|prev';
 export const carryKey2 = (series, n) => 'v2|carry|' + String(series).toLowerCase() + '|' + n;
-// свой выбор зрителя в голосовании vN сериала (этап 2): { schema:1, letter:'Б', label:'Прячься наверху', at:'<ISO>' }
-export const voteKey = (series, id) => 'v2|vote|' + String(series).toLowerCase() + '|' + id;
+// свой выбор зрителя в голосовании vN сериала (этап 2): { schema:1, letter:'Б', label:'Прячься наверху', at:'<ISO>' }.
+// Сериал – NFC, без пробелов по краям, строчными; null (ключа нет) – сериал пустой или с «|», код не v1…v999
+export function voteKey(series, id) {
+  const s = typeof series === 'string' ? series.normalize('NFC').trim().toLowerCase() : '';
+  if (!s || s.indexOf('|') >= 0 || typeof id !== 'string' || !/^v\d{1,3}$/.test(id)) return null;
+  return 'v2|vote|' + s + '|' + id;
+}
 
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const isInt = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x;
@@ -107,20 +112,24 @@ export function migrateCarry(o) {
 }
 
 // Свой выбор из базы → { schema, letter, label, at } или null. letter – 'А'…'Г' (цифра и латинская буква тоже
-// принимаются и приводятся к русской), label – строка до 80 знаков (можно пустую), at – строка даты или ''
+// принимаются и приводятся к русской), label – cleanLabel из votes.js (без управляющих знаков и смены направления,
+// до 80 знаков, можно пустую), at – строка даты или ''. Запись новее VOTE_SCHEMA – null: её не читаем
+// и не перезаписываем (mayOverwriteVote)
 export function migrateVote(o) {
-  if (!isObj(o) || !isInt(o.schema) || o.schema < 1) return null;
+  if (!isObj(o) || !isInt(o.schema) || o.schema < 1 || o.schema > VOTE_SCHEMA) return null;
   const i = typeof o.letter === 'string' ? letterIndex(o.letter) : -1;
   if (i < 0) return null;
   return {
     schema: o.schema, letter: LETTERS[i].letter,
-    label: typeof o.label === 'string' ? o.label.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
+    label: cleanLabel(o.label),
     at: typeof o.at === 'string' && isFinite(dateOf(o.at)) ? o.at.slice(0, 40) : '',
   };
 }
 
 // Можно ли писать поверх того, что лежит в базе: запись новой версии приложения (schema больше) не трогаем
 export const mayOverwrite = (existing) => !(isObj(existing) && isInt(existing.schema) && existing.schema > SAVE_SCHEMA);
+// то же для своего выбора под voteKey: перед каждой записью (C16)
+export const mayOverwriteVote = (existing) => !(isObj(existing) && isInt(existing.schema) && existing.schema > VOTE_SCHEMA);
 
 // Что положить под saveKey(rec.id)
 export function packSave(runner, rec) {

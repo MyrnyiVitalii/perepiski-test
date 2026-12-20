@@ -15,6 +15,8 @@ export const LETTERS = [
 export const VOTES_SCHEMA = 1;
 export const LESS_THAN_ONE = 'меньше 1\u00a0%';
 
+// меньше голосов – «голосов мало», итог выбирал автор канала (правило подсчёта: «меньше 10 голосов – только с --выбор»)
+export const FEW_VOTES = 10;
 const MAX_SERIES = 50; // больше в файле – не наш файл
 const MAX_VOTES = 50; // голосований у одного сериала
 const MAX_LABEL = 80;
@@ -22,6 +24,14 @@ const MAX_COUNT = 1e9;
 
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const isCount = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x && x >= 0 && x <= MAX_COUNT;
+
+// Подпись варианта для экрана: управляющие знаки – пробел, знаки смены направления текста (U+202A–U+202E,
+// U+2066–U+2069) – убираются, пробелы схлопнуты, не длиннее 80. Не строка – ''
+export function cleanLabel(x) {
+  if (typeof x !== 'string') return '';
+  return x.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
+}
 
 // Номер варианта по значку: 'А' / 'а' / 'A' / 'a' / '1' → 0, 'Б' / 'b' / '2' → 1 … Не значок – -1
 export function letterIndex(x) {
@@ -70,16 +80,18 @@ function cleanEntry(e, test) {
   if (hasKey(e, 'draft') && e.draft !== false && !test) return null;
   const opts = e.options;
   if (!Array.isArray(opts) || opts.length < 2 || opts.length > LETTERS.length) return null;
-  if (!opts.every((x) => typeof x === 'string' && x.trim())) return null;
+  if (!opts.every((x) => cleanLabel(x))) return null;
   const total = e.total;
   if (!Array.isArray(total) || total.length !== opts.length || !total.every(isCount)) return null;
   let result = -1;
   for (let i = 0; i < opts.length; i++) if (e.result === LETTERS[i].letter) result = i;
   if (result < 0) return null;
+  // итог против большинства (не самая большая сторона и не ничья) – такой записи быть не может: как будто итога нет
+  if (total[result] < Math.max.apply(null, total)) return null;
   return {
     episode: isCount(e.episode) && e.episode >= 1 && e.episode <= 999 ? e.episode : 0,
     rev: isCount(e.rev) && e.rev >= 1 ? e.rev : 1,
-    options: opts.map((x) => x.trim().slice(0, MAX_LABEL)),
+    options: opts.map(cleanLabel),
     total: total.slice(),
     result: LETTERS[result].letter,
     tie: e.tie === true,
@@ -117,8 +129,9 @@ export function parseVotesFile(input, opts) {
   return out;
 }
 
-// Итог голосования для экрана и карточки: { index, letter, digit, label, tie, total, percent, percents } или null
-// (нет такого сериала или голосования). votes – ответ parseVotesFile
+// Итог голосования для экрана и карточки: { index, letter, digit, label, tie, low, total, percent, percents } или null
+// (нет такого сериала или голосования). votes – ответ parseVotesFile. low – голосов меньше FEW_VOTES (и 0): итог
+// выбирал автор канала, проценты не показывать
 export function voteResult(votes, series, id) {
   const key = seriesKey(series);
   const vid = voteId(id);
@@ -128,13 +141,15 @@ export function voteResult(votes, series, id) {
   for (let i = 0; i < e.options.length; i++) if (e.result === LETTERS[i].letter) index = i;
   if (index < 0) return null;
   const pc = percents(e.total);
+  const sum = e.total.reduce((s, x) => s + x, 0);
   return {
     index,
     letter: LETTERS[index].letter,
     digit: LETTERS[index].digit,
     label: e.options[index],
     tie: e.tie,
-    total: e.total.reduce((s, x) => s + x, 0),
+    low: sum < FEW_VOTES,
+    total: sum,
     percent: pc[index],
     percents: pc,
   };

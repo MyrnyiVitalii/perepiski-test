@@ -5,19 +5,17 @@
 import { Engine } from '../engine.js';
 import { initState, copyNarr, heroChanges, varKey } from './state.js';
 import { applyEffect, testCondition, hasKey, CONDITIONS } from './rules.js';
-import { voteResult, letterIndex, LETTERS } from './votes.js';
+import { voteResult, letterIndex, LETTERS, parseVotesFile, cleanLabel, VOTES_SCHEMA } from './votes.js';
 
 // Серая строка после ответа Иры на кнопке с «запомнится:»
 export const NOTICE_REMEMBER = 'Это решение запомнится';
 // Карточка [итог vN] и строка [потому что …] (этап 2, техзадание 7, раздел 6)
 export const RESULT_TEXT = 'Зрители выбрали: ';
 export const RESULT_TIE = 'Голосов поровну – решил автор канала: ';
+export const RESULT_LOW = 'Голосов мало – решил автор канала: ';
 export const RESULT_SUB = 'Твой выбор: ';
 export const BECAUSE_TEXT = 'Потому что ';
-const MAX_LABEL = 80; // как в votes.js
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
-// подпись варианта: строка, лишние пробелы убраны, не длиннее MAX_LABEL; иначе ''
-const cleanLabel = (x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL) : '');
 
 // Копия своих полей объекта (числа, флаги): без унаследованных и служебных имён
 const ownCopy = (o) => {
@@ -32,7 +30,9 @@ export class StoryRunner extends Engine {
   constructor(story, saved, carry = null, opts = {}) {
     super(story, saved, carry);
     const o = isObj(opts) ? opts : {};
-    this.votes = isObj(o.votes) ? o.votes : {};
+    // итогам из opts не верим: ещё раз через разбор votes.js (файл целиком или уже разобранный ответ parseVotesFile)
+    const v = o.votes;
+    this.votes = isObj(v) ? parseVotesFile(v.schema === VOTES_SCHEMA && isObj(v.votes) ? v : { schema: VOTES_SCHEMA, votes: v }) : {};
     this.picks = isObj(o.picks) ? o.picks : {};
     this.replays = null; // vN → кнопки повтора голосования (ищутся один раз, при первой карточке)
     // observer(node, state) – видит каждую строку сцены перед выполнением (для проверки сюжета, analyzer.js)
@@ -212,13 +212,14 @@ export class StoryRunner extends Engine {
   }
 
   // Поля карточки [итог vN]: { t:'system', notice:'result', vote, text, sub } или null.
-  // text – итог из votes (ничья – «решил автор канала»); без данных – канон повтора, без процентов.
+  // text – итог из votes (голосов меньше 10 или ничья – «решил автор канала», без процентов); без данных – канон
+  // повтора, без процентов.
   // sub – «Твой выбор: …», если зритель голосовал на экране голосования (picks), иначе ''
   resultFields(id) {
     const r = voteResult(this.votes, this.story.series, id);
     const ch = this.replayChoice(id);
     let text = '';
-    if (r) text = r.tie ? RESULT_TIE + r.label : RESULT_TEXT + r.label + ' · ' + r.percent.text;
+    if (r) text = r.low ? RESULT_LOW + r.label : r.tie ? RESULT_TIE + r.label : RESULT_TEXT + r.label + ' · ' + r.percent.text;
     else if (ch && ch.replay.canon) {
       const c = this.replayLabel(ch, ch.replay.canon);
       if (c) text = RESULT_TEXT + c;
