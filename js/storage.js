@@ -1,6 +1,10 @@
 // Хранение на телефоне (IndexedDB): истории, прогресс, настройки, картинки.
 
-const DB_NAME = 'perepiski';
+// Тестовая копия сайта (/perepiski-test/) лежит на том же адресе myrnyivitalii.github.io, что и основной сайт Иры,
+// поэтому у неё своя база (20.12.2026). Основной сайт (/perepiski/) и запуск на компьютере («/») – прежнее имя
+// 'perepiski': прогресс Иры остаётся на месте. Та же проверка – в sw.js (TEST_SITE).
+const TEST_SITE = typeof location !== 'undefined' && location.pathname.split('/')[1].toLowerCase() === 'perepiski-test';
+const DB_NAME = TEST_SITE ? 'perepiski-test' : 'perepiski';
 const DB_VERSION = 1;
 const STORES = ['stories', 'progress', 'settings', 'assets'];
 

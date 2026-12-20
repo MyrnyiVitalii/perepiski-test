@@ -9,7 +9,18 @@
 // которые уже есть в памяти, заново не качает. Всё качается по 6 файлов сразу, а не по одному.
 // Приложение при каждом запуске просит «sync»: докачать картинки новых историй, которых ещё нет в памяти.
 
-const CACHE = 'perepiski-v2'; // v2 (23.11.2026): старая память со старыми картинками стирается при обновлении
+// Тестовая копия сайта (/perepiski-test/) лежит на том же адресе myrnyivitalii.github.io, что и основной сайт Иры
+// (20.12.2026): у неё своя память, и каждый помощник стирает только свои старые памяти и пишет только своим страницам.
+// Основной сайт (/perepiski/) и запуск на компьютере («/») – прежнее имя 'perepiski-v2'. Та же проверка – в js/storage.js.
+const TEST_SITE = self.location.pathname.split('/')[1].toLowerCase() === 'perepiski-test';
+const CACHE = TEST_SITE ? 'perepiski-test-v2' : 'perepiski-v2'; // v2 (23.11.2026): старая память со старыми картинками стирается при обновлении
+// Своя ли это память: у тестового сайта – 'perepiski-test…', у основного – остальные 'perepiski…' (была 'perepiski-v1')
+const ownCache = (k) => (TEST_SITE ? k.startsWith('perepiski-test') : k.startsWith('perepiski') && !k.startsWith('perepiski-test'));
+// Окна только этого сайта: includeUncontrolled отдаёт все окна адреса, а с ним и окна второго сайта
+async function siteClients() {
+  const scope = self.registration.scope;
+  return (await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })).filter((c) => c.url.startsWith(scope));
+}
 const SHELL = [
   './', 'index.html', 'manifest.json', 'css/app.css',
   'js/app.js', 'js/chat.js', 'js/engine.js', 'js/fx.js', 'js/i18n.js', 'js/images.js', 'js/intro.js', 'js/library.js', 'js/notes.js',
@@ -49,7 +60,7 @@ function notifyUpdate() {
     updateReady = true;
     updateSince = 0;
     try {
-      for (const c of await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })) c.postMessage({ type: 'update-ready' });
+      for (const c of await siteClients()) c.postMessage({ type: 'update-ready' });
     } catch (err) { /* нет окон */ }
   }, 400);
 }
@@ -95,7 +106,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== CACHE && ownCache(k)) await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -207,7 +218,7 @@ async function cacheFirst(e, req) {
 // Сообщить открытому приложению, сколько уже загружено (полоска внизу списка историй)
 async function report(stage, done, total, offline = false) {
   try {
-    for (const c of await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })) c.postMessage({ type: 'progress', stage, done, total, offline });
+    for (const c of await siteClients()) c.postMessage({ type: 'progress', stage, done, total, offline });
   } catch (err) { /* нет окон */ }
 }
 
