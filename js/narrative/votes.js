@@ -1,0 +1,141 @@
+// Голосования зрителей (сюжетный движок, этап 2, техзадание 7_Этап_2, разделы 4, 5, 16.7): значки вариантов,
+// публичный файл stories/votes.json (только итоги, без имён и текстов), проценты для экрана и карточки «Зрители выбрали».
+// Ира просит писать «1 или 2»; счётчик принимает и букву (А/Б, латинские a/b) – поэтому у варианта оба значка.
+// Чистый модуль: без страницы и DOM.
+import { hasKey, badName } from './rules.js';
+
+// Значки вариантов по порядку кнопок: цифра (её видит зритель), буква (А = первая кнопка), латинская буква.
+// word – буква ещё и обычное слово («а», «в»): в комментарии она голос, только если в нём больше ничего нет
+export const LETTERS = [
+  { letter: 'А', digit: '1', latin: 'a', word: true },
+  { letter: 'Б', digit: '2', latin: 'b', word: false },
+  { letter: 'В', digit: '3', latin: 'c', word: true },
+  { letter: 'Г', digit: '4', latin: 'd', word: false },
+];
+export const VOTES_SCHEMA = 1;
+export const LESS_THAN_ONE = 'меньше 1\u00a0%';
+
+const MAX_SERIES = 50; // больше в файле – не наш файл
+const MAX_VOTES = 50; // голосований у одного сериала
+const MAX_LABEL = 80;
+const MAX_COUNT = 1e9;
+
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const isCount = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x && x >= 0 && x <= MAX_COUNT;
+
+// Номер варианта по значку: 'А' / 'а' / 'A' / 'a' / '1' → 0, 'Б' / 'b' / '2' → 1 … Не значок – -1
+export function letterIndex(x) {
+  const s = String(x == null ? '' : x).normalize('NFC').trim();
+  if (s.length !== 1) return -1;
+  for (let i = 0; i < LETTERS.length; i++) {
+    const L = LETTERS[i];
+    if (s === L.digit || s.toUpperCase() === L.letter || s.toLowerCase() === L.latin) return i;
+  }
+  return -1;
+}
+
+// Проценты методом наибольшего остатка: в сумме ровно 100. { value, text }; у варианта с голосами, но меньше
+// половины процента – «меньше 1 %» вместо «0 %». Голосов нет совсем – у всех 0
+export function percents(counts) {
+  const c = Array.isArray(counts) ? counts.map((x) => (isCount(x) ? x : 0)) : [];
+  const total = c.reduce((s, x) => s + x, 0);
+  const value = c.map(() => 0);
+  if (total > 0) {
+    const parts = c.map((x, i) => ({ i, whole: Math.floor((x * 100) / total), rest: (x * 100) % total, x }));
+    let left = 100 - parts.reduce((s, p) => s + p.whole, 0);
+    parts.forEach((p) => { value[p.i] = p.whole; });
+    // больший остаток – первым; при равных – больше голосов, потом раньше по порядку
+    parts.slice().sort((a, b) => (b.rest - a.rest) || (b.x - a.x) || (a.i - b.i)).forEach((p) => {
+      if (left > 0) { value[p.i]++; left--; }
+    });
+  }
+  return value.map((v, i) => ({ value: v, text: v === 0 && c[i] > 0 ? LESS_THAN_ONE : v + '\u00a0%' }));
+}
+
+// Ключ сериала в файле: строчными, NFC, без служебных имён
+function seriesKey(s) {
+  if (typeof s !== 'string') return '';
+  const k = s.normalize('NFC').trim().toLowerCase();
+  return k && k.length <= MAX_LABEL && !badName(k) ? k : '';
+}
+// Код голосования: v1, в1 → 'v1'
+function voteId(s) {
+  const m = /^[vв](\d{1,3})$/i.exec(typeof s === 'string' ? s.trim() : '');
+  return m ? 'v' + Number(m[1]) : '';
+}
+
+// Одна запись голосования из файла → проверенная копия или null. Черновик (draft) – только в тестовом режиме
+function cleanEntry(e, test) {
+  if (!isObj(e)) return null;
+  if (hasKey(e, 'draft') && e.draft !== false && !test) return null;
+  const opts = e.options;
+  if (!Array.isArray(opts) || opts.length < 2 || opts.length > LETTERS.length) return null;
+  if (!opts.every((x) => typeof x === 'string' && x.trim())) return null;
+  const total = e.total;
+  if (!Array.isArray(total) || total.length !== opts.length || !total.every(isCount)) return null;
+  let result = -1;
+  for (let i = 0; i < opts.length; i++) if (e.result === LETTERS[i].letter) result = i;
+  if (result < 0) return null;
+  return {
+    episode: isCount(e.episode) && e.episode >= 1 && e.episode <= 999 ? e.episode : 0,
+    rev: isCount(e.rev) && e.rev >= 1 ? e.rev : 1,
+    options: opts.map((x) => x.trim().slice(0, MAX_LABEL)),
+    total: total.slice(),
+    result: LETTERS[result].letter,
+    tie: e.tie === true,
+  };
+}
+
+// Публичный файл stories/votes.json (текст или уже разобранный объект) → { '<сериал строчными>': { v1: запись } }.
+// Только свои поля и только по белому списку; битый файл, чужая schema – {} (приложение работает без процентов).
+// opts.test – тестовый режим (testpanel.js → testMode): тогда видны и черновики
+export function parseVotesFile(input, opts) {
+  const test = !!(opts && opts.test);
+  let o = input;
+  if (typeof input === 'string') {
+    try { o = JSON.parse(input); } catch (e) { return {}; }
+  }
+  if (!isObj(o) || o.schema !== VOTES_SCHEMA || !isObj(o.votes)) return {};
+  const out = {};
+  let nSeries = 0;
+  for (const s of Object.keys(o.votes)) {
+    if (nSeries >= MAX_SERIES) break;
+    const key = seriesKey(s);
+    const src = o.votes[s];
+    if (!key || hasKey(out, key) || !isObj(src)) continue;
+    const dst = {};
+    let n = 0;
+    for (const id of Object.keys(src)) {
+      if (n >= MAX_VOTES) break;
+      const vid = voteId(id);
+      if (!vid || hasKey(dst, vid)) continue;
+      const e = cleanEntry(src[id], test);
+      if (e) { dst[vid] = e; n++; }
+    }
+    if (n) { out[key] = dst; nSeries++; }
+  }
+  return out;
+}
+
+// Итог голосования для экрана и карточки: { index, letter, digit, label, tie, total, percent, percents } или null
+// (нет такого сериала или голосования). votes – ответ parseVotesFile
+export function voteResult(votes, series, id) {
+  const key = seriesKey(series);
+  const vid = voteId(id);
+  if (!key || !vid || !hasKey(votes, key) || !hasKey(votes[key], vid)) return null;
+  const e = votes[key][vid];
+  let index = -1;
+  for (let i = 0; i < e.options.length; i++) if (e.result === LETTERS[i].letter) index = i;
+  if (index < 0) return null;
+  const pc = percents(e.total);
+  return {
+    index,
+    letter: LETTERS[index].letter,
+    digit: LETTERS[index].digit,
+    label: e.options[index],
+    tie: e.tie,
+    total: e.total.reduce((s, x) => s + x, 0),
+    percent: pc[index],
+    percents: pc,
+  };
+}
