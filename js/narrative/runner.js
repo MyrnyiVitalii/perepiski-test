@@ -1,0 +1,160 @@
+// Ход истории формата 2 (сюжетный движок, этап 1): Engine + кто жив, числа героев, решения, голосование.
+// Всё старое (сообщения, флаги, откат, звонки, чаты) делает Engine; здесь – только новое (техзадание 5.2).
+// Чистый модуль: без страницы и DOM, работает и в Node (тесты T3, T4, проверка сюжета).
+import { Engine } from '../engine.js';
+import { initState, copyNarr } from './state.js';
+import { applyEffect, testCondition, hasKey, CONDITIONS } from './rules.js';
+
+// Серая строка после ответа Иры на кнопке с «запомнится:»
+export const NOTICE_REMEMBER = 'Это решение запомнится';
+
+// Копия своих полей объекта (числа, флаги): без унаследованных и служебных имён
+const ownCopy = (o) => {
+  const r = {};
+  if (o && typeof o === 'object') for (const k of Object.keys(o)) if (k !== '__proto__') r[k] = o[k];
+  return r;
+};
+
+export class StoryRunner extends Engine {
+  constructor(story, saved, carry = null) {
+    super(story, saved, carry);
+    // observer(node, state) – видит каждую строку сцены перед выполнением (для проверки сюжета, analyzer.js)
+    this.observer = null;
+    // сохранение без новых полей (повреждено) – дополняем, чтобы ход не падал
+    const s = this.state;
+    if (!s.chars || !s.vars || !s.flags || !Array.isArray(s.decisions)) {
+      const n = initState(story, carry);
+      if (!s.chars || typeof s.chars !== 'object') s.chars = n.chars;
+      if (!s.vars || typeof s.vars !== 'object') s.vars = n.vars;
+      if (!s.flags || typeof s.flags !== 'object') s.flags = n.flags;
+      if (!Array.isArray(s.decisions)) s.decisions = [];
+    }
+    if (typeof s.tail !== 'number') s.tail = 0;
+    if (s.voteAt === undefined) s.voteAt = null;
+  }
+
+  // Начало серии: поля Engine + кто жив, числа, флаги (из переноса или «До серии»). trust формата 1 здесь не нужен
+  freshState() {
+    const s = super.freshState();
+    const n = initState(this.story, this.carry);
+    s.chars = n.chars;
+    s.vars = n.vars;
+    s.flags = n.flags;
+    s.decisions = [];
+    s.tail = 0;
+    s.voteAt = null;
+    return s;
+  }
+
+  // Снимок для отката: к снимку Engine добавляем своё
+  pushSnap() {
+    super.pushSnap();
+    const snap = this.snapshots[this.snapshots.length - 1];
+    const s = this.state;
+    snap.chars = copyNarr(s.chars);
+    snap.vars = ownCopy(s.vars);
+    snap.decLen = s.decisions.length;
+    snap.tail = s.tail;
+    snap.voteAt = s.voteAt;
+  }
+
+  restore(snap) {
+    super.restore(snap);
+    const s = this.state;
+    if (snap.chars) s.chars = copyNarr(snap.chars);
+    if (snap.vars) s.vars = ownCopy(snap.vars);
+    if (typeof snap.decLen === 'number' && snap.decLen <= s.decisions.length) s.decisions.length = snap.decLen;
+    if (typeof snap.tail === 'number') s.tail = snap.tail;
+    if (snap.voteAt !== undefined) s.voteAt = snap.voteAt;
+  }
+
+  // Условия формата 2 и флаги – через реестр (флаги – только свои поля); старое «доверие» – как в Engine
+  evalCond(c) {
+    if (c && (hasKey(CONDITIONS, c.type) || c.type === 'flag' || c.type === 'invalid')) return testCondition(this.state, c, this.story);
+    return super.evalCond(c);
+  }
+
+  // Строка сцены. «если а: если б: …» разворачиваем циклом (глубину не задаёт текст истории)
+  process(node, ctx) {
+    let n = node;
+    for (;;) {
+      if (this.observer) this.observer(n, this.state);
+      if (n.t !== 'cond') break;
+      if (!this.evalCond(n.cond)) return 'next';
+      n = n.node;
+    }
+    switch (n.t) {
+      case 'kill':
+        if (applyEffect(this.state, n, this.story)) (ctx.deaths || (ctx.deaths = [])).push(n.who);
+        return 'next';
+      case 'var':
+        applyEffect(this.state, n, this.story);
+        return 'next';
+      // [телефон Ник], [воспоминание], [голосование …] – пометки для проверки сюжета и кнопок; на ход не влияют
+      case 'phone': case 'flashback': case 'vote':
+        return 'next';
+      case 'end': {
+        const r = super.process(n, ctx);
+        if (n.kind && r && typeof r === 'object') r.kind = n.kind;
+        return r;
+      }
+      default:
+        return super.process(n, ctx);
+    }
+  }
+
+  // Тап. tail – сколько тапов с последнего решения (для повтора после правки текста, saves.js)
+  step() {
+    const ctx = super.step();
+    if (!ctx) return ctx;
+    if (!ctx.deaths) ctx.deaths = [];
+    const s = this.state;
+    s.tail += 1;
+    const ch = this.currentChoice();
+    if (ch && ch.vote && s.voteAt !== ch.vote.id) { s.voteAt = ch.vote.id; ctx.voteReached = true; }
+    return ctx;
+  }
+
+  // Кнопка: сообщения Иры, флаги и переход – Engine; потом «меняет:», «запомнится:», код решения
+  choose(i, typed) {
+    const node = this.currentChoice();
+    const ctx = super.choose(i, typed);
+    if (!ctx) return ctx;
+    ctx.deaths = [];
+    const s = this.state;
+    const opt = node.options[i];
+    for (const e of opt.effects || []) {
+      if (applyEffect(s, e, this.story) && e.op === 'kill') ctx.deaths.push(e.who);
+    }
+    if (opt.remember) {
+      s.flags[opt.remember] = true;
+      // после сообщений Иры, в том же чате (makeItem помнит [чат …])
+      const it = this.makeItem({ t: 'system', text: NOTICE_REMEMBER, notice: 'remember' });
+      s.log.push(it);
+      ctx.items.push(it); // ctx.item не трогаем: это ответ Иры (к нему цепляется цитата в chat.js)
+    }
+    s.decisions.push(node.ids && node.ids[i] ? node.ids[i] : String(i));
+    s.tail = 0;
+    s.voteAt = null;
+    return ctx;
+  }
+
+  isDead(name) {
+    const c = hasKey(this.state.chars, name) ? this.state.chars[name] : null;
+    return !!(c && c.alive === false);
+  }
+
+  // «ЧЧ:ММ» из [время] в момент смерти; '' – время неизвестно или герой жив
+  deadAt(name) {
+    return this.isDead(name) ? this.state.chars[name].at || '' : '';
+  }
+
+  // Перенос в следующую серию (ключ v2|carry|…, пишет chat.js): у голосования или в конце серии
+  carryOut(from = '') {
+    const s = this.state;
+    return {
+      schema: 1, from: String(from || ''),
+      chars: copyNarr(s.chars), vars: ownCopy(s.vars), flags: ownCopy(s.flags), decisions: s.decisions.slice(),
+    };
+  }
+}
