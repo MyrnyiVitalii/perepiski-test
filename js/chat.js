@@ -916,7 +916,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       const tail = [...rowsEls].slice(-2);
       tail.forEach((el) => el.classList.add('fx-keep'));
     }
-    if (engine.state.ended !== null) saveCarry();
+    if (engine.state.ended !== null || engine.state.dark === 'choices') saveCarry();
     drawPinBar();
     drawReplyBar();
     renderBottom();
@@ -1186,6 +1186,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
         chat.classList.add('fx-dark', 'fx-dark-choices');
         darkAt = performance.now();
         engine.state.dark = 'choices'; save();
+        // голосование – это конец серии: [конец] за кнопками не наступает, поэтому выборы серии
+        // сохраняем для следующей здесь (баг до 20.12.2026: серия 2 «Новогоднего дома» не помнила серию 1)
+        saveCarry();
         waits.push(sleep(3000));
       } else if (n.startsWith('темнот')) {
         // экран медленно темнеет, виден только последний пузырь
