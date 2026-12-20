@@ -36,7 +36,7 @@ const SHELL = [
   'js/app.js', 'js/chat.js', 'js/engine.js', 'js/fx.js', 'js/i18n.js', 'js/images.js', 'js/intro.js', 'js/library.js', 'js/notes.js',
   'js/parser.js', 'js/settings.js', 'js/sounds.js', 'js/storage.js', 'js/themes.js', 'js/ui.js', 'js/updates.js',
   // ядро сюжета, формат 2 (этап 1 сюжетного движка, 20.12.2026)
-  'js/narrative/rules.js', 'js/narrative/state.js', 'js/narrative/format.js', 'js/narrative/runner.js', 'js/narrative/saves.js',
+  'js/narrative/rules.js', 'js/narrative/state.js', 'js/narrative/format.js', 'js/narrative/runner.js', 'js/narrative/saves.js', 'js/narrative/analyzer.js',
   'lang/ru.js', 'vendor/powerglitch/powerglitch.esm.js',
   'fonts/playfair-cyrillic.woff2', 'fonts/playfair-latin.woff2', 'fonts/oswald-cyrillic.woff2', 'fonts/oswald-latin.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
