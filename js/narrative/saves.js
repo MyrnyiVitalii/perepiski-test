@@ -3,7 +3,7 @@
 // Чистый модуль: без страницы и DOM.
 import { StoryRunner } from './runner.js';
 import { hasKey, badName } from './rules.js';
-import { LETTERS, letterIndex, cleanLabel } from './votes.js';
+import { LETTERS, letterIndex, cleanLabel, voteId } from './votes.js';
 
 export const SAVE_SCHEMA = 1;
 export const VOTE_SCHEMA = 1; // свой выбор зрителя на экране голосования (этап 2)
@@ -16,11 +16,13 @@ export const saveKey = (id) => 'v2|' + id;
 export const prevKey = (id) => 'v2|' + id + '|prev';
 export const carryKey2 = (series, n) => 'v2|carry|' + String(series).toLowerCase() + '|' + n;
 // свой выбор зрителя в голосовании vN сериала (этап 2): { schema:1, letter:'Б', label:'Прячься наверху', at:'<ISO>' }.
-// Сериал – NFC, без пробелов по краям, строчными; null (ключа нет) – сериал пустой или с «|», код не v1…v999
+// Сериал – NFC, без пробелов по краям, строчными; код – через voteId из votes.js (в1, V1 → v1), как у voteResult.
+// null (ключа нет) – сериал пустой или с «|», код не v1…v999 (v0, v01, v1000)
 export function voteKey(series, id) {
   const s = typeof series === 'string' ? series.normalize('NFC').trim().toLowerCase() : '';
-  if (!s || s.indexOf('|') >= 0 || typeof id !== 'string' || !/^v\d{1,3}$/.test(id)) return null;
-  return 'v2|vote|' + s + '|' + id;
+  const v = voteId(id);
+  if (!s || s.indexOf('|') >= 0 || !v) return null;
+  return 'v2|vote|' + s + '|' + v;
 }
 
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);

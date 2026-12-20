@@ -1,17 +1,23 @@
 // Проверка сюжета формата 2 (сюжетный движок, этап 1, техзадание 6 и 11.3 п. 2): каждый путь каждой серии
 // проходится настоящим StoryRunner, observer видит каждую строку. Серия n+1 идёт от каждого разного конца серии n
 // и от «без переноса» («До серии»). Правила этапа 1: S1–S5, V1–V4, P1, P2, P3, D1, G2, R1 (R1 – пока предупреждение).
-// Остальные правила (D2, D3, G1, G3, N1, N2, R2, предел путей) – этап 4.
+// Этап 2 (C15, техзадание 7, разделы 7, 8, 16.1): предел начал серии с выборкой (S6), P4 (повтор голосования прошлой
+// серии), P6 (канон = утверждённый итог, opts.votes), N1 (концовки последней серии).
+// Остальные правила (D2, D3, G1, G3, N2, R2, B1, сжатие состояний) – этап 4.
 // Чистый модуль: без страницы и DOM; его зовут проверить_сюжет.mjs и проверить_приложение.mjs.
 import { StoryRunner } from './runner.js';
 import { hasKey, readsOf } from './rules.js';
+import { LETTERS, VOTES_SCHEMA, letterIndex, parseVotesFile, voteResult, voteId } from './votes.js';
 
 const MAX_CHOICES_ON_PATH = 200; // больше кнопок на одном пути – значит, круг без выхода (S5)
-const MAX_STATES = 20000;        // предел разных развилок на одну проверку сериала: дальше – предупреждение, а не зависание
-const MAX_MS = 30000;            // и предел времени
+const MAX_STATES = 20000;        // предел разных развилок на одну серию: дальше – предупреждение, а не зависание
+const MAX_MS = 60000;            // и предел времени на весь сериал
+const MAX_STARTS = 300;          // больше начал у серии – проходится выборка из них (S6)
 const LOG_KEEP = 60;             // сколько последних сообщений ленты держит копия хода у развилки
-const VISIBLE = ['msg', 'system', 'author', 'voice', 'date', 'react', 'edit', 'pin'];
-const MESSAGE = ['msg', 'voice', 'author', 'system'];
+const VISIBLE = ['msg', 'system', 'author', 'voice', 'date', 'react', 'edit', 'pin', 'result', 'because'];
+const MESSAGE = ['msg', 'voice', 'author', 'system', 'result', 'because'];
+// виды концов пути (N1): хорошая концовка, плохая, всё остальное ([конец] без вида, голосование)
+const KIND_GOOD = 1, KIND_BAD = 2, KIND_OTHER = 4;
 const SPEAK = ['msg', 'react', 'edit', 'pin'];
 
 const inner = (n) => { while (n && n.t === 'cond') n = n.node; return n; };
@@ -70,48 +76,55 @@ function freeze(run, w) {
 function thaw(run, f) {
   run.state = JSON.parse(f.json);
   run.snapshots = [];
-  return { pending: new Map(f.pending), label: f.label.slice(), dark: f.dark, sawEnd: false, picks: f.picks.slice() };
+  return { pending: new Map(f.pending), label: f.label.slice(), dark: f.dark, sawEnd: false, picks: f.picks.slice(), endKind: '', endLine: 0 };
 }
 
-// Предел проверки: больше MAX_STATES разных развилок или дольше MAX_MS – стоп с предупреждением, а не зависание
+// Предел проверки: больше MAX_STATES разных развилок в серии или дольше MAX_MS на сериал – стоп с предупреждением
 function overBudget(ctx, line) {
   const b = ctx.budget;
   if (b.stopped) return true;
   if (b.states < b.max && Date.now() <= b.deadline) return false;
   b.stopped = true;
-  ctx.add('S5', 'W', ctx.file, line || 0, `Проверка остановлена: больше ${b.max} разных развилок или дольше ${Math.round(b.ms / 1000)} с – проверены не все пути (похоже на число, которое растёт без предела, или на круг кнопок)`);
+  ctx.add('S5', 'W', ctx.file, line || 0, `Проверка остановлена: больше ${b.max} разных развилок в серии или дольше ${Math.round(b.ms / 1000)} с на сериал – проверены не все пути (похоже на число, которое растёт без предела, или на круг кнопок)`);
   return true;
 }
 
 // Все пути серии от одного начала. start = { carry, pending }: перенос из прошлой серии (или null)
 // и «запомнится» прошлых серий, которые ещё ждут отдачи. Каждая развилка с тем же состоянием проходится один раз
 // (ctx.memo, на всю серию): число путей считается сложением, а не перебором – две кнопки, которые сходятся
-// в одну сцену с тем же состоянием, не удваивают работу. Ответ: { paths, ends }
+// в одну сцену с тем же состоянием, не удваивают работу. Ответ: { paths, ends, kinds }; kinds – виды концов,
+// до которых доходит это начало (KIND_GOOD | KIND_BAD | KIND_OTHER): у развилки они хранятся, как число путей
 function enumerate(story, start, ctx) {
   const run = new StoryRunner(story, null, start.carry);
-  let w = { pending: new Map(start.pending), label: [], dark: false, sawEnd: false, picks: [] };
+  let w = { pending: new Map(start.pending), label: [], dark: false, sawEnd: false, picks: [], endKind: '', endLine: 0 };
   run.observer = (n, st) => observe(story, run, w, n, st, ctx);
   const ends = [];
   const stack = [];
+  let kinds = 0;
   // итог одного куска пути: конец – 1 путь; известная развилка – её число путей; та же развилка выше на этом
   // же пути – круг (0, путь повторяет уже пройденный); новая развилка – в стек (её пути прибавятся, когда пройдём)
   const enter = (r, parent) => {
     if (r.kind !== 'fork') {
-      if (r.end) ends.push(r.end);
-      if (parent) parent.entry.term = true;
+      let b = 0;
+      if (r.end) { ends.push(r.end); b = endRule(ctx, r.end, w); }
+      if (parent) { parent.entry.term = true; parent.entry.kinds |= b; } else kinds |= b;
       return 1;
     }
     const key = forkKey(run.state, w);
     if (parent) parent.entry.outs.push(key);
     const known = ctx.memo.get(key);
-    if (known) return known.done ? known.count : 0;
+    if (known) {
+      if (!known.done) return 0;
+      if (parent) parent.entry.kinds |= known.kinds; else kinds |= known.kinds;
+      return known.count;
+    }
     if (overBudget(ctx, r.ch.line)) return 0;
     if (stack.length >= MAX_CHOICES_ON_PATH) {
       ctx.add('S5', 'E', ctx.file, r.ch.line, `На одном пути больше ${MAX_CHOICES_ON_PATH} кнопок – похоже на круг без выхода`);
       if (parent) parent.entry.term = true;
       return 1;
     }
-    const entry = { count: 0, done: false, line: r.ch.line, outs: [], term: false };
+    const entry = { count: 0, done: false, line: r.ch.line, outs: [], term: false, kinds: 0 };
     ctx.memo.set(key, entry);
     ctx.budget.states++;
     stack.push({ entry, snap: freeze(run, w), ch: r.ch, i: 0 });
@@ -130,7 +143,11 @@ function enumerate(story, start, ctx) {
     if (f.i >= f.ch.options.length) {
       stack.pop();
       f.entry.done = true;
-      if (stack.length) stack[stack.length - 1].entry.count += f.entry.count; else paths += f.entry.count;
+      if (stack.length) {
+        const up = stack[stack.length - 1].entry;
+        up.count += f.entry.count;
+        up.kinds |= f.entry.kinds;
+      } else { paths += f.entry.count; kinds |= f.entry.kinds; }
       continue;
     }
     const i = f.i++;
@@ -143,7 +160,19 @@ function enumerate(story, start, ctx) {
     try { run.choose(i); r = go(); } catch (e) { r = { kind: 'error' }; }
     f.entry.count += enter(r, f);
   }
-  return { paths, ends };
+  return { paths, ends, kinds };
+}
+
+// Вид конца пути (KIND_*). В серии с концовками (ctx.final) каждый путь кончается [концовка хорошая|плохая] – N1;
+// путь, упавший с конца файла, – уже S3, второй раз не говорим
+function endRule(ctx, end, w) {
+  if (end.kind === 'good') return KIND_GOOD;
+  if (end.kind === 'bad') return KIND_BAD;
+  if (ctx.final && end.kind && !ctx.n1.has(end.line)) {
+    ctx.n1.add(end.line);
+    ctx.add('N1', 'E', ctx.file, end.line, `В серии с концовками путь кончается ${end.kind === 'vote' ? 'голосованием' : '[конец] без вида'} – нужно [концовка хорошая …] или [концовка плохая …] (например кнопки: ${w.picks.join('-') || 'нет'})`);
+  }
+  return KIND_OTHER;
 }
 
 // Кусок пути до развилки или до конца. Ответ: { kind: 'fork', ch } | { kind: 'end', end } | { kind: 'error' }
@@ -170,13 +199,16 @@ function advance(story, run, w, ctx) {
   return { kind: 'error' };
 }
 
-const finish = (run, w, how) => ({ how, carry: run.carryOut(), pending: [...w.pending.entries()], label: w.label.join('|') });
+// kind: 'good' | 'bad' – концовка, 'plain' – [конец] без вида, 'vote' – голосование, '' – путь упал с конца файла (S3)
+const finish = (run, w, how) => ({ how, carry: run.carryOut(), pending: [...w.pending.entries()], label: w.label.join('|'),
+  kind: how === 'vote' ? 'vote' : w.sawEnd ? w.endKind || 'plain' : '', line: w.endLine });
 
 // Каждая строка сцены перед выполнением: G2, D1, R1
 function observe(story, run, w, n, st, ctx) {
   const file = ctx.file;
   ctx.visited.add(st.scene);
-  if (n.t === 'end') w.sawEnd = true;
+  if (n.t === 'end') { w.sawEnd = true; w.endKind = n.kind || ''; w.endLine = n.line; }
+  if (n.t === 'vote') w.endLine = n.line;
   // G2: после [эффект темнота…] видно только конец и кнопки голосования
   if (w.dark && VISIBLE.indexOf(n.t) >= 0) ctx.add('G2', 'E', file, n.line, 'После [эффект темнота] на экране ничего не должно появляться (видно только конец или кнопки голосования)');
   if (n.t === 'effect' && /^темнот/.test(n.name)) w.dark = true;
@@ -308,6 +340,159 @@ function staticRules(story, file, add, g) {
   return reach;
 }
 
+// Все строки серии по порядку, условия «если …:» развёрнуты (внутренняя строка)
+function nodesOf(story) {
+  const out = [];
+  for (const key of story.sceneOrder) for (const n0 of story.scenes[key].items) { const n = inner(n0); if (n) out.push(n); }
+  return out;
+}
+const digitOf = (letter) => { const i = letterIndex(letter); return i >= 0 ? LETTERS[i].digit : '?'; };
+
+// P4 и P6 у одного выбора-повтора (у кнопок «голосование: vN <номер>»). known – голосования сериала: код → кнопок
+function replayRules(n, story, file, add, known, votes) {
+  const opts = n.options;
+  if (opts.length < 2) add('P4', 'E', file, n.line, 'Повтор голосования из одной кнопки: нужны кнопки всех вариантов голосования');
+  const ids = [];
+  for (const o of opts) {
+    if (!o.vote) add('P4', 'E', file, o.line, 'У кнопки нет «голосование: vN <номер>»: в повторе голосования оно нужно у каждой кнопки');
+    else if (ids.indexOf(o.vote.id) < 0) ids.push(o.vote.id);
+  }
+  if (ids.length > 1) add('P4', 'E', file, n.line, `У кнопок одного выбора разные голосования: ${ids.join(', ')} – выбор повторяет одно голосование`);
+  const seen = {};
+  let canon = null;
+  for (const o of opts) {
+    if (!o.vote) continue;
+    const v = o.vote;
+    if (!v.letter) add('P4', 'E', file, o.line, `Нет номера варианта: нужно «голосование: ${v.id} 2 канон» или «голосование: ${v.id} 1» (цифра – место варианта в голосовании прошлой серии, 1 – первая кнопка)`);
+    else if (hasKey(seen, v.letter)) add('P4', 'E', file, o.line, `Номер ${digitOf(v.letter)} уже у кнопки в строке ${seen[v.letter]}: у каждого варианта голосования одна кнопка`);
+    else seen[v.letter] = o.line;
+    if (!v.canon) continue;
+    if (canon) add('P4', 'E', file, o.line, `Второй «канон» (первый – в строке ${canon.line}): канон один`);
+    else canon = o;
+  }
+  if (!canon) add('P4', 'E', file, n.line, 'Нет «канон»: у одной кнопки повтора должно быть «канон» – по ней идёт сюжет');
+  if (ids.length !== 1) return;
+  const id = ids[0];
+  // P6: канон – как утверждённый итог (только если итоги переданы: проверить_сюжет.mjs --голоса, проверить_приложение.mjs)
+  if (votes && canon && canon.vote.letter) {
+    const r = voteResult(votes, story.series, id);
+    if (!r) add('P6', 'W', file, n.line, `Нет утверждённого итога голосования ${id}: «канон» не с чем сравнить (при публикации – ошибка)`);
+    else if (r.letter !== canon.vote.letter) add('P6', 'E', file, canon.line, `«канон» – вариант ${digitOf(canon.vote.letter)}, а зрители выбрали ${r.digit} («${r.label}»): канон должен совпадать с итогом голосования`);
+  }
+  const k = known.get(id) || 0;
+  if (!k) return; // голосования нет в проверяемых сериях (или кнопки к нему не привязались – это уже S1)
+  for (const o of opts) {
+    if (o.vote && o.vote.letter && letterIndex(o.vote.letter) >= k) add('P4', 'E', file, o.line, `В голосовании ${id} только ${k} варианта – номера ${digitOf(o.vote.letter)} в нём нет`);
+  }
+  for (let j = 0; j < k && j < LETTERS.length; j++) {
+    if (!hasKey(seen, LETTERS[j].letter)) add('P4', 'E', file, n.line, `Нет кнопки с номером ${LETTERS[j].digit} (вариант ${LETTERS[j].digit} голосования ${id})`);
+  }
+}
+
+// P4: повтор голосования прошлой серии; [итог vN] без такого голосования в сериале (опечатка) – предупреждение.
+// Серия N+1 после серии N с голосованием vN: первый выбор – повтор vN, перед ним [итог vN] (иначе предупреждение).
+// Код голосования – только v1…v999 без нуля впереди (votes.js → voteId): иначе свой выбор зрителя не сохранить
+// и итог не найти
+function voteRules(eps, add, votes) {
+  const known = new Map(); // код голосования → кнопок в нём (0 – кнопки к [голосование] не привязались)
+  for (const ep of eps) {
+    if (ep.story.format !== 2) continue;
+    for (const n of nodesOf(ep.story)) {
+      if (n.t === 'vote' && !known.has(n.id)) known.set(n.id, 0);
+      if (n.t === 'choice' && n.vote && !known.get(n.vote.id)) known.set(n.vote.id, n.options.length);
+    }
+  }
+  const badId = (id, file, line) => { if (voteId(id) !== id) add('P4', 'E', file, line, `Код голосования «${id}»: нужно v1…v999 без нуля впереди (v1, v2 …)`); };
+  eps.forEach((ep, i) => {
+    const story = ep.story, file = ep.file;
+    if (story.format !== 2) return;
+    const all = nodesOf(story);
+    for (const n of all) {
+      if (n.t === 'vote' || n.t === 'result') badId(n.id, file, n.line);
+      if (n.t === 'choice') for (const o of n.options) if (o.vote) badId(o.vote.id, file, o.line);
+      if (n.t === 'result' && !known.has(n.id)) add('P4', 'W', file, n.line, `[итог ${n.id}]: голосования ${n.id} нет ни в одной проверенной серии сериала – опечатка?`);
+      if (n.t === 'choice' && n.options.some((o) => o.vote)) replayRules(n, story, file, add, known, votes);
+    }
+    const prev = i > 0 ? eps[i - 1] : null;
+    if (!prev || prev.story.format !== 2) return;
+    const a = prev.story.episode || 0, b = story.episode || 0;
+    if (a && b && b !== a + 1) return; // между ними пропущена серия – не проверяем
+    const pv = nodesOf(prev.story).find((n) => n.t === 'vote');
+    if (!pv) return;
+    const first = all.find((n) => n.t === 'choice');
+    if (!first) { add('P4', 'E', file, 0, `В серии нет кнопок, а первый выбор должен повторять голосование ${pv.id} прошлой серии`); return; }
+    const ids = [];
+    for (const o of first.options) if (o.vote && ids.indexOf(o.vote.id) < 0) ids.push(o.vote.id);
+    if (!ids.length) add('P4', 'E', file, first.line, `Первый выбор серии должен повторять голосование ${pv.id} прошлой серии: у каждой кнопки «голосование: ${pv.id} <номер>», у одной – «канон»`);
+    else if (ids.some((x) => x !== pv.id)) add('P4', 'E', file, first.line, `Первый выбор повторяет ${ids.join(', ')}, а голосование прошлой серии – ${pv.id}`);
+    else if (!all.some((n) => n.t === 'result' && n.id === pv.id && n.line < first.line)) add('P4', 'W', file, first.line, `Перед повтором голосования ${pv.id} нет [итог ${pv.id}]: зритель не увидит, что выбрали зрители`);
+  });
+}
+
+// Числа, которые читают условия серий (для выборки начал): 'страх:Вики', 'уровень'
+function numbersRead(eps) {
+  const out = new Set();
+  const take = (c) => { for (const r of readsOf(c)) if (r.startsWith('var:')) out.add(r.slice(4)); };
+  for (const ep of eps) {
+    if (ep.story.format !== 2) continue;
+    for (const key of ep.story.sceneOrder) {
+      for (const n0 of ep.story.scenes[key].items) {
+        let n = n0;
+        while (n && n.t === 'cond') { take(n.cond); n = n.node; }
+        if (n && n.t === 'jump' && n.cond) take(n.cond);
+      }
+    }
+  }
+  return [...out].sort();
+}
+
+// Зерно выборки – от имени сериала (FNV-1a), случайные числа по зерну (mulberry32): тот же сериал – та же выборка
+function seedOf(s) {
+  let h = 0x811c9dc5;
+  for (let k = 0; k < s.length; k++) { h ^= s.charCodeAt(k); h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+}
+function random(seed) {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Выборка начал: всегда «без переноса» и начала с самым малым и самым большим значением каждого читаемого числа,
+// остальное – по зерну до max. Порядок – как в списке начал
+function sampleStarts(starts, max, seed, nums, story) {
+  const pick = new Set([0]);
+  const val = (st, k) => {
+    if (hasKey(st.carry.vars, k)) return st.carry.vars[k];
+    const name = k.split(':')[0];
+    return hasKey(story.vars, name) ? story.vars[name].start : 0;
+  };
+  for (const k of nums) {
+    let lo = -1, hi = -1;
+    starts.forEach((st, j) => {
+      if (!st.carry) return;
+      const v = val(st, k);
+      if (lo < 0 || v < val(starts[lo], k)) lo = j;
+      if (hi < 0 || v > val(starts[hi], k)) hi = j;
+    });
+    if (lo >= 0) pick.add(lo);
+    if (hi >= 0) pick.add(hi);
+  }
+  const rest = [];
+  for (let j = 1; j < starts.length; j++) if (!pick.has(j)) rest.push(j);
+  const rnd = random(seed);
+  for (let j = rest.length - 1; j > 0; j--) {
+    const r = Math.floor(rnd() * (j + 1));
+    const t = rest[j]; rest[j] = rest[r]; rest[r] = t;
+  }
+  for (const j of rest) { if (pick.size >= max) break; pick.add(j); }
+  return [...pick].sort((x, y) => x - y).map((j) => starts[j]);
+}
+
 // Флаги серии: кто читает, кто ставит (V2)
 function flagUse(story) {
   const reads = new Map(), writes = new Map();
@@ -326,12 +511,32 @@ function flagUse(story) {
   return { reads, writes };
 }
 
+// N1: в серии с концовками достижимы и хорошая, и плохая. reached – [{ carry, kinds }] по началам; real – «без
+// переноса» не в счёт (есть прошлая серия); sampled – проверены не все начала: «не достичь» тогда только предупреждение
+function n1Reach(story, file, add, reached, real, sampled) {
+  const ends = nodesOf(story).filter((n) => n.t === 'end' && n.kind);
+  for (const [bit, kind, name] of [[KIND_GOOD, 'good', 'хорошая'], [KIND_BAD, 'bad', 'плохая']]) {
+    const first = ends.find((n) => n.kind === kind);
+    if (!first) { add('N1', 'E', file, 0, `В серии с концовками нет [концовка ${name} …]: нужна хотя бы одна хорошая и одна плохая`); continue; }
+    if (reached.some((x) => (x.carry || !real) && (x.kinds & bit))) continue;
+    if (reached.some((x) => x.kinds & bit)) add('N1', 'W', file, first.line, `До ${name === 'хорошая' ? 'хорошей' : 'плохой'} концовки доходят только без переноса (кто не смотрел прошлую серию): из концов прошлой серии её не достичь` + (sampled ? ' (проверены не все начала – выборка)' : ''));
+    else add('N1', sampled ? 'W' : 'E', file, first.line, `Ни один путь не доходит до ${name === 'хорошая' ? 'хорошей' : 'плохой'} концовки` + (sampled ? ' (проверены не все начала – выборка)' : ''));
+  }
+}
+
 // episodes: [{ file, story, errors }] одной истории (сериала), по номеру серии. Ответ: { problems, stats }
 //   problems: [{ code, sev: 'E' | 'W', file, line, msg }]
-//   opts: { maxStates, maxMs } – предел проверки (по умолчанию 20 000 развилок и 30 с на весь сериал)
+//   stats.episodes: [{ file, paths, ends, starts, startsAll, forks, stopped, ms }] – starts проверено из startsAll
+//   opts: { maxStates, maxMs } – предел проверки (по умолчанию 20 000 развилок на серию и 60 с на весь сериал);
+//   maxStarts – больше начал у серии – выборка (по умолчанию 300, S6); votes – итоги голосований для P6 (файл
+//   votes.json целиком или ответ parseVotesFile; ещё раз через parseVotesFile). Без votes P6 не проверяется
 export function analyzeSeries(episodes, opts = {}) {
   const problems = [];
   const max = opts.maxStates > 0 ? opts.maxStates : MAX_STATES, ms = opts.maxMs > 0 ? opts.maxMs : MAX_MS;
+  const maxStarts = opts.maxStarts > 0 ? opts.maxStarts : MAX_STARTS;
+  const v = opts.votes;
+  const votes = v && typeof v === 'object' && !Array.isArray(v)
+    ? parseVotesFile(v.schema === VOTES_SCHEMA && v.votes && typeof v.votes === 'object' ? v : { schema: VOTES_SCHEMA, votes: v }) : null;
   const budget = { states: 0, max, ms, deadline: Date.now() + ms, stopped: false };
   const keyset = new Set();
   const add = (code, sev, file, line, msg) => {
@@ -369,6 +574,9 @@ export function analyzeSeries(episodes, opts = {}) {
     }
     for (const f of ep.story.flagList || []) if (!uses[i].reads.has(f) && !uses[i].writes.has(f)) add('V2', 'W', ep.file, 0, `Флаг «${f}» объявлен, но в серии не используется`);
   });
+  // P4, P6: повтор голосования прошлой серии, [итог vN]
+  voteRules(eps, add, votes);
+  const seed = seedOf(String(eps.length ? eps[0].story.series || eps[0].file : '').normalize('NFC').trim().toLowerCase());
 
   // пути: серия n+1 – от каждого разного конца серии n и без переноса («До серии»)
   let starts = [{ carry: null, pending: [] }];
@@ -379,13 +587,25 @@ export function analyzeSeries(episodes, opts = {}) {
     const g = sceneGraph(story);
     const reach = staticRules(story, ep.file, add, g);
     rangeRules(story, ep.file, add);
-    if (budget.stopped) { stats.episodes.push({ file: ep.file, paths: 0, ends: 0, starts: 0, stopped: true }); return; }
-    const ctx = { file: ep.file, add, visited: new Set(), graph: g, memo: new Map(), s3: new Set(), crashed: new Set(), budget };
+    if (budget.stopped) { stats.episodes.push({ file: ep.file, paths: 0, ends: 0, starts: 0, startsAll: starts.length, stopped: true }); return; }
+    // серия с концовками (последняя): каждый путь – к [концовка хорошая|плохая] (N1)
+    const final = story.sceneOrder.some((k) => story.scenes[k].items.some((n) => { const x = inner(n); return x && x.t === 'end' && x.kind; }));
+    const ctx = { file: ep.file, add, visited: new Set(), graph: g, memo: new Map(), s3: new Set(), crashed: new Set(), budget, final, n1: new Set() };
+    budget.states = 0; // предел развилок – на каждую серию свой
+    const t0 = Date.now();
+    // предел начал: больше maxStarts – выборка по зерну (S6)
+    let list = starts;
+    if (starts.length > maxStarts) {
+      list = sampleStarts(starts, maxStarts, seed, numbersRead(eps.slice(i)), story);
+      add('S6', 'W', ep.file, 0, `Проверены ${list.length} из ${starts.length} начал серии ${story.episode || i + 1} (выборка, зерно ${seed})`);
+    }
     let paths = 0;
     const next = new Map();
     const lines = new Set();
-    for (const st of starts) {
+    const reached = []; // N1: { carry, kinds } по каждому началу
+    for (const st of list) {
       const r = enumerate(story, st, ctx);
+      reached.push({ carry: !!st.carry, kinds: r.kinds });
       paths += r.paths;
       for (const e of r.ends) {
         lines.add(e.label);
@@ -409,13 +629,15 @@ export function analyzeSeries(episodes, opts = {}) {
       while (q.length) for (const p of rev.get(q.pop()) || []) if (!exit.has(p)) { exit.add(p); q.push(p); }
       for (const [k, e] of ctx.memo) if (!exit.has(k)) add('S5', 'E', ep.file, e.line, 'От этих кнопок ни один путь не доходит до конца или голосования – круг без выхода');
     }
+    // N1: хорошая и плохая концовки достижимы из настоящих начал (концов прошлой серии); «без переноса» не в счёт –
+    // кроме первой проверяемой серии: у неё другого начала нет. Только без переноса – предупреждение
+    if (final && !budget.stopped) n1Reach(story, ep.file, add, reached, i > 0, list.length < starts.length);
     // P3: не последняя серия без голосования
     const hasVote = story.sceneOrder.some((k) => story.scenes[k].items.some((n) => n.t === 'vote'));
-    const final = story.sceneOrder.some((k) => story.scenes[k].items.some((n) => { const x = inner(n); return x && x.t === 'end' && x.kind; }));
     if (!hasVote && !final) add('P3', 'W', ep.file, 0, 'Серия без голосования, хотя это не последняя серия (нет [концовка …])');
     // P2: в конце серии не больше двух главных линий
     if (lines.size > 2) add('P2', 'E', ep.file, 0, `В конце серии ${lines.size} главных линии (голосования, по которым пошли не по канону) – можно не больше двух`);
-    stats.episodes.push({ file: ep.file, paths, ends: next.size, starts: starts.length, forks: ctx.memo.size, stopped: budget.stopped });
+    stats.episodes.push({ file: ep.file, paths, ends: next.size, starts: list.length, startsAll: starts.length, forks: ctx.memo.size, stopped: budget.stopped, ms: Date.now() - t0 });
     // последняя написанная серия: «запомнится» без отдачи – R1
     if (i === eps.length - 1 && !budget.stopped) for (const e of next.values()) for (const [f, at] of e.pending) r1.set(at.file + '|' + at.line + '|' + f, { flag: f, line: at.line, file: at.file });
     starts = [{ carry: null, pending: [] }].concat([...next.values()]);

@@ -25,12 +25,14 @@ const MAX_COUNT = 1e9;
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const isCount = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x && x >= 0 && x <= MAX_COUNT;
 
-// Подпись варианта для экрана: управляющие знаки – пробел, знаки смены направления текста (U+202A–U+202E,
-// U+2066–U+2069, U+200E, U+200F, U+061C) и невидимые (U+200B, U+200C, U+FEFF) – убираются, пробелы схлопнуты,
-// не длиннее 80. U+200D оставлен: из него собраны эмодзи. Не строка – ''
+// Подпись варианта для экрана: управляющие знаки (и U+0080–U+009F, в том числе U+0085) – пробел, знаки смены
+// направления текста (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C) и невидимые (U+200B, U+200C, U+FEFF,
+// U+00AD, U+034F, U+115F, U+1160, U+17B4, U+17B5, U+180E, U+2060–U+2064, U+3164, U+FFA0, U+FFFC) – убираются,
+// пробелы схлопнуты, не длиннее 80. U+200D оставлен: из него собраны эмодзи. Не строка – ''
 export function cleanLabel(x) {
   if (typeof x !== 'string') return '';
-  return x.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/[\u200b\u200c\u200e\u200f\u061c\ufeff\u202a-\u202e\u2066-\u2069]/g, '')
+  return x.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/[\u200b\u200c\u200e\u200f\u061c\ufeff\u202a-\u202e\u2066-\u2069\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u2060-\u2064\u3164\uffa0\ufffc]/g, '')
     .replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL);
 }
 
@@ -69,10 +71,11 @@ function seriesKey(s) {
   const k = s.normalize('NFC').trim().toLowerCase();
   return k && k.length <= MAX_LABEL && !badName(k) ? k : '';
 }
-// Код голосования: v1, в1 → 'v1'
-function voteId(s) {
-  const m = /^[vв](\d{1,3})$/i.exec(typeof s === 'string' ? s.trim() : '');
-  return m ? 'v' + Number(m[1]) : '';
+// Код голосования: v1, в1, V1 → 'v1'; только v1…v999 без нуля впереди: v0, v01, v1000 – '' (не код).
+// Один на всё: файл votes.json, voteResult и ключ своего выбора (saves.js voteKey) – выбор всегда под тем же ключом
+export function voteId(s) {
+  const m = /^[vв]([1-9]\d{0,2})$/i.exec(typeof s === 'string' ? s.normalize('NFC').trim() : '');
+  return m ? 'v' + m[1] : '';
 }
 
 // Одна запись голосования из файла → проверенная копия или null. Черновик (draft) – только в тестовом режиме
