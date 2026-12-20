@@ -20,29 +20,39 @@ const REACTIONS = ['❤️', '👍', '😂', '😮', '😢', '😱', '🔥', '�
 
 export const carryKey = (series, episode) => `carry|${series.toLowerCase()}|${episode}`;
 
-// Запись формата 2 (ключи v2|…): по одной, по очереди. Запись новой версии приложения (schema больше) не затираем
-// (saves.mayOverwrite) – кроме force: зритель сам нажал «Начать заново» (saves.loadV2, «только чтение»)
+// Запись формата 2 (ключи v2|…): по одной, по очереди, каждая ждёт базу не дольше 3 с – зависшая база не держит
+// следующие записи (порядок самих записей держит IndexedDB: транзакции идут в порядке создания). Не записалось –
+// следующий тап запишет всё состояние заново. Можно ли писать поверх – chat.js знает заранее (writable), здесь не читаем
+const V2_WAIT = 3000;
+// обещание p, но не дольше 3 с: { ok, value }; ok false – база не ответила или ошиблась
+const v2Timed = (p) => new Promise((resolve) => {
+  const t = setTimeout(() => resolve({ ok: false }), V2_WAIT);
+  p.then((value) => { clearTimeout(t); resolve({ ok: true, value }); }, () => { clearTimeout(t); resolve({ ok: false }); });
+});
 let v2Queue = Promise.resolve();
-function putV2(key, value, force = false) {
-  const job = v2Queue.then(async () => {
-    if (!force && !mayOverwrite(await db.get('progress', key))) return false;
-    await db.set('progress', key, value);
-    return true;
-  }).catch(() => false);
+function putV2(key, value) {
+  const job = v2Queue.then(() => v2Timed(db.set('progress', key, value))).then((r) => r.ok);
   v2Queue = job;
   return job;
+}
+// Можно ли писать поверх записи под key (saves.mayOverwrite): true / false; null – база не ответила (узнаем позже)
+async function v2May(key) {
+  const r = await v2Timed(db.get('progress', key));
+  return r.ok ? mayOverwrite(r.value) : null;
 }
 
 // Открыть серию формата 2: сохранение v2|<id> и перенос v2|carry|… (серия 2, 3…). Сохранение до повтора решений
 // (текст серии правили) – в v2|<id>|prev, до первой записи. Ответ saves.loadV2: { runner, readOnly, backup, replayed }
 async function openV2(story, rec) {
-  let saved, carry;
-  try { saved = await db.get('progress', saveKey(rec.id)); } catch (e) { /* нет сохранения */ }
+  let saved, carry, savedOk = true;
+  try { saved = await db.get('progress', saveKey(rec.id)); } catch (e) { savedOk = false; /* нет сохранения */ }
   if (story.series && story.episode > 1) {
     try { carry = await db.get('progress', carryKey2(story.series, story.episode)); } catch (e) { /* нет */ }
   }
   const r = loadV2(story, rec, saved, carry);
-  if (r.backup) await putV2(prevKey(rec.id), r.backup);
+  // запись под v2|<id> уже прочитана: можно ли писать поверх, ясно сразу (null – база не ответила)
+  r.mayWrite = savedOk ? mayOverwrite(saved) : null;
+  if (r.backup && (await v2May(prevKey(rec.id))) === true) await putV2(prevKey(rec.id), r.backup);
   return r;
 }
 
@@ -82,6 +92,15 @@ export async function openChat(root, rec, { onExit, onNext }) {
     try { carry = await db.get('progress', carryKey(story.series, story.episode)); } catch (e) { /* нет */ }
   }
   const engine = v2 ? opened.runner : new Engine(story, saved, carry);
+  // Формат 2: можно ли писать поверх своих ключей (saves.mayOverwrite) – узнаём при открытии и когда вкладка снова
+  // видна (другая вкладка или новая версия приложения могли записать своё). false – не пишем ничего, кроме
+  // «Начать заново»; null – база не ответила, узнаем перед следующей записью (ревью C8: без чтения перед каждой записью)
+  const writable = new Map();
+  const carryOutKey = v2 && story.series ? carryKey2(story.series, story.episode + 1) : '';
+  if (v2) {
+    writable.set(saveKey(rec.id), opened.mayWrite);
+    if (carryOutKey) writable.set(carryOutKey, await v2May(carryOutKey));
+  }
   // «Печатать самой» убрано 23.11.2026: если в старом сохранении реплика ждала набора – она уже в чате
   engine.state.composing = null;
   if (!engine.state.myReact) engine.state.myReact = {};
@@ -239,8 +258,30 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const setSub = (text, typing = false) => { subEl.textContent = text; subEl.classList.toggle('typing', typing); };
   setSub(idleSub());
 
-  // формат 2: «только чтение» – не пишем; force – «Начать заново» поверх записи новой версии приложения
-  const saveV2 = (force = false) => (readOnly ? Promise.resolve(false) : putV2(saveKey(rec.id), packSave(engine, rec), force));
+  // формат 2: запись по writable (выше); force – «Начать заново» поверх записи новой версии приложения
+  async function writeV2(key, value, force = false) {
+    if (!force) {
+      if (writable.get(key) == null) writable.set(key, await v2May(key));
+      if (writable.get(key) !== true) return false;
+    }
+    const ok = await putV2(key, value);
+    if (ok && force) writable.set(key, true);
+    return ok;
+  }
+  // вкладка снова видна – проверяем заново; своё сохранение стало чужим (новая версия) – «только чтение» и предложение
+  async function checkWritable() {
+    for (const k of [saveKey(rec.id), carryOutKey].filter(Boolean)) {
+      const was = writable.get(k);
+      const now = await v2May(k);
+      if (now === null) continue;
+      writable.set(k, now);
+      if (k === saveKey(rec.id) && was === true && now === false && !readOnly && !gone) { readOnly = true; offerRestart(); }
+    }
+  }
+  const onVisible = () => { if (document.visibilityState === 'visible' && !gone) checkWritable(); };
+  if (v2) document.addEventListener('visibilitychange', onVisible);
+  // формат 2: «только чтение» – не пишем (кроме «Начать заново»)
+  const saveV2 = (force = false) => (readOnly && !force ? Promise.resolve(false) : writeV2(saveKey(rec.id), packSave(engine, rec), force));
   const save = () => (v2 ? saveV2() : db.set('progress', rec.id, { ...engine.serialize(), sig: rec.sig }).catch(() => {}));
 
   // ---------- Рисование сообщений ----------
@@ -914,7 +955,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
   async function saveCarry() {
     if (!story.series) return;
     // формат 2: свой ключ и всё состояние сюжета (кто жив, числа, флаги, решения); «только чтение» – не пишем
-    if (v2) { if (!readOnly) await putV2(carryKey2(story.series, story.episode + 1), engine.carryOut(rec.id)); return; }
+    if (v2) { if (!readOnly) await writeV2(carryOutKey, engine.carryOut(rec.id)); return; }
     const s = engine.state;
     try { await db.set('progress', carryKey(story.series, story.episode + 1), { trust: { ...s.trust }, flags: { ...s.flags } }); } catch (e) { /* нет */ }
   }
@@ -1456,8 +1497,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
 
   function restart() {
     engine.reset();
-    // формат 2, «только чтение»: зритель сам попросил начать заново – запись новой версии приложения затираем
-    if (v2 && readOnly) { readOnly = false; saveV2(true); } else save();
+    // формат 2: зритель сам попросил начать заново (с вопросом) – пишем и поверх записи новой версии приложения
+    if (v2) { readOnly = false; saveV2(true); } else save();
     renderAll();
   }
   // Формат 2, «только чтение» (сохранение записала более новая версия приложения): не тупик – предлагаем начать
@@ -1564,6 +1605,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const onLeave = () => {
     if (stillHere()) return;
     window.removeEventListener('hashchange', onLeave);
+    document.removeEventListener('visibilitychange', onVisible);
     gone = true;
     gen += 1;
     hideCall(); stopVoice(); cancelTyping();
