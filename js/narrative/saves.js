@@ -3,8 +3,10 @@
 // Чистый модуль: без страницы и DOM.
 import { StoryRunner } from './runner.js';
 import { hasKey, badName } from './rules.js';
+import { LETTERS, letterIndex } from './votes.js';
 
 export const SAVE_SCHEMA = 1;
+export const VOTE_SCHEMA = 1; // свой выбор зрителя на экране голосования (этап 2)
 const MAX_SNAPSHOTS = 400; // как в engine.js
 const MAX_DECISIONS = 2000;
 const MAX_LOG = 20000; // длиннее лента – не наша запись (самая длинная серия – меньше 1000 строк)
@@ -13,6 +15,8 @@ const MAX_LOG = 20000; // длиннее лента – не наша запис
 export const saveKey = (id) => 'v2|' + id;
 export const prevKey = (id) => 'v2|' + id + '|prev';
 export const carryKey2 = (series, n) => 'v2|carry|' + String(series).toLowerCase() + '|' + n;
+// свой выбор зрителя в голосовании vN сериала (этап 2): { schema:1, letter:'Б', label:'Прячься наверху', at:'<ISO>' }
+export const voteKey = (series, id) => 'v2|vote|' + String(series).toLowerCase() + '|' + id;
 
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 const isInt = (x) => typeof x === 'number' && isFinite(x) && Math.floor(x) === x;
@@ -102,6 +106,19 @@ export function migrateCarry(o) {
   };
 }
 
+// Свой выбор из базы → { schema, letter, label, at } или null. letter – 'А'…'Г' (цифра и латинская буква тоже
+// принимаются и приводятся к русской), label – строка до 80 знаков (можно пустую), at – строка даты или ''
+export function migrateVote(o) {
+  if (!isObj(o) || !isInt(o.schema) || o.schema < 1) return null;
+  const i = typeof o.letter === 'string' ? letterIndex(o.letter) : -1;
+  if (i < 0) return null;
+  return {
+    schema: o.schema, letter: LETTERS[i].letter,
+    label: typeof o.label === 'string' ? o.label.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
+    at: typeof o.at === 'string' && isFinite(dateOf(o.at)) ? o.at.slice(0, 40) : '',
+  };
+}
+
 // Можно ли писать поверх того, что лежит в базе: запись новой версии приложения (schema больше) не трогаем
 export const mayOverwrite = (existing) => !(isObj(existing) && isInt(existing.schema) && existing.schema > SAVE_SCHEMA);
 
@@ -174,17 +191,18 @@ export function replay(runner, decisions, tail) {
 //   тот же sig                         → ход из сохранения (как раньше)
 //   текст изменился                    → backup = сохранение (chat.js кладёт его в prevKey), свежий ход + повтор решений
 // readOnly – chat.js ничего не пишет и предлагает «Начать заново» (тогда запись затирается – по просьбе зрителя)
-export function loadV2(story, rec, saved, carry) {
+// opts (этап 2) – { votes, picks } для карточки [итог vN], уходит в каждый StoryRunner без изменений
+export function loadV2(story, rec, saved, carry, opts = {}) {
   const c = migrateCarry(carry);
-  const fresh = () => new StoryRunner(story, null, c);
+  const fresh = () => new StoryRunner(story, null, c, opts);
   // решаем по самой записи, до проверки состояния: schema 99 с битым state – всё равно чужая новая запись
   const rawNewer = isObj(saved) && isInt(saved.schema) && saved.schema > SAVE_SCHEMA;
   const s = migrateSave(saved);
   if (!s) return { runner: fresh(), readOnly: rawNewer, backup: rawNewer || saved == null ? null : saved, replayed: null };
   const sceneOk = hasKey(story.scenes, s.state.scene);
   const newer = s.schema > SAVE_SCHEMA || dateOf(s.textDate) > dateOf(rec.date);
-  if (newer) return { runner: sceneOk ? new StoryRunner(story, s, c) : fresh(), readOnly: true, backup: null, replayed: null };
-  if (s.sig === rec.sig && sceneOk) return { runner: new StoryRunner(story, s, c), readOnly: false, backup: null, replayed: null };
+  if (newer) return { runner: sceneOk ? new StoryRunner(story, s, c, opts) : fresh(), readOnly: true, backup: null, replayed: null };
+  if (s.sig === rec.sig && sceneOk) return { runner: new StoryRunner(story, s, c, opts), readOnly: false, backup: null, replayed: null };
   const runner = fresh();
   const replayed = replay(runner, s.state.decisions, s.state.tail);
   return { runner, readOnly: false, backup: saved, replayed };

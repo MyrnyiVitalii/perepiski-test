@@ -1,12 +1,23 @@
 // Ход истории формата 2 (сюжетный движок, этап 1): Engine + кто жив, числа героев, решения, голосование.
 // Всё старое (сообщения, флаги, откат, звонки, чаты) делает Engine; здесь – только новое (техзадание 5.2).
+// Этап 2: карточка [итог vN] («Зрители выбрали …», «Твой выбор …») и строка [потому что …].
 // Чистый модуль: без страницы и DOM, работает и в Node (тесты T3, T4, проверка сюжета).
 import { Engine } from '../engine.js';
 import { initState, copyNarr, heroChanges, varKey } from './state.js';
 import { applyEffect, testCondition, hasKey, CONDITIONS } from './rules.js';
+import { voteResult, letterIndex, LETTERS } from './votes.js';
 
 // Серая строка после ответа Иры на кнопке с «запомнится:»
 export const NOTICE_REMEMBER = 'Это решение запомнится';
+// Карточка [итог vN] и строка [потому что …] (этап 2, техзадание 7, раздел 6)
+export const RESULT_TEXT = 'Зрители выбрали: ';
+export const RESULT_TIE = 'Голосов поровну – решил автор канала: ';
+export const RESULT_SUB = 'Твой выбор: ';
+export const BECAUSE_TEXT = 'Потому что ';
+const MAX_LABEL = 80; // как в votes.js
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+// подпись варианта: строка, лишние пробелы убраны, не длиннее MAX_LABEL; иначе ''
+const cleanLabel = (x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim().slice(0, MAX_LABEL) : '');
 
 // Копия своих полей объекта (числа, флаги): без унаследованных и служебных имён
 const ownCopy = (o) => {
@@ -16,8 +27,14 @@ const ownCopy = (o) => {
 };
 
 export class StoryRunner extends Engine {
-  constructor(story, saved, carry = null) {
+  // opts (этап 2): votes – итоги голосований (parseVotesFile из votes.js), picks – свои выборы зрителя { v1: { letter, label } }.
+  // Нужны только карточке [итог vN]; в сохранение не попадают – повтор с теми же opts даёт ту же ленту
+  constructor(story, saved, carry = null, opts = {}) {
     super(story, saved, carry);
+    const o = isObj(opts) ? opts : {};
+    this.votes = isObj(o.votes) ? o.votes : {};
+    this.picks = isObj(o.picks) ? o.picks : {};
+    this.replays = null; // vN → кнопки повтора голосования (ищутся один раз, при первой карточке)
     // observer(node, state) – видит каждую строку сцены перед выполнением (для проверки сюжета, analyzer.js)
     this.observer = null;
     // сохранение без новых полей (повреждено) – дополняем, чтобы ход не падал
@@ -117,6 +134,13 @@ export class StoryRunner extends Engine {
       // [телефон Ник], [воспоминание], [голосование …] – пометки для проверки сюжета и кнопок; на ход не влияют
       case 'phone': case 'flashback': case 'vote':
         return 'next';
+      // [итог vN]: карточки нет, если нет ни данных голосования, ни кнопки «канон» у повтора
+      case 'result': {
+        const f = this.resultFields(n.id);
+        return f ? this.makeItem(f) : 'next';
+      }
+      case 'because':
+        return this.makeItem({ t: 'system', text: BECAUSE_TEXT + n.text, notice: 'because' });
       case 'end': {
         const r = super.process(n, ctx);
         if (n.kind && r && typeof r === 'object') r.kind = n.kind;
@@ -165,6 +189,54 @@ export class StoryRunner extends Engine {
     s.tail = 0;
     s.voteAt = null;
     return ctx;
+  }
+
+  // Кнопки повтора голосования vN (у выбора есть replay из format.js) или null
+  replayChoice(id) {
+    if (!this.replays) {
+      this.replays = Object.create(null);
+      for (const key of this.story.sceneOrder || []) {
+        for (const n of this.story.scenes[key].items) {
+          if (n.t === 'choice' && n.replay && !this.replays[n.replay.id]) this.replays[n.replay.id] = n;
+        }
+      }
+    }
+    return this.replays[id] || null;
+  }
+
+  // Подпись кнопки повтора с буквой letter: то, что Ира отвечает («текст:»), иначе надпись кнопки; нет такой – ''
+  replayLabel(ch, letter) {
+    const i = ch && letter ? ch.replay.letters.indexOf(letter) : -1;
+    const o = i >= 0 ? ch.options[i] : null;
+    return o ? cleanLabel(o.text) || cleanLabel(o.label) : '';
+  }
+
+  // Поля карточки [итог vN]: { t:'system', notice:'result', vote, text, sub } или null.
+  // text – итог из votes (ничья – «решил автор канала»); без данных – канон повтора, без процентов.
+  // sub – «Твой выбор: …», если зритель голосовал на экране голосования (picks), иначе ''
+  resultFields(id) {
+    const r = voteResult(this.votes, this.story.series, id);
+    const ch = this.replayChoice(id);
+    let text = '';
+    if (r) text = r.tie ? RESULT_TIE + r.label : RESULT_TEXT + r.label + ' · ' + r.percent.text;
+    else if (ch && ch.replay.canon) {
+      const c = this.replayLabel(ch, ch.replay.canon);
+      if (c) text = RESULT_TEXT + c;
+    }
+    if (!text) return null;
+    return { t: 'system', notice: 'result', vote: id, text, sub: this.pickLabel(id, r, ch) };
+  }
+
+  // «Твой выбор: …» по picks[vN]: буква должна быть среди вариантов голосования (по данным или по кнопкам повтора)
+  pickLabel(id, r, ch) {
+    const p = hasKey(this.picks, id) && isObj(this.picks[id]) ? this.picks[id] : null;
+    const i = p && typeof p.letter === 'string' ? letterIndex(p.letter) : -1;
+    if (i < 0) return '';
+    const letter = LETTERS[i].letter;
+    if (r && i >= r.percents.length) return '';
+    if (!r && ch && ch.replay.letters.indexOf(letter) < 0) return '';
+    const label = cleanLabel(p.label) || (r && letter === r.letter ? r.label : '') || this.replayLabel(ch, letter);
+    return label ? RESULT_SUB + label : '';
   }
 
   isDead(name) {
