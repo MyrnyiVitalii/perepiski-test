@@ -27,9 +27,10 @@ export const carryKey = (series, episode) => `carry|${series.toLowerCase()}|${ep
 // следующие записи (порядок самих записей держит IndexedDB: транзакции идут в порядке создания). Не записалось –
 // следующий тап запишет всё состояние заново. Можно ли писать поверх – chat.js знает заранее (writable), здесь не читаем
 const V2_WAIT = 3000;
-// обещание p, но не дольше 3 с: { ok, value }; ok false – база не ответила или ошиблась
+// обещание p, но не дольше 3 с: { ok, value }; ok false – база не ответила или ошиблась; late – не ответила за 3 с
+// (запись ещё может лечь в базу позже)
 const v2Timed = (p) => new Promise((resolve) => {
-  const t = setTimeout(() => resolve({ ok: false }), V2_WAIT);
+  const t = setTimeout(() => resolve({ ok: false, late: true }), V2_WAIT);
   p.then((value) => { clearTimeout(t); resolve({ ok: true, value }); }, () => { clearTimeout(t); resolve({ ok: false }); });
 });
 let v2Queue = Promise.resolve();
@@ -46,12 +47,14 @@ async function v2May(key) {
 
 // Свой выбор зрителя у голосования (этап 2, C16a; ключ v2|vote|… – saves.voteKey). Запись в той же очереди;
 // перед каждой записью и стиранием – mayOverwriteVote по сырой записи из базы (не по migrateVote: та запись новее
-// приложения отдаёт null, и её бы затёрли). value null – стереть. База не ответила – false, ничего не трогаем
+// приложения отдаёт null, и её бы затёрли). value null – стереть. Ответ: true – записано; false – нет; null – запись
+// не успела за 3 с (может лечь в базу позже)
 function putVote(key, value) {
   const job = v2Queue.then(async () => {
     const r = await v2Timed(db.get('progress', key));
     if (!r.ok || !mayOverwriteVote(r.value)) return false;
-    return (await v2Timed(value ? db.set('progress', key, value) : db.del('progress', key))).ok;
+    const w = await v2Timed(value ? db.set('progress', key, value) : db.del('progress', key));
+    return w.late ? null : w.ok;
   });
   v2Queue = job;
   return job;
@@ -68,13 +71,14 @@ function voteIds(story) {
   }
   return ids;
 }
-// Свой выбор из базы { letter, label } или null: только через migrateVote, не дольше 3 с; ключа нет (voteKey → null) –
-// не читаем
+// Свой выбор из базы { letter, label } или null – записи нет; undefined – база не ответила (что в ней, не знаем). Только
+// через migrateVote, не дольше 3 с; ключа нет (voteKey → null) – не читаем
 async function readPick(story, id) {
   const key = voteKey(story.series, id);
   if (!key) return null;
   const r = await v2Timed(db.get('progress', key));
-  const p = r.ok ? migrateVote(r.value) : null;
+  if (!r.ok) return undefined;
+  const p = migrateVote(r.value);
   return p ? { letter: p.letter, label: p.label } : null;
 }
 // Свои выборы { v1: { letter, label } }, все сразу
@@ -335,7 +339,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       if (k === saveKey(rec.id) && was === true && now === false && !readOnly && !gone) { readOnly = true; offerRestart(); }
     }
   }
-  const onVisible = () => { if (document.visibilityState === 'visible' && !gone) checkWritable(); };
+  const onVisible = () => { if (document.visibilityState === 'visible' && !gone) { checkWritable(); refreshPick(); } };
   if (v2) document.addEventListener('visibilitychange', onVisible);
   // формат 2: «только чтение» – не пишем (кроме «Начать заново»)
   const saveV2 = (force = false) => (readOnly && !force ? Promise.resolve(false) : writeV2(saveKey(rec.id), packSave(engine, rec), force));
@@ -1499,7 +1503,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const VOTE_LOCK = 3000;
   let voteTimer = 0;
   const picks = opened ? opened.picks : {};
-  let pickBusy = false;
+  let pickBusy = false, pickSeq = 0; // pickSeq – номер нажатия: чтение, начатое до него, уже не показываем
+  const PICK_AGAIN = 10000;
+  let pickTimer = 0;
   const voteChoice = () => {
     const ch = v2 && engine.state.dark === 'choices' ? engine.currentChoice() : null;
     return ch && ch.vote ? ch : null;
@@ -1514,12 +1520,14 @@ export async function openChat(root, rec, { onExit, onNext }) {
       if (gone || !voteChoice()) return;
       chat.classList.add('vote-tap');
       drawPick();
+      refreshPick(); // при открытии серии база могла не ответить
     }, VOTE_LOCK);
   }
   // Строка под кнопками: «Твой выбор: …» и «Сбросить мой выбор» – только после замка и только если выбор есть.
   // Место под неё (.vote-space) занято сразу, как появились кнопки, – иначе они прыгали бы вверх (C16b): в нём невидимые
   // строки для каждого варианта, высота – по самой высокой (длинная подпись на узком экране переносится). Подпись – текстом
   function drawPick() {
+    bottom.classList.remove('vote-tight');
     const box = bottom.querySelector('.choices');
     if (!box) return;
     const old = box.querySelector('.vote-pick');
@@ -1532,6 +1540,10 @@ export async function openChat(root, rec, { onExit, onNext }) {
         h('span', {}, t('votePick', { label: pickText(o) })), h('span', { class: 'vote-reset' }, t('voteReset')))));
       box.append(space);
     }
+    // вопросу (последнее сообщение) над кнопками не хватает места – 4 варианта на узком экране: место под строку отдаём
+    // ему, а строка встаёт наверх экрана, где была шапка (в темноте там пусто). Кнопки не прыгают и тогда
+    const ask = [...list.querySelectorAll('.fx-keep')].pop();
+    if (ask && feed.clientHeight < ask.offsetHeight + 16) bottom.classList.add('vote-tight'); // 16 – поля ленты
     const id = chat.classList.contains('vote-tap') ? ch.vote.id : '';
     const p = id && picks[id];
     if (!p) return;
@@ -1543,34 +1555,55 @@ export async function openChat(root, rec, { onExit, onNext }) {
   }
   // Как вариант называется в «Твой выбор: …»
   const pickText = (o) => cleanLabel(o.label) || cleanLabel(o.text);
-  // Записать не вышло: показываем то, что правда лежит в базе (не прочиталось – ничего), а не то, что нажали
-  async function rereadPick(id) {
+  // Записать не вышло: показываем то, что правда лежит в базе (не прочиталось – ничего), а не то, что нажали. База не
+  // ответила или запись не успела (late) – читаем ещё раз через 10 с: запись могла лечь позже
+  async function rereadPick(id, late) {
     const p = await readPick(story, id);
     if (p) picks[id] = p; else delete picks[id];
+    if (late || p === undefined) laterPick();
   }
-  // Нажатие на кнопку голосования после замка: запись { schema, letter, label, at } под voteKey (нет ключа – не пишем);
-  // тот же вариант ещё раз – ничего; «только чтение» – не пишем
+  function laterPick() {
+    clearTimeout(pickTimer);
+    if (!gone) pickTimer = setTimeout(() => refreshPick(false), PICK_AGAIN);
+  }
+  // Перечитать свой выбор из базы (другая вкладка, запись легла позже): на экране – то, что в базе. Не прочиталось –
+  // оставляем как есть и (again) пробуем ещё раз через 10 с
+  async function refreshPick(again = true) {
+    const ch = voteChoice();
+    if (!ch || pickBusy || gone) return;
+    const id = ch.vote.id, n = pickSeq;
+    const p = await readPick(story, id);
+    if (gone || pickBusy || n !== pickSeq) return;
+    if (p === undefined) { if (again) laterPick(); return; }
+    if (p) picks[id] = p; else delete picks[id];
+    if (voteChoice()) drawPick();
+  }
+  // Нажатие на кнопку голосования после замка: запись { schema, letter, label, at } под voteKey (нет ключа – не пишем).
+  // Тот же вариант ещё раз – тоже пишем: на экране мог быть старый выбор (другая вкладка); «только чтение» – не пишем
   async function pickVote(i) {
     const ch = voteChoice();
     if (!ch || readOnly || pickBusy || !chat.classList.contains('vote-tap')) return;
     const o = ch.options[i], id = ch.vote.id, key = voteKey(story.series, id);
     if (!o || i >= LETTERS.length || !key) return;
     const letter = LETTERS[i].letter;
-    if (picks[id] && picks[id].letter === letter) return;
     const value = { schema: VOTE_SCHEMA, letter, label: pickText(o), at: new Date().toISOString() };
-    pickBusy = true;
-    try {
-      if (await putVote(key, value)) picks[id] = { letter, label: value.label }; else await rereadPick(id);
-    } finally { pickBusy = false; }
-    if (!gone) drawPick();
+    await writePick(id, key, value, { letter, label: value.label });
   }
   // «Сбросить мой выбор»: стереть запись (то же правило mayOverwriteVote – запись новее приложения не трогаем)
   async function resetPick(id) {
     const key = voteKey(story.series, id);
     if (!key || readOnly || pickBusy) return;
+    await writePick(id, key, null, null);
+  }
+  async function writePick(id, key, value, shown) {
     pickBusy = true;
+    pickSeq += 1;
+    clearTimeout(pickTimer);
     try {
-      if (await putVote(key, null)) delete picks[id]; else await rereadPick(id);
+      const done = await putVote(key, value);
+      if (!done) await rereadPick(id, done === null);
+      else if (shown) picks[id] = shown;
+      else delete picks[id];
     } finally { pickBusy = false; }
     if (!gone) drawPick();
   }
@@ -1781,6 +1814,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     document.querySelectorAll('.heroes-page').forEach((p) => p.remove());
     hideCall(); stopVoice(); cancelTyping();
     clearTimeout(voteTimer); // замок кнопок голосования (C16a)
+    clearTimeout(pickTimer);
     if (voiceAnim) voiceAnim.finish();
     useSoundSet(null); // свой набор звуков сериала – только пока открыт его чат (иначе в настройках списка играли бы звуки «Платы»)
   };

@@ -221,13 +221,21 @@ function advance(story, run, w, ctx) {
 }
 
 // P4 (C16b): [итог vN] стоит только под «если …:», а на этом пути до повтора голосования (первые кнопки серии) карточка
-// не показана – условие не выполнено. Одна строка на выбор
+// не показана – условие не выполнено. Запоминаем, у каких начал (перенос или «без переноса»); скажет resultRule
 function resultShown(run, w, ch, ctx) {
   const r = ch.replay;
-  if (!r || !r.canon || w.picks.length || !ctx.condResults.has(r.id) || ctx.p4.has(ch.line)) return;
+  if (!r || !r.canon || w.picks.length || !ctx.condResults.has(r.id)) return;
   if (run.state.log.some((x) => x.notice === 'result' && x.vote === r.id)) return;
-  ctx.p4.add(ch.line);
-  ctx.add('P4', 'W', ctx.file, ch.line, `Не на всех путях перед повтором голосования ${r.id} есть карточка: [итог ${r.id}] стоит только под «если …:» – добавьте вторую строку «если не …: [итог ${r.id}]» или уберите условие`);
+  if (!ctx.p4.has(ch.line)) ctx.p4.set(ch.line, { id: r.id, carry: false, none: false });
+  ctx.p4.get(ch.line)[run.carry ? 'carry' : 'none'] = true;
+}
+// Одна строка на выбор. Карточки нет только у начала «без переноса» (а переносы есть, real) – так и говорим
+function resultRule(ctx, real) {
+  for (const [line, x] of ctx.p4) {
+    const fix = `добавьте вторую строку «если не …: [итог ${x.id}]» или уберите условие`;
+    if (real && !x.carry) ctx.add('P4', 'W', ctx.file, line, `Перед повтором голосования ${x.id} нет карточки только без переноса (кто открыл серию без прошлой): [итог ${x.id}] стоит под «если …:», а по «До серии:» условие не выполнено – ${fix}`);
+    else ctx.add('P4', 'W', ctx.file, line, `Не на всех путях перед повтором голосования ${x.id} есть карточка: [итог ${x.id}] стоит только под «если …:» – ${fix}`);
+  }
 }
 
 // Голосования, у которых в серии все [итог vN] – под условием
@@ -677,7 +685,7 @@ export function analyzeSeries(episodes, opts = {}) {
     if (budget.stopped) { stats.episodes.push({ file: ep.file, paths: 0, ends: 0, starts: 0, startsAll: starts.length, stopped: true }); return; }
     // серия с концовками (последняя): каждый путь – к [концовка хорошая|плохая] (N1)
     const final = story.sceneOrder.some((k) => story.scenes[k].items.some((n) => { const x = inner(n); return x && x.t === 'end' && x.kind; }));
-    const ctx = { file: ep.file, add, visited: new Set(), graph: g, memo: new Map(), s3: new Set(), crashed: new Set(), budget, final, n1: new Set(), loops: new Set(), p4: new Set(), condResults: condResultsOf(story) };
+    const ctx = { file: ep.file, add, visited: new Set(), graph: g, memo: new Map(), s3: new Set(), crashed: new Set(), budget, final, n1: new Set(), loops: new Set(), p4: new Map(), condResults: condResultsOf(story) };
     budget.states = 0; // предел развилок – на каждую серию свой
     const t0 = Date.now();
     // предел начал: больше maxStarts – выборка по зерну (S6)
@@ -702,6 +710,7 @@ export function analyzeSeries(episodes, opts = {}) {
         if (!next.has(k)) next.set(k, { carry: e.carry, pending: e.pending });
       }
     }
+    resultRule(ctx, reached.some((x) => x.carry));
     // проверку остановил предел – пройдены не все пути: S4 и «круг без выхода» не говорим (были бы ложными)
     if (!budget.stopped) {
       const later = afterVote(story, g);
