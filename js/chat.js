@@ -1281,7 +1281,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       const marks = v2 && !!choice.vote;
       const box = h('div', { class: 'choices choice-zone' + (choice.options.length > 1 ? ' many' : '') + (marks ? ' vote-marks' : '') });
       choice.options.forEach((o, i) => box.append(h('button', { class: 'choice', type: 'button', onclick: () => choose(i) },
-        marks ? h('span', { class: 'choice-mark' }, String(i + 1)) : null,
+        marks ? choiceMark(i + 1) : null,
         h('span', { class: 'choice-label' }, emo(o.label)),
         o.desc ? h('span', { class: 'choice-desc' }, `(${emo(o.desc)})`) : null)));
       // Голосование в конце серии: где голосовать – словами (Виталик 22.12.2026: «да, 1 и 2 добавляем»)
@@ -1556,6 +1556,11 @@ export async function openChat(root, rec, { onExit, onNext }) {
       h('button', { class: 'vote-reset', type: 'button', onclick: () => resetPick(id) }, t('voteReset'))));
   }
   // «1 или 2», «1, 2 или 3»
+  // Цифра в кружке у варианта голосования: рисунок (стоит ровно по центру) и само число для чтения вслух
+  const choiceMark = (n) => {
+    const art = ICONS['digit' + n];
+    return h('span', { class: 'choice-mark' + (art ? ' drawn' : '') }, art ? h('i', { 'aria-hidden': 'true', html: art }) : null, String(n));
+  };
   const numbersOr = (n) => Array.from({ length: n - 1 }, (_, i) => i + 1).join(', ') + ' ' + t('or') + ' ' + n;
   // Как вариант называется в «Твой выбор: …»
   const pickText = (o) => cleanLabel(o.label) || cleanLabel(o.text);

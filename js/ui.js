@@ -20,7 +20,15 @@ export function h(tag, attrs = {}, ...children) {
 
 const svg = (path, vb = '0 0 24 24') => `<svg viewBox="${vb}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
 
+// Цифры в кружках голосования нарисованы линиями, а не шрифтом: у букв шрифта своё место в строке, и цифра стояла ниже центра
+// (Виталик 22.12.2026: «неровно стоят… не по центру круга»); на айфоне шрифт другой, а рисунок везде одинаковый
+const digit = (d) => svg(`<path stroke-width="3" d="${d}"/>`);
+
 export const ICONS = {
+  digit1: digit('M9 8.4l4.2-2.9v13'),
+  digit2: digit('M8 9.4C8 7 9.8 5.5 12 5.5s4 1.5 4 3.7c0 1.8-1.1 3-2.7 4.5L8 18.5h8'),
+  digit3: digit('M8 5.5h7.6l-4 4.7c2.6 0 4.4 1.6 4.4 4.1 0 2.6-1.8 4.2-4.2 4.2-2 0-3.4-.9-3.8-2.6'),
+  digit4: digit('M14 18.5v-13l-6.5 9.3h9'),
   back: svg('<path d="M15 18l-6-6 6-6"/>'),
   dots: svg('<circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/>'),
   people: svg('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>'),
