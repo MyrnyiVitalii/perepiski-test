@@ -8,7 +8,8 @@ import { pickImage, cropAvatar, saveAsset, assetUrl, removeAsset, LIMITS } from 
 import { play, vibrate, vibrateForEffect, unlockAudio, hapticNow, voiceBuffer, playVoice, useSoundSet } from './sounds.js';
 import { signalGlitch, tvNoise } from './fx.js';
 import { showIntro, showTransition } from './intro.js';
-import { loadV2, packSave, saveKey, prevKey, carryKey2, mayOverwrite } from './narrative/saves.js';
+import { loadV2, packSave, saveKey, prevKey, carryKey2, mayOverwrite, voteKey, migrateVote, mayOverwriteVote, VOTE_SCHEMA } from './narrative/saves.js';
+import { LETTERS, cleanLabel } from './narrative/votes.js';
 import { heroChanges, heroCards } from './narrative/state.js';
 import { heroBanner, openHeroes } from './heroes.js';
 import { testMode, openTestPanel } from './testpanel.js';
@@ -26,9 +27,10 @@ export const carryKey = (series, episode) => `carry|${series.toLowerCase()}|${ep
 // следующие записи (порядок самих записей держит IndexedDB: транзакции идут в порядке создания). Не записалось –
 // следующий тап запишет всё состояние заново. Можно ли писать поверх – chat.js знает заранее (writable), здесь не читаем
 const V2_WAIT = 3000;
-// обещание p, но не дольше 3 с: { ok, value }; ok false – база не ответила или ошиблась
+// обещание p, но не дольше 3 с: { ok, value }; ok false – база не ответила или ошиблась; late – не ответила за 3 с
+// (запись ещё может лечь в базу позже)
 const v2Timed = (p) => new Promise((resolve) => {
-  const t = setTimeout(() => resolve({ ok: false }), V2_WAIT);
+  const t = setTimeout(() => resolve({ ok: false, late: true }), V2_WAIT);
   p.then((value) => { clearTimeout(t); resolve({ ok: true, value }); }, () => { clearTimeout(t); resolve({ ok: false }); });
 });
 let v2Queue = Promise.resolve();
@@ -43,6 +45,52 @@ async function v2May(key) {
   return r.ok ? mayOverwrite(r.value) : null;
 }
 
+// Свой выбор зрителя у голосования (этап 2, C16a; ключ v2|vote|… – saves.voteKey). Запись в той же очереди;
+// перед каждой записью и стиранием – mayOverwriteVote по сырой записи из базы (не по migrateVote: та запись новее
+// приложения отдаёт null, и её бы затёрли). value null – стереть. Ответ: true – записано; false – нет; null – запись
+// не успела за 3 с (может лечь в базу позже)
+function putVote(key, value) {
+  const job = v2Queue.then(async () => {
+    const r = await v2Timed(db.get('progress', key));
+    if (!r.ok || !mayOverwriteVote(r.value)) return false;
+    const w = await v2Timed(value ? db.set('progress', key, value) : db.del('progress', key));
+    return w.late ? null : w.ok;
+  });
+  v2Queue = job;
+  return job;
+}
+// Голосования серии: своё (кнопки с [голосование vN]) и прошлые ([итог vN], и под «если …:») – их выборы нужны
+// карточке и кнопкам
+function voteIds(story) {
+  const ids = [];
+  for (const key of story.sceneOrder) for (let n of story.scenes[key].items) {
+    while (n && n.t === 'cond') n = n.node; // «если а: если б: [итог v1]»
+    if (!n) continue;
+    const id = n.t === 'result' ? n.id : n.t === 'choice' && n.vote ? n.vote.id : '';
+    if (id && ids.indexOf(id) < 0) ids.push(id);
+  }
+  return ids;
+}
+// Свой выбор из базы { letter, label } или null – записи нет; undefined – база не ответила (что в ней, не знаем). Только
+// через migrateVote, не дольше 3 с; ключа нет (voteKey → null) – не читаем
+async function readPick(story, id) {
+  const key = voteKey(story.series, id);
+  if (!key) return null;
+  const r = await v2Timed(db.get('progress', key));
+  if (!r.ok) return undefined;
+  const p = migrateVote(r.value);
+  return p ? { letter: p.letter, label: p.label } : null;
+}
+// Свои выборы { v1: { letter, label } }, все сразу
+async function readPicks(story) {
+  const picks = {};
+  await Promise.all(voteIds(story).map(async (id) => {
+    const p = await readPick(story, id);
+    if (p) picks[id] = p;
+  }));
+  return picks;
+}
+
 // Открыть серию формата 2: сохранение v2|<id> и перенос v2|carry|… (серия 2, 3…). Сохранение до повтора решений
 // (текст серии правили) – в v2|<id>|prev, до первой записи. Ответ saves.loadV2: { runner, readOnly, backup, replayed }
 async function openV2(story, rec) {
@@ -51,7 +99,10 @@ async function openV2(story, rec) {
   if (story.series && story.episode > 1) {
     try { carry = await db.get('progress', carryKey2(story.series, story.episode)); } catch (e) { /* нет */ }
   }
-  const r = loadV2(story, rec, saved, carry);
+  // итоги голосований (app.js → rec.votes) и свои выборы – только карточке [итог vN]; в сохранение не попадают
+  const picks = await readPicks(story);
+  const r = loadV2(story, rec, saved, carry, { votes: rec.votes, picks });
+  r.picks = Object.assign({}, picks); // своя копия для кнопок голосования: выбор на экране не меняет карточку этой серии
   // запись под v2|<id> уже прочитана: можно ли писать поверх, ясно сразу (null – база не ответила)
   r.mayWrite = savedOk ? mayOverwrite(saved) : null;
   if (r.backup && (await v2May(prevKey(rec.id))) === true) await putV2(prevKey(rec.id), r.backup);
@@ -253,7 +304,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
     return new Set([...inRoom].filter((n) => !inGroup.has(n) && n !== story.me));
   })();
   function membersNow() {
-    const sys = engine.state.log.filter((x) => x.t === 'system').map((x) => x.text);
+    // строки-пометки формата 2 (notice: «запомнится», [итог], [потому что …]) – не про участников: «Потому что Вики
+    // покинула чат» не должна убирать Вики (C14b)
+    const sys = engine.state.log.filter((x) => x.t === 'system' && !x.notice).map((x) => x.text);
     return story.charOrder.filter((n) => {
       if (outsiders.has(n)) return false;
       if (v2 && (engine.isDead(n) || char(n).outside)) return false; // формат 2: погибшие и «не в чате» – не участники
@@ -286,7 +339,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       if (k === saveKey(rec.id) && was === true && now === false && !readOnly && !gone) { readOnly = true; offerRestart(); }
     }
   }
-  const onVisible = () => { if (document.visibilityState === 'visible' && !gone) checkWritable(); };
+  const onVisible = () => { if (document.visibilityState === 'visible' && !gone) { checkWritable(); refreshPick(); } };
   if (v2) document.addEventListener('visibilitychange', onVisible);
   // формат 2: «только чтение» – не пишем (кроме «Начать заново»)
   const saveV2 = (force = false) => (readOnly && !force ? Promise.resolve(false) : writeV2(saveKey(rec.id), packSave(engine, rec), force));
@@ -594,6 +647,13 @@ export async function openChat(root, rec, { onExit, onNext }) {
     // Фото или видео выключены, но есть подпись – показываем только подпись
     if (item.t === 'msg' && ((item.kind === 'photo' && !settings.showPhotos) || (item.kind === 'video' && !settings.showVideos))) {
       item = { ...item, kind: 'text' };
+    }
+    // карточка [итог vN] (формат 2, C16a): «Зрители выбрали: … · NN %» и второй строкой «Твой выбор: …». Подписи – из
+    // votes.json и своего выбора, поэтому только текстом, без rich: «**», «||» в подписи – не разметка
+    if (item.t === 'system' && item.notice === 'result') {
+      return h('div', { class: 'sys notice notice-result' + (animate ? ' new' : '') },
+        h('span', {}, emo(String(item.text || ''))),
+        item.sub ? h('span', { class: 'notice-sub' }, emo(String(item.sub))) : null);
     }
     if (item.t === 'date' || item.t === 'system') {
       return h('div', { class: 'sys' + (item.notice ? ' notice' : '') + (animate ? ' new' : '') }, rich(item.text));
@@ -1221,9 +1281,11 @@ export async function openChat(root, rec, { onExit, onNext }) {
       const marks = v2 && !!choice.vote;
       const box = h('div', { class: 'choices choice-zone' + (choice.options.length > 1 ? ' many' : '') + (marks ? ' vote-marks' : '') });
       choice.options.forEach((o, i) => box.append(h('button', { class: 'choice', type: 'button', onclick: () => choose(i) },
-        marks ? h('span', { class: 'choice-mark' }, String(i + 1)) : null,
+        marks ? choiceMark(i + 1) : null,
         h('span', { class: 'choice-label' }, emo(o.label)),
         o.desc ? h('span', { class: 'choice-desc' }, `(${emo(o.desc)})`) : null)));
+      // Голосование в конце серии: где голосовать – словами (Виталик 22.12.2026: «да, 1 и 2 добавляем»)
+      if (voteChoice() && choice.options.length > 1) box.append(h('div', { class: 'vote-hint' }, t('voteHint', { list: numbersOr(choice.options.length) })));
       bottom.replaceChildren(box);
     } else {
       bottom.replaceChildren(fakeInputBar());
@@ -1236,6 +1298,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     } else {
       requestAnimationFrame(() => { if (nearBottom()) scrollDown(false); });
     }
+    voteLock(); // голосование в конце серии (формат 2): замок 3 с и свой выбор под кнопками
   }
 
   // «Start»: сначала заставка серии (чёрный экран, «Серия N», название), потом первое сообщение
@@ -1433,9 +1496,131 @@ export async function openChat(root, rec, { onExit, onNext }) {
     el.classList.remove('nudge'); void el.offsetWidth; el.classList.add('nudge');
   }
 
+  // ---------- Свой выбор у голосования в конце серии (формат 2, этап 2, C16a, C16b) ----------
+  // Кнопки голосования появляются через 3 с после «темнота-выбор» и ещё 3 с не нажимаются (случайное нажатие на
+  // съёмке – техзадание этапа 2, 16.2 п. 8), потом у .chat класс vote-tap: css пускает нажатия только с ним. Нажатие
+  // ход не двигает – запоминает свой выбор, только на этом телефоне (v2|vote|…); выбор можно сменить или сбросить.
+  // Замок – всегда, и когда приложение закрыли и открыли на этом экране (C16b). Формат 1 и «темнота-выбор» без
+  // [голосование] – кнопки мёртвые, как раньше
+  const VOTE_LOCK = 3000;
+  let voteTimer = 0;
+  const picks = opened ? opened.picks : {};
+  let pickBusy = false, pickSeq = 0; // pickSeq – номер нажатия: чтение, начатое до него, уже не показываем
+  const PICK_AGAIN = 10000;
+  let pickTimer = 0;
+  const voteChoice = () => {
+    const ch = v2 && engine.state.dark === 'choices' ? engine.currentChoice() : null;
+    return ch && ch.vote ? ch : null;
+  };
+  // зовёт renderBottom: кнопки нарисованы заново – замок заново
+  function voteLock() {
+    clearTimeout(voteTimer);
+    chat.classList.remove('vote-tap');
+    drawPick();
+    if (!voteChoice()) return;
+    voteTimer = setTimeout(() => {
+      if (gone || !voteChoice()) return;
+      chat.classList.add('vote-tap');
+      drawPick();
+      refreshPick(); // при открытии серии база могла не ответить
+    }, VOTE_LOCK);
+  }
+  // Строка под кнопками: «Твой выбор: …» и «Сбросить мой выбор» – только после замка и только если выбор есть.
+  // Место под неё (.vote-space) занято сразу, как появились кнопки, – иначе они прыгали бы вверх (C16b): в нём невидимые
+  // строки для каждого варианта, высота – по самой высокой (длинная подпись на узком экране переносится). Подпись – текстом
+  function drawPick() {
+    bottom.classList.remove('vote-tight');
+    const box = bottom.querySelector('.choices');
+    if (!box) return;
+    const old = box.querySelector('.vote-pick');
+    if (old) old.remove();
+    const ch = voteChoice();
+    if (!ch) return;
+    let space = box.querySelector('.vote-space');
+    if (!space) {
+      space = h('div', { class: 'vote-space' }, ch.options.map((o) => h('div', { class: 'vote-ghost', 'aria-hidden': 'true' },
+        h('span', {}, t('votePick', { label: pickText(o) })), h('span', { class: 'vote-reset' }, t('voteReset')))));
+      box.append(space);
+    }
+    // вопросу (последнее сообщение) над кнопками не хватает места – 4 варианта на узком экране: место под строку отдаём
+    // ему, а строка встаёт наверх экрана, где была шапка (в темноте там пусто). Кнопки не прыгают и тогда
+    const ask = [...list.querySelectorAll('.fx-keep')].pop();
+    if (ask && feed.clientHeight < ask.offsetHeight + 16) bottom.classList.add('vote-tight'); // 16 – поля ленты
+    const id = chat.classList.contains('vote-tap') ? ch.vote.id : '';
+    const p = id && picks[id];
+    if (!p) return;
+    const i = LETTERS.findIndex((l) => l.letter === p.letter);
+    const label = p.label || (ch.options[i] ? pickText(ch.options[i]) : '');
+    space.append(h('div', { class: 'vote-pick' },
+      h('span', {}, t('votePick', { label })),
+      h('button', { class: 'vote-reset', type: 'button', onclick: () => resetPick(id) }, t('voteReset'))));
+  }
+  // «1 или 2», «1, 2 или 3»
+  // Цифра в кружке у варианта голосования: рисунок (стоит ровно по центру) и само число для чтения вслух
+  const choiceMark = (n) => {
+    const art = ICONS['digit' + n];
+    return h('span', { class: 'choice-mark' + (art ? ' drawn' : '') }, art ? h('i', { 'aria-hidden': 'true', html: art }) : null, String(n));
+  };
+  const numbersOr = (n) => Array.from({ length: n - 1 }, (_, i) => i + 1).join(', ') + ' ' + t('or') + ' ' + n;
+  // Как вариант называется в «Твой выбор: …»
+  const pickText = (o) => cleanLabel(o.label) || cleanLabel(o.text);
+  // Записать не вышло: показываем то, что правда лежит в базе (не прочиталось – ничего), а не то, что нажали. База не
+  // ответила или запись не успела (late) – читаем ещё раз через 10 с: запись могла лечь позже
+  async function rereadPick(id, late) {
+    const p = await readPick(story, id);
+    if (p) picks[id] = p; else delete picks[id];
+    if (late || p === undefined) laterPick();
+  }
+  function laterPick() {
+    clearTimeout(pickTimer);
+    if (!gone) pickTimer = setTimeout(() => refreshPick(false), PICK_AGAIN);
+  }
+  // Перечитать свой выбор из базы (другая вкладка, запись легла позже): на экране – то, что в базе. Не прочиталось –
+  // оставляем как есть и (again) пробуем ещё раз через 10 с
+  async function refreshPick(again = true) {
+    const ch = voteChoice();
+    if (!ch || pickBusy || gone) return;
+    const id = ch.vote.id, n = pickSeq;
+    const p = await readPick(story, id);
+    if (gone || pickBusy || n !== pickSeq) return;
+    if (p === undefined) { if (again) laterPick(); return; }
+    if (p) picks[id] = p; else delete picks[id];
+    if (voteChoice()) drawPick();
+  }
+  // Нажатие на кнопку голосования после замка: запись { schema, letter, label, at } под voteKey (нет ключа – не пишем).
+  // Тот же вариант ещё раз – тоже пишем: на экране мог быть старый выбор (другая вкладка); «только чтение» – не пишем
+  async function pickVote(i) {
+    const ch = voteChoice();
+    if (!ch || readOnly || pickBusy || !chat.classList.contains('vote-tap')) return;
+    const o = ch.options[i], id = ch.vote.id, key = voteKey(story.series, id);
+    if (!o || i >= LETTERS.length || !key) return;
+    const letter = LETTERS[i].letter;
+    const value = { schema: VOTE_SCHEMA, letter, label: pickText(o), at: new Date().toISOString() };
+    await writePick(id, key, value, { letter, label: value.label });
+  }
+  // «Сбросить мой выбор»: стереть запись (то же правило mayOverwriteVote – запись новее приложения не трогаем)
+  async function resetPick(id) {
+    const key = voteKey(story.series, id);
+    if (!key || readOnly || pickBusy) return;
+    await writePick(id, key, null, null);
+  }
+  async function writePick(id, key, value, shown) {
+    pickBusy = true;
+    pickSeq += 1;
+    clearTimeout(pickTimer);
+    try {
+      const done = await putVote(key, value);
+      if (!done) await rereadPick(id, done === null);
+      else if (shown) picks[id] = shown;
+      else delete picks[id];
+    } finally { pickBusy = false; }
+    if (!gone) drawPick();
+  }
+
   function choose(i, typed) {
-    // «темнота-выбор»: последние две кнопки – только показать зрителям, нажать нельзя, чтобы не пропали (Виталик 19.12.2026)
-    if (engine.state.dark === 'choices') return;
+    // «темнота-выбор»: последние две кнопки – только показать зрителям, нажать нельзя, чтобы не пропали (Виталик 19.12.2026).
+    // Формат 2 с [голосование] (C16a): после замка 3 с нажатие запоминает свой выбор, ход не двигается
+    if (engine.state.dark === 'choices') { if (v2) pickVote(i); return; }
     if (gone || typing || busy || vanishWait) return;
     { const hid = closedHidden(); if (hid) { nudgeHidden(hid); return; } }
     const before = v2 ? { ...engine.state.vars } : null;
@@ -1637,6 +1822,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (heroBan) heroBan.clear();
     document.querySelectorAll('.heroes-page').forEach((p) => p.remove());
     hideCall(); stopVoice(); cancelTyping();
+    clearTimeout(voteTimer); // замок кнопок голосования (C16a)
+    clearTimeout(pickTimer);
     if (voiceAnim) voiceAnim.finish();
     useSoundSet(null); // свой набор звуков сериала – только пока открыт его чат (иначе в настройках списка играли бы звуки «Платы»)
   };
