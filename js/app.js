@@ -2,6 +2,7 @@
 import { parseStory } from './parser.js';
 import { detectFormat, parseStory2 } from './narrative/format.js';
 import { saveKey, prevKey } from './narrative/saves.js';
+import { parseVotesFile } from './narrative/votes.js';
 import { testMode, testOnly } from './testpanel.js';
 import { askPersistent, db } from './storage.js';
 import { loadSettings } from './settings.js';
@@ -60,6 +61,22 @@ async function loadStoryList() {
   } catch (e) {
     return [];
   }
+}
+
+// Итоги голосований зрителей (этап 2, C16a): stories/votes.json – своим запросом, не через SHELL (нет файла –
+// помощник не встал бы); память телефона держит его как другие тексты (sw.js → staleRevalidate). Только текст,
+// не больше 1 МБ, разбор – votes.js по белому списку (черновики – только в тестовом режиме). Любой сбой или ожидание
+// дольше 3 с – {}: приложение работает без процентов
+const VOTES_MAX = 1024 * 1024;
+const VOTES_WAIT = 3000;
+function loadVotes() {
+  const load = (async () => {
+    const r = await fetch('stories/votes.json', { cache: 'no-cache' });
+    if (!r.ok || +(r.headers.get('content-length') || 0) > VOTES_MAX) return {};
+    const text = await r.text();
+    return text.length > VOTES_MAX ? {} : parseVotesFile(text, { test: testMode() });
+  })().catch(() => ({}));
+  return Promise.race([load, new Promise((resolve) => setTimeout(() => resolve({}), VOTES_WAIT))]);
 }
 
 // «Отпечаток» текста истории: если историю поменяли, старый прогресс не подойдёт
@@ -177,12 +194,14 @@ async function start() {
   await loadSettings();
   askPersistent();
   try { deleted = (await db.get('settings', 'deleted')) || {}; } catch (e) { deleted = {}; }
-  const [stories, demo] = await Promise.all([
+  const [stories, demo, votes] = await Promise.all([
     loadStoryList(),
     isDeleted('demo', 1) ? null : loadDemo().catch((e) => { console.error(e); return null; }),
+    loadVotes(),
   ]);
   records.push(...stories);
   if (demo) records.push(demo);
+  for (const r of records) r.votes = votes; // итоги голосований – карточке [итог vN] (chat.js, формат 2)
   linkSeries(records);
   window.addEventListener('hashchange', route);
   await route();

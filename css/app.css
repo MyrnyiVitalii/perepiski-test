@@ -150,6 +150,8 @@ img { -webkit-user-drag: none; user-select: none; }
 .sys.new { animation: pop .26s ease-out both; }
 /* формат 2: «Это решение запомнится» – серая строка, чуть отличается от обычных плашек */
 .sys.notice { font-style: italic; letter-spacing: .01em; }
+/* карточка [итог vN] (C16a): вторая строка «Твой выбор: …» */
+.sys.notice-result .notice-sub { display: block; margin-top: 2px; font-style: normal; opacity: .85; }
 /* «слова автора» ([автор …]) – одно большое сообщение без отправителя: как пузырь, но по центру и во всю ширину */
 .sys.author { align-self: stretch; max-width: min(94%, 520px); margin: 10px auto 12px; padding: 13px 15px 14px; border-radius: var(--r);
   text-align: left; font-size: 1em; line-height: 1.42; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -698,6 +700,11 @@ button.back-to-choices svg { width: 24px; height: 24px; }
 /* «темнота-выбор»: в темноте остаются видны две кнопки выбора (концовка «Новогоднего дома», 19.12.2026) */
 .chat.fx-dark.fx-dark-choices .bottom { filter: none; opacity: 1; background: transparent; }
 .chat.fx-dark.fx-dark-choices .bottom .choice { pointer-events: none; cursor: default; }
+/* формат 2, голосование (C16a): через 3 с после темноты (класс vote-tap) нажатие запоминает свой выбор */
+.chat.fx-dark.fx-dark-choices.vote-tap .bottom .choice { pointer-events: auto; cursor: pointer; }
+/* свой выбор и «Сбросить мой выбор» под кнопками – временно, вид и место придут с экраном голосования (C16b) */
+.vote-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 12px; font-size: .86em; color: rgba(255, 255, 255, .8); }
+.vote-reset { padding: 6px 4px; text-decoration: underline; }
 /* brightness(0), а не .025: при .025 на телефоне проступал белый текст старых сообщений (замечание Виталика 10.12.2026) */
 /* Снег за сообщениями (новогодние серии, «Снег: да»): ниже ленты, нажатия не ловит; в «темноте» гаснет вместе с фоном */
 .snow-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; transition: opacity 2.6s ease; }
