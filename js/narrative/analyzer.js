@@ -15,6 +15,8 @@ const MAX_MS = 60000;            // и предел времени на весь
 const MAX_STARTS = 1000;         // больше начал у серии – проходится выборка из них (S6); в техзадании 300, поднято до 1000
                                  // (решение координатора 20.12: полная проверка ndom-2, 321 начало, – 5,7 с)
 const LOOP_AFTER = 256;          // после стольких шагов без кнопок начинаем искать повтор состояния (круг)
+const STEPS_MAX = 5000;          // столько шагов подряд без кнопок – уже круг (в серии всего несколько сотен строк)
+const LOOPS_MAX = 20000;         // сколько состояний кругов помнить на серию: дальше круг просто проходится ещё раз
 const LOG_KEEP = 60;             // сколько последних сообщений ленты держит копия хода у развилки
 const VISIBLE = ['msg', 'system', 'author', 'voice', 'date', 'react', 'edit', 'pin', 'result', 'because'];
 const MESSAGE = ['msg', 'voice', 'author', 'system', 'result', 'because'];
@@ -178,15 +180,15 @@ function endRule(ctx, end, w) {
 }
 
 // Кусок пути до развилки или до конца. Ответ: { kind: 'fork', ch } | { kind: 'end', end } | { kind: 'error' }
-// Срок проверки смотрим и внутри длинного куска без кнопок (каждые 1024 шага): иначе круг без кнопок шёл бы
-// 100 000 шагов на каждое начало. Круг: без кнопок ход зависит только от состояния (forkKey – сцена, место, числа,
+// Срок проверки смотрим и внутри длинного куска без кнопок (каждые 1024 шага): иначе длинный круг шёл бы
+// мимо срока. Круг: без кнопок ход зависит только от состояния (forkKey – сцена, место, числа,
 // флаги), поэтому то же состояние второй раз – путь не кончится. Ищем повтор после LOOP_AFTER шагов (обычный кусок
 // короче). Состояния круга помним (ctx.loops): то же состояние второй раз не проходится, а другое начало, которое
 // идёт через ту же сцену с другими флагами или числами, проходится как обычно
 function advance(story, run, w, ctx) {
   let scene = null, index = 0;
   const seen = new Map(); // состояние у входа в сцену → сцена, по порядку
-  for (let guard = 0; guard < 100000; guard++) {
+  for (let guard = 0; guard < STEPS_MAX; guard++) {
     const s = run.state;
     if ((guard & 1023) === 1023 && overBudget(ctx, 0)) return { kind: 'error' };
     if ((ctx.loops.size || guard >= LOOP_AFTER) && (s.scene !== scene || s.index <= index)) {
@@ -214,18 +216,21 @@ function advance(story, run, w, ctx) {
     if (ch) return { kind: 'fork', ch };
     run.step();
   }
-  // 100 000 шагов без повтора состояния (число растёт очень долго) – тоже круг
+  // STEPS_MAX шагов без повтора состояния (число растёт очень долго) – тоже круг
   return loopFound(story, ctx, seen, null);
 }
 
-// Круг найден: состояния от key до конца seen (key null – все) – в память, ошибка – одна на круг.
-// Круг называем по его первой сцене в файле: с какой сцены в него вошли, не важно
+// Круг найден: состояния от key до конца seen – в память, ошибка – одна на круг. Круг называем по его первой сцене
+// в файле: с какой сцены в него вошли, не важно. key null – повтора состояния не было: круг – сцены, в которые
+// входили больше одного раза; такие состояния не запоминаем (второй раз не встретятся, а память съедят)
 function loopFound(story, ctx, seen, key) {
-  let inLoop = key === null, at = null;
+  const times = new Map();
+  if (key === null) for (const scene of seen.values()) times.set(scene, (times.get(scene) || 0) + 1);
+  let inLoop = false, at = null;
   for (const [k, scene] of seen) {
     if (k === key) inLoop = true;
-    if (!inLoop) continue;
-    ctx.loops.add(k);
+    if (key === null ? times.get(scene) < 2 : !inLoop) continue;
+    if (key !== null && ctx.loops.size < LOOPS_MAX) ctx.loops.add(k);
     if (hasKey(story.scenes, scene) && (!at || story.scenes[scene].line < at.line)) at = story.scenes[scene];
   }
   ctx.add('S5', 'E', ctx.file, at ? at.line : 0, 'Путь не кончается – похоже на круг' + (at ? ` (сцена «${at.name}»)` : ''));
