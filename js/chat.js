@@ -1284,6 +1284,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
         marks ? h('span', { class: 'choice-mark' }, String(i + 1)) : null,
         h('span', { class: 'choice-label' }, emo(o.label)),
         o.desc ? h('span', { class: 'choice-desc' }, `(${emo(o.desc)})`) : null)));
+      // Голосование в конце серии: где голосовать – словами (Виталик 22.12.2026: «да, 1 и 2 добавляем»)
+      if (voteChoice() && choice.options.length > 1) box.append(h('div', { class: 'vote-hint' }, t('voteHint', { list: numbersOr(choice.options.length) })));
       bottom.replaceChildren(box);
     } else {
       bottom.replaceChildren(fakeInputBar());
@@ -1553,6 +1555,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
       h('span', {}, t('votePick', { label })),
       h('button', { class: 'vote-reset', type: 'button', onclick: () => resetPick(id) }, t('voteReset'))));
   }
+  // «1 или 2», «1, 2 или 3»
+  const numbersOr = (n) => Array.from({ length: n - 1 }, (_, i) => i + 1).join(', ') + ' ' + t('or') + ' ' + n;
   // Как вариант называется в «Твой выбор: …»
   const pickText = (o) => cleanLabel(o.label) || cleanLabel(o.text);
   // Записать не вышло: показываем то, что правда лежит в базе (не прочиталось – ничего), а не то, что нажали. База не

@@ -706,6 +706,8 @@ button.back-to-choices svg { width: 24px; height: 24px; }
 .chat.fx-dark.fx-dark-choices .bottom .choice { pointer-events: none; cursor: default; }
 /* формат 2, голосование (C16a): через 3 с после появления кнопок (класс vote-tap) нажатие запоминает свой выбор */
 .chat.fx-dark.fx-dark-choices.vote-tap .bottom .choice { pointer-events: auto; cursor: pointer; }
+/* «Напиши в комментариях 1 или 2» под кнопками голосования: крупно – читают с видео */
+.vote-hint { text-align: center; font-size: 1.05em; font-weight: 600; line-height: 1.3; color: #fff; padding: 4px 4px 0; pointer-events: none; }
 /* свой выбор и «Сбросить мой выбор» под кнопками. Место занято сразу: невидимые .vote-ghost (по строке на вариант) и сама
    строка лежат в одной клетке – кнопки не прыгают (C16b) */
 .vote-space { display: grid; align-items: start; }
@@ -716,6 +718,7 @@ button.back-to-choices svg { width: 24px; height: 24px; }
 /* 4 варианта на узком экране: место под строку отдано вопросу, строка – наверху, где в темноте пусто (шапка невидима;
    мимо «Сбросить мой выбор» нажатия идут ей). fixed – внутри .chat (will-change) */
 .bottom.vote-tight { z-index: 4; }
+.vote-tight .vote-hint { display: none; } /* и место под «Напиши в комментариях…» – тоже вопросу; цифры на кнопках остаются */
 .vote-tight .vote-space { position: fixed; left: 12px; right: 12px; top: var(--safe-top); pointer-events: none; }
 .vote-tight .vote-pick { flex-direction: column; flex-wrap: nowrap; gap: 0; }
 .vote-tight .vote-pick span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
