@@ -704,11 +704,15 @@ button.back-to-choices svg { width: 24px; height: 24px; }
 /* «темнота-выбор»: в темноте остаются видны две кнопки выбора (концовка «Новогоднего дома», 19.12.2026) */
 .chat.fx-dark.fx-dark-choices .bottom { filter: none; opacity: 1; background: transparent; }
 .chat.fx-dark.fx-dark-choices .bottom .choice { pointer-events: none; cursor: default; }
-/* формат 2, голосование (C16a): через 3 с после темноты (класс vote-tap) нажатие запоминает свой выбор */
+/* формат 2, голосование (C16a): через 3 с после появления кнопок (класс vote-tap) нажатие запоминает свой выбор */
 .chat.fx-dark.fx-dark-choices.vote-tap .bottom .choice { pointer-events: auto; cursor: pointer; }
-/* свой выбор и «Сбросить мой выбор» под кнопками – временно, вид и место придут с экраном голосования (C16b) */
-.vote-pick { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 12px; font-size: .86em; color: rgba(255, 255, 255, .8); }
-.vote-reset { padding: 6px 4px; text-decoration: underline; }
+/* свой выбор и «Сбросить мой выбор» под кнопками. Место занято сразу: невидимые .vote-ghost (по строке на вариант) и сама
+   строка лежат в одной клетке – кнопки не прыгают (C16b) */
+.vote-space { display: grid; align-items: start; }
+.vote-space > * { grid-area: 1 / 1; min-width: 0; }
+.vote-ghost { visibility: hidden; pointer-events: none; }
+.vote-pick, .vote-ghost { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 12px; font-size: .86em; color: rgba(255, 255, 255, .8); }
+.vote-reset { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 4px; text-decoration: underline; }
 /* brightness(0), а не .025: при .025 на телефоне проступал белый текст старых сообщений (замечание Виталика 10.12.2026) */
 /* Снег за сообщениями (новогодние серии, «Снег: да»): ниже ленты, нажатия не ловит; в «темноте» гаснет вместе с фоном */
 .snow-layer { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; transition: opacity 2.6s ease; }

@@ -56,25 +56,33 @@ function putVote(key, value) {
   v2Queue = job;
   return job;
 }
-// Голосования серии: своё (кнопки с [голосование vN]) и прошлые ([итог vN]) – их выборы нужны карточке и кнопкам
+// Голосования серии: своё (кнопки с [голосование vN]) и прошлые ([итог vN], и под «если …:») – их выборы нужны
+// карточке и кнопкам
 function voteIds(story) {
   const ids = [];
-  for (const key of story.sceneOrder) for (const n of story.scenes[key].items) {
+  for (const key of story.sceneOrder) for (let n of story.scenes[key].items) {
+    while (n && n.t === 'cond') n = n.node; // «если а: если б: [итог v1]»
+    if (!n) continue;
     const id = n.t === 'result' ? n.id : n.t === 'choice' && n.vote ? n.vote.id : '';
     if (id && ids.indexOf(id) < 0) ids.push(id);
   }
   return ids;
 }
-// Свои выборы { v1: { letter, label } }: только через migrateVote, все сразу, каждое – не дольше 3 с;
-// ключа нет (voteKey → null) – не читаем
+// Свой выбор из базы { letter, label } или null: только через migrateVote, не дольше 3 с; ключа нет (voteKey → null) –
+// не читаем
+async function readPick(story, id) {
+  const key = voteKey(story.series, id);
+  if (!key) return null;
+  const r = await v2Timed(db.get('progress', key));
+  const p = r.ok ? migrateVote(r.value) : null;
+  return p ? { letter: p.letter, label: p.label } : null;
+}
+// Свои выборы { v1: { letter, label } }, все сразу
 async function readPicks(story) {
   const picks = {};
   await Promise.all(voteIds(story).map(async (id) => {
-    const key = voteKey(story.series, id);
-    if (!key) return;
-    const r = await v2Timed(db.get('progress', key));
-    const p = r.ok ? migrateVote(r.value) : null;
-    if (p) picks[id] = { letter: p.letter, label: p.label };
+    const p = await readPick(story, id);
+    if (p) picks[id] = p;
   }));
   return picks;
 }
@@ -1482,12 +1490,12 @@ export async function openChat(root, rec, { onExit, onNext }) {
     el.classList.remove('nudge'); void el.offsetWidth; el.classList.add('nudge');
   }
 
-  // ---------- Свой выбор у голосования в конце серии (формат 2, этап 2, C16a) ----------
+  // ---------- Свой выбор у голосования в конце серии (формат 2, этап 2, C16a, C16b) ----------
   // Кнопки голосования появляются через 3 с после «темнота-выбор» и ещё 3 с не нажимаются (случайное нажатие на
   // съёмке – техзадание этапа 2, 16.2 п. 8), потом у .chat класс vote-tap: css пускает нажатия только с ним. Нажатие
   // ход не двигает – запоминает свой выбор, только на этом телефоне (v2|vote|…); выбор можно сменить или сбросить.
-  // После перезагрузки в темноте голосования (darkAt 0) – сразу. Формат 1 и «темнота-выбор» без [голосование] –
-  // кнопки мёртвые, как раньше. Экран голосования и место строки «Сбросить мой выбор» – C16b
+  // Замок – всегда, и когда приложение закрыли и открыли на этом экране (C16b). Формат 1 и «темнота-выбор» без
+  // [голосование] – кнопки мёртвые, как раньше
   const VOTE_LOCK = 3000;
   let voteTimer = 0;
   const picks = opened ? opened.picks : {};
@@ -1496,7 +1504,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const ch = v2 && engine.state.dark === 'choices' ? engine.currentChoice() : null;
     return ch && ch.vote ? ch : null;
   };
-  // зовёт renderBottom: кнопки нарисованы заново – замок заново (3 с, после перезагрузки – 0)
+  // зовёт renderBottom: кнопки нарисованы заново – замок заново
   function voteLock() {
     clearTimeout(voteTimer);
     chat.classList.remove('vote-tap');
@@ -1506,24 +1514,39 @@ export async function openChat(root, rec, { onExit, onNext }) {
       if (gone || !voteChoice()) return;
       chat.classList.add('vote-tap');
       drawPick();
-    }, darkAt ? VOTE_LOCK : 0);
+    }, VOTE_LOCK);
   }
-  // Временная строка под кнопками: «Твой выбор: …» и «Сбросить мой выбор» – только после замка и только если выбор
-  // есть (без нажатия конец серии выглядит, как раньше). Подпись – текстом
+  // Строка под кнопками: «Твой выбор: …» и «Сбросить мой выбор» – только после замка и только если выбор есть.
+  // Место под неё (.vote-space) занято сразу, как появились кнопки, – иначе они прыгали бы вверх (C16b): в нём невидимые
+  // строки для каждого варианта, высота – по самой высокой (длинная подпись на узком экране переносится). Подпись – текстом
   function drawPick() {
     const box = bottom.querySelector('.choices');
     if (!box) return;
     const old = box.querySelector('.vote-pick');
     if (old) old.remove();
     const ch = voteChoice();
-    const id = ch && chat.classList.contains('vote-tap') ? ch.vote.id : '';
+    if (!ch) return;
+    let space = box.querySelector('.vote-space');
+    if (!space) {
+      space = h('div', { class: 'vote-space' }, ch.options.map((o) => h('div', { class: 'vote-ghost', 'aria-hidden': 'true' },
+        h('span', {}, t('votePick', { label: pickText(o) })), h('span', { class: 'vote-reset' }, t('voteReset')))));
+      box.append(space);
+    }
+    const id = chat.classList.contains('vote-tap') ? ch.vote.id : '';
     const p = id && picks[id];
     if (!p) return;
     const i = LETTERS.findIndex((l) => l.letter === p.letter);
-    const label = p.label || (ch.options[i] ? cleanLabel(ch.options[i].label) : '');
-    box.append(h('div', { class: 'vote-pick' },
+    const label = p.label || (ch.options[i] ? pickText(ch.options[i]) : '');
+    space.append(h('div', { class: 'vote-pick' },
       h('span', {}, t('votePick', { label })),
       h('button', { class: 'vote-reset', type: 'button', onclick: () => resetPick(id) }, t('voteReset'))));
+  }
+  // Как вариант называется в «Твой выбор: …»
+  const pickText = (o) => cleanLabel(o.label) || cleanLabel(o.text);
+  // Записать не вышло: показываем то, что правда лежит в базе (не прочиталось – ничего), а не то, что нажали
+  async function rereadPick(id) {
+    const p = await readPick(story, id);
+    if (p) picks[id] = p; else delete picks[id];
   }
   // Нажатие на кнопку голосования после замка: запись { schema, letter, label, at } под voteKey (нет ключа – не пишем);
   // тот же вариант ещё раз – ничего; «только чтение» – не пишем
@@ -1534,10 +1557,10 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (!o || i >= LETTERS.length || !key) return;
     const letter = LETTERS[i].letter;
     if (picks[id] && picks[id].letter === letter) return;
-    const value = { schema: VOTE_SCHEMA, letter, label: cleanLabel(o.label) || cleanLabel(o.text), at: new Date().toISOString() };
+    const value = { schema: VOTE_SCHEMA, letter, label: pickText(o), at: new Date().toISOString() };
     pickBusy = true;
     try {
-      if (await putVote(key, value)) picks[id] = { letter, label: value.label };
+      if (await putVote(key, value)) picks[id] = { letter, label: value.label }; else await rereadPick(id);
     } finally { pickBusy = false; }
     if (!gone) drawPick();
   }
@@ -1547,7 +1570,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (!key || readOnly || pickBusy) return;
     pickBusy = true;
     try {
-      if (await putVote(key, null)) delete picks[id];
+      if (await putVote(key, null)) delete picks[id]; else await rereadPick(id);
     } finally { pickBusy = false; }
     if (!gone) drawPick();
   }
