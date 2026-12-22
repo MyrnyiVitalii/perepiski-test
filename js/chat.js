@@ -1528,6 +1528,11 @@ export async function openChat(root, rec, { onExit, onNext }) {
   // Строка под кнопками: «Твой выбор: …» и «Сбросить мой выбор» – только после замка и только если выбор есть.
   // Место под неё (.vote-space) занято сразу, как появились кнопки, – иначе они прыгали бы вверх (C16b): в нём невидимые
   // строки для каждого варианта, высота – по самой высокой (длинная подпись на узком экране переносится). Подпись – текстом
+  // Нажатая кнопка голосования сереет и остаётся вдавленной – на видео видно, что выбор сделан (Виталик 22.12.2026)
+  function pressPick(i) {
+    if (!voteChoice()) return;
+    bottom.querySelectorAll('.choices button.choice').forEach((b, j) => { b.classList.toggle('picked', j === i); b.setAttribute('aria-pressed', String(j === i)); });
+  }
   function drawPick() {
     bottom.classList.remove('vote-tight');
     const box = bottom.querySelector('.choices');
@@ -1547,9 +1552,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const ask = [...list.querySelectorAll('.fx-keep')].pop();
     if (ask && feed.clientHeight < ask.offsetHeight + 16) bottom.classList.add('vote-tight'); // 16 – поля ленты
     const id = chat.classList.contains('vote-tap') ? ch.vote.id : '';
-    const p = id && picks[id];
+    const p = id && picks[id], i = p ? LETTERS.findIndex((l) => l.letter === p.letter) : -1;
+    pressPick(i);
     if (!p) return;
-    const i = LETTERS.findIndex((l) => l.letter === p.letter);
     const label = p.label || (ch.options[i] ? pickText(ch.options[i]) : '');
     space.append(h('div', { class: 'vote-pick' },
       h('span', {}, t('votePick', { label })),
@@ -1596,6 +1601,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (!o || i >= LETTERS.length || !key) return;
     const letter = LETTERS[i].letter;
     const value = { schema: VOTE_SCHEMA, letter, label: pickText(o), at: new Date().toISOString() };
+    pressPick(i); // сразу под пальцем; не записалось – drawPick покажет то, что в базе
     await writePick(id, key, value, { letter, label: value.label });
   }
   // «Сбросить мой выбор»: стереть запись (то же правило mayOverwriteVote – запись новее приложения не трогаем)
