@@ -723,6 +723,9 @@ button.back-to-choices svg { width: 24px; height: 24px; }
 .vote-space > * { grid-area: 1 / 1; min-width: 0; }
 .vote-ghost { visibility: hidden; pointer-events: none; }
 .vote-pick, .vote-ghost { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 12px; font-size: .86em; color: rgba(255, 255, 255, .8); }
+/* свой слой (translateZ): на айфоне после «Сбросить» и нового выбора строка дорисовывалась не вся – «Твой выбор: Беги чер»
+   (Safari перерисовал только часть места; Виталик 22.12.2026). Новый слой телефон всегда рисует целиком */
+.vote-pick { transform: translateZ(0); }
 .vote-reset { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 4px; text-decoration: underline; }
 /* 4 варианта на узком экране: место под строку отдано вопросу, строка – наверху, где в темноте пусто (шапка невидима;
    мимо «Сбросить мой выбор» нажатия идут ей). fixed – внутри .chat (will-change) */
