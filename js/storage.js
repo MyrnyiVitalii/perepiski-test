@@ -5,11 +5,11 @@
 // (первая непустая часть пути папки ровно 'perepiski') и у запуска на компьютере (127.0.0.1, localhost) из корня.
 // Любая другая копия – имя по своей первой части пути: /perepiski-test/ → 'perepiski-test', /foo/ → 'foo'.
 // Пустые части пропускаем: GitHub Pages отдаёт и //perepiski-test/. Берём папку (до последнего «/»), а не файл:
-// /index.html на компьютере – это корень. Та же проверка – в sw.js (SITE).
+// /index.html на компьютере – это корень, /editor/ (дерево своих историй) – та же копия сайта, что и корень. Та же проверка – в sw.js (SITE).
 export function siteName(loc) {
   const seg = (loc.pathname.slice(0, loc.pathname.lastIndexOf('/') + 1).split('/').filter(Boolean)[0] || '').toLowerCase();
   if (seg === 'perepiski') return 'perepiski';
-  if (!seg && ['127.0.0.1', 'localhost', '[::1]'].includes(loc.hostname)) return 'perepiski';
+  if ((!seg || seg === 'editor') && ['127.0.0.1', 'localhost', '[::1]'].includes(loc.hostname)) return 'perepiski';
   return seg || 'root';
 }
 const DB_NAME = typeof location !== 'undefined' ? siteName(location) : 'perepiski';

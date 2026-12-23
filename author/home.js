@@ -4,7 +4,8 @@ import { db, askPersistent } from '../js/storage.js';
 import { makeStore } from './store.js';
 import { h, ic, screen, leaveScreen, onLeave, arrived, alive, pageHead, iconBtn, btn, note, li, sheet, toast, toastNext, showNext, stripe, go, back } from './ui.js';
 import { openNew, openBegin, openZero } from './new.js';
-import { openWrite, dropWait } from './write.js';
+import { openWrite, dropWait, takeJump } from './write.js';
+import { wideTree } from '../js/own.js';
 import { openRead } from './read.js';
 import { openPaths } from './paths.js';
 import { openSend } from './send.js';
@@ -12,9 +13,12 @@ import { openCheck } from './check.js';
 import { openFile, pickFile, setFile, pic } from './file.js';
 import { tabs } from './tabs.js';
 import { saveCopy } from './download.js';
+import { ourVoice } from './oldvoice.js';
+import { decode } from './player.js';
+import { SOUND_SEC } from './media.js';
 import { T, countLine, changedAt, versionAt, agoAt } from './texts.js';
 
-const store = makeStore(db, { persist: askPersistent });
+const store = makeStore(db, { persist: askPersistent, voice: (b) => ourVoice(b, decode, SOUND_SEC) });
 let css = null;
 const styles = () => css || (css = new Promise((ok) => { const l = h('link', { rel: 'stylesheet', href: new URL('author.css', import.meta.url).href }); l.onload = l.onerror = () => ok(); document.head.append(l); }));
 
@@ -29,6 +33,7 @@ export async function openOwn(root, from) {
   arrived(hash, from);
   const [, page = '', id = '', inner = ''] = hash.split('/');
   try {
+    if (page === 'w' && wideTree() && await toTree(id)) return;
     if (page === 'w') await openWrite(root, store, id);
     else if (page === 'r') await openRead(root, store, id);
     else if (page === 'p') { let k = ''; try { k = decodeURIComponent(inner); } catch (e) { /* битый адрес – вся карта */ } await openPaths(root, store, id, k); }
@@ -45,6 +50,14 @@ export async function openOwn(root, from) {
     console.error(e);
     screen(root, pageHead(T.tabMine, () => back('#')), h('main', { class: 'o-body' }, h('div', { class: 'o-empty' }, note(T.dbDown))), tabs('mine'));
   }
+}
+// Широкое окно и мышь: эта же история открывается деревом (editor/index.html). Место, куда вели проверка, карта или
+// переписка, уходит вместе с ней. false – истории нет: слова об этом скажет экран письма
+async function toTree(id) {
+  if (!(await store.open(id))) return false;
+  try { const j = takeJump(id); if (j) sessionStorage.setItem('own-jump|' + id, JSON.stringify(j)); } catch (e) { /* нет памяти – откроется там, где писали */ }
+  location.replace('editor/index.html#own/' + id);
+  return true;
 }
 // ушли из своих историй (на главную, в серию) – дописать начатое
 window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#own')) leaveScreen(); });

@@ -65,6 +65,7 @@ export function photoPart(pd, redraw, note) {
   const out = [pick, input];
   if (pd.pic) {
     out.push(h('button', { className: 'md-link', type: 'button', 'data-act': 'ns-photo-drop', text: NT.photoDrop, onClick: () => { pd.pic = null; redraw(); } }));
+    if (!NT.whose) { pd.pic.source = 'own'; out.push(h('span', { className: 'ns-sub', text: NT.ask })); return out; } // своя история: файл никуда не публикуется
     const name = 'ns-whose-' + Math.random().toString(36).slice(2);
     const radio = (v, label) => {
       const r = h('input', { type: 'radio', 'data-act': 'ns-whose-' + v, 'aria-label': label });
@@ -222,9 +223,9 @@ export function drawNewEpisode(host, p) {
 }
 
 // Создать историю и поставить фото героям: новый файл (коммит), фото – свои картинки серии, одна правка героев → { id, warn }
-// api: { get, post, upload, token, engineSha }
+// api: { store, engineSha }
 export async function createStory(api, form, pics) {
-  const r = await api.post('/api/new-story', api.token, { engineSha: api.engineSha, form });
+  const r = await api.store.newStory({ engineSha: api.engineSha, form });
   return { id: r.id, warn: pics.length ? await setPhotos(api, r.id, pics) : '' };
 }
 // Фото героя – своя картинка серии; имя файла занято – «Имя фото», «Имя фото 2»… → имя файла
@@ -232,8 +233,7 @@ export async function createStory(api, form, pics) {
 export async function uploadPhoto(api, id, name, pic) {
   for (const n of [name, name + ' фото', name + ' фото 2', name + ' фото 3']) {
     try {
-      const q = new URLSearchParams(Object.assign({ id, kind: 'picture', name: n }, pic.source === 'own' ? { source: 'own' } : { source: 'allowed', from: pic.from }));
-      return (await api.upload('/api/upload?' + q, api.token, pic.blob)).key;
+      return (await api.store.upload(Object.assign({ id, kind: 'picture', name: n }, pic.source === 'own' ? { source: 'own' } : { source: 'allowed', from: pic.from }), pic.blob)).key;
     } catch (e) { if (!(e && e.status === 409)) throw e; }
   }
   throw new Error(NT.photoBusy);
@@ -246,8 +246,8 @@ export async function setPhotos(api, id, pics) {
   }
   if (ops.length) {
     try {
-      const f = await api.get('/api/file?id=' + encodeURIComponent(id), api.token);
-      await api.post('/api/save', api.token, { id, baseSha: f.sha, engineSha: api.engineSha, ops });
+      const f = await api.store.file(id);
+      await api.store.save({ id, baseSha: f.sha, engineSha: api.engineSha, ops });
     } catch (e) { warn = NT.photoFail(ops[0].who, (e && e.message) || ''); }
   }
   return warn;

@@ -1,6 +1,6 @@
 // «Проверка истории»: что мешает дочитать и что можно усилить. Каждая строка ведёт на своё место.
 import { parseStory2 } from '../js/narrative/format.js';
-import { findHoles } from './holes.js';
+import { findHoles, isUnwritten } from './holes.js';
 import { jumpTo } from './write.js';
 import { screen, h, ic, pageHead, note, btn, go, back, cameFrom, toastNext } from './ui.js';
 import { T } from './texts.js';
@@ -13,9 +13,10 @@ export async function openCheck(root, store, id) {
   const media = await store.media.list(id).catch(() => []);
   await new Promise((r) => setTimeout(r, 30)); // сначала – экран, потом счёт
   if (!me.isConnected) return;
-  const { bad, more } = findHoles(parseStory2(rec.text), rec.text, media);
+  const { bad, more, part } = findHoles(parseStory2(rec.text), rec.text, media), open = bad.filter(isUnwritten), wrong = bad.filter((x) => !isUnwritten(x));
+  const group = (title, list) => (list.length ? [h('p', { class: 'o-grp', style: 'margin-top:22px!important' }, title), ...list.map((x) => row(x, ''))] : []);
   const row = (x, cls) => h('div', { class: 'o-li' }, ic(x.icon), h('span', { class: 'm' }, h('b', {}, x.title), h('small', { class: cls }, x.text)),
     h('button', { type: 'button', class: 'o-lk', 'aria-label': `${T[x.act]}: ${x.title}`, onclick: () => { jumpTo(id, x.go); back(edit); } }, T[x.act]));
-  body.replaceChildren(note(bad.length ? T.checkBad(bad.length) : T.checkOk), ...bad.map((x) => row(x, 'o-warn')), ...(more.length ? [h('p', { class: 'o-grp', style: 'margin-top:22px!important' }, T.checkMore), ...more.map((x) => row(x, ''))] : []),
+  body.replaceChildren(note(wrong.length ? T.checkBad(wrong.length) : open.length ? T.checkOpenOk : part ? T.checkPart : T.checkOk), ...wrong.map((x) => row(x, 'o-warn')), ...group(T.checkOpen, open), ...group(T.checkMore, more),
     ...(bad.length ? [] : [btn(T.toFriend, 'pri', () => go('#own/s/' + id, true), 'share')]));
 }

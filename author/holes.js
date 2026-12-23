@@ -3,6 +3,7 @@
 // не касаются. Чистый модуль: без страницы.
 import { analyzeSeries } from '../js/narrative/analyzer.js';
 import { innerNode } from '../editor/shared/kinds.js';
+import { exitsOf } from '../editor/shared/mapmodel.js';
 import { isOpenEnd } from './info.js';
 import { buildFeed, picksTo, soundName } from './model.js';
 import { groupRows } from './rooms.js';
@@ -11,16 +12,20 @@ import { safeSound } from './soundlist.js';
 import { soundName as key } from '../js/storysounds.js';
 import { T } from './texts.js';
 
-const LONG = 3000; // столько мс ищем: в истории из сотен выборов – не всё, но экран не застынет
+const LONG = 3000; // столько мс ищем всего, на обоих экранах: в истории из сотен выборов – не всё, но экран не застынет
+const FIRST = 1200, PATHS = 2600; // из них: недописанное и пропавшее; потом проверка сюжета; остаток – скучные куски
 const CALM = 8; // столько сообщений подряд без событий – уже скучно
 const WORDS = { L1: ['lock', T.hole.shut, T.hole.shutText], U1: ['group', T.hole.out, T.hole.outText], U2: ['exit', T.hole.alone, T.hole.aloneText], U3: ['one', T.hole.stranger, T.hole.strangerText], S5: ['again', T.hole.loop, T.hole.loopText] };
 
-// → { bad: [дыра], more: [можно усилить] }; дыра – { icon, title, text, act: 'fix' | 'swap' | 'show', go }, go – куда вести:
+// → { bad: [дыра], more: [можно усилить], part – есть, если время вышло и проверено не всё }; дыра – { icon, title, text, act: 'fix' | 'swap' | 'show', go }, go – куда вести:
 // { picks, scene } – писать в конец этой сцены, { picks, row } – показать строку, { picks, sel } – выбрать её
 export function findHoles(parsed, text, media) {
-  const { story } = parsed, bad = [], more = [], seen = new Set(), t0 = Date.now(), late = () => Date.now() - t0 > LONG;
+  const { story } = parsed, bad = [], more = [], seen = new Set(), t0 = Date.now();
+  let part = false;
+  const late = (ms = LONG) => { if (Date.now() - t0 <= ms) return false; part = true; return true; };
   const add = (to, k, x) => { if (seen.has(k)) return; seen.add(k); to.push(x); };
-  const scenes = story.sceneOrder.map((k) => ({ k, picks: picksTo(story, k) })).filter((x) => x.picks);
+  const scenes = [];
+  for (const k of story.sceneOrder) { if (late(FIRST / 2)) break; const picks = picksTo(story, k); if (picks) scenes.push({ k, picks }); }
   const feedOf = new Map();
   const feed = (picks) => { const n = JSON.stringify(picks); if (!feedOf.has(n)) feedOf.set(n, buildFeed(story, picks)); return feedOf.get(n); };
   const any = scenes.some(({ k }) => story.scenes[k].items.some((n) => (innerNode(n) || {}).t === 'msg'));
@@ -28,7 +33,7 @@ export function findHoles(parsed, text, media) {
 
   // недописанное: путь или вся история
   for (const { k, picks } of scenes) {
-    if (late()) break;
+    if (late(FIRST)) break;
     if (!story.scenes[k].items.some(isOpenEnd)) continue;
     const f = feed(picks), j = f.rows.findIndex((r) => r.t === 'fin' && r.scene === k), lane = f.laneOf.get(k);
     if (lane) { if (!lane.fresh) add(bad, 'e:' + k, { icon: 'fork', title: T.hole.way(lane.label), text: j > 0 && f.rows[j - 1].t === 'pick' || (f.rows[j - 1] || {}).t === 'opt' ? T.hole.wayText : T.hole.wayOpen, act: 'fix', go: { picks, scene: k } }); } else add(bad, 'e:' + k, { icon: 'flag', title: T.hole.end, text: T.hole.endText, act: 'fix', go: { picks, scene: k } });
@@ -36,7 +41,7 @@ export function findHoles(parsed, text, media) {
   // кнопки без слов, пропавшие файлы
   const have = new Set(media.map((m) => m.name)), mine = new Set(media.filter(isSound).map((m) => key(m.name.replace(/\.[^.]+$/, ''))));
   for (const { k, picks } of scenes) {
-    if (late()) break;
+    if (late(FIRST)) break;
     story.scenes[k].items.forEach((n0, i) => {
       const n = innerNode(n0), sel = { picks, sel: `i:${k}:${i}` };
       if (!n) return;
@@ -47,7 +52,7 @@ export function findHoles(parsed, text, media) {
     });
   }
   // «вернули», когда не удаляли, и «удалили» второй раз: читатель этого не увидит
-  for (const g of groupRows(story)) if (g.idle) { const at = scenes.find((x) => x.k === g.k); if (at) add(more, `g:${g.t}:${g.k}`, { icon: g.t === 'removed' ? 'exit' : 'group', title: g.t === 'removed' ? T.hole.idleOut : T.hole.idleIn, text: g.t === 'removed' ? T.hole.idleOutText : T.hole.idleInText, act: 'show', go: { picks: at.picks, sel: `i:${g.k}:${g.i}` } }); }
+  if (!late(FIRST)) for (const g of groupRows(story)) if (g.idle) { const at = scenes.find((x) => x.k === g.k); if (at) add(more, `g:${g.t}:${g.k}`, { icon: g.t === 'removed' ? 'exit' : 'group', title: g.t === 'removed' ? T.hole.idleOut : T.hole.idleIn, text: g.t === 'removed' ? T.hole.idleOutText : T.hole.idleInText, act: 'show', go: { picks: at.picks, sel: `i:${g.k}:${g.i}` } }); }
   // проверка сюжета: по строке находим место
   const byLine = new Map();
   for (const { k, picks } of scenes) story.scenes[k].items.forEach((n, i) => {
@@ -56,7 +61,7 @@ export function findHoles(parsed, text, media) {
     if (x.t === 'choice') x.options.forEach((o, j) => { if (o.line) byLine.set(o.line, { go: { picks: Object.assign({}, picks, { [k]: j }), row: 'p:' + k }, node: x, k, opt: o }); });
   });
   let found = [];
-  try { found = analyzeSeries([{ n: 1, file: '', title: story.title, story, text, errors: [] }], { maxMs: 4000, maxStates: 8000 }).problems; } catch (e) { found = []; }
+  try { const a = analyzeSeries([{ n: 1, file: '', title: story.title, story, text, errors: [] }], { maxMs: Math.max(200, PATHS - (Date.now() - t0)), maxStates: 8000 }); found = a.problems; const cut = a.stats.episodes.some((x) => x.stopped); if (cut) part = true; found = found.filter((p) => p.code !== 'S5' || !(cut || /^На одном пути больше/.test(p.msg)) || !endAhead(story, p.line)); } catch (e) { found = []; }
   for (const p of found) {
     if (/^(N|P|R|V2|S6|G)/.test(p.code)) continue;
     const at = byLine.get(p.line) || (p.line ? null : { go: { picks: {} } });
@@ -74,7 +79,19 @@ export function findHoles(parsed, text, media) {
     for (const r of feed(picks).rows) { if (r.look === 'msg' && !r.media) run.push(r); else if (!(r.t === 'item' && r.look === 'pill')) flush(); }
     flush();
   }
-  return { bad, more };
+  return part ? { bad, more, part } : { bad, more };
 }
+// Проверили не все пути или кнопок на пути очень много: «ходит по кругу» верим, только если из этой сцены по стрелкам и правда нет дороги к концу
+function endAhead(story, line) {
+  const from = story.sceneOrder.filter((k) => story.scenes[k].line <= line).pop(), seen = new Set([from]), todo = from === undefined ? [] : [from];
+  while (todo.length) {
+    const k = todo.pop();
+    if (story.scenes[k].items.some((n) => (innerNode(n) || n).t === 'end')) return true;
+    for (const t of exitsOf(story, k).targets) if (!seen.has(t)) { seen.add(t); todo.push(t); }
+  }
+  return false;
+}
+// Здесь история просто не дописана – это не ошибка: телефон (check.js) и дерево (editor/owncheck.js) показывают такое спокойно
+export const isUnwritten = (x) => x.act === 'fix';
 // Есть ли в истории фото: про них – отдельные слова перед отправкой
 export const hasPhotos = (story, media) => usedMedia(story, media).some((m) => !isSound(m));

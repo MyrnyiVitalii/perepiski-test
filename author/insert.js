@@ -125,7 +125,7 @@ export function makeInsert(ctx) {
       const wait = setTimeout(() => { if (!rec && !left) body.lastChild.textContent = T.recAsk; }, 500);
       const sec = h('b', { class: 'o-sec', role: 'timer' }, '0:00'), bars = h('div', { class: 'o-bars', 'aria-hidden': 'true' }, Array.from({ length: 21 }, () => h('i')));
       let last = 0, t0 = 0, asked = false, cut = false, tm = 0;
-      const r = await record({ max, wav: own ? 22050 : 0, raw: own, onLevel: (v) => { const n = Date.now(); if (n - last < 70) return; last = n; const b = bars.firstChild; b.style.height = Math.round(6 + v * 38) + 'px'; bars.append(b); }, onStop: () => { clearInterval(tm); if (!asked && !left && Date.now() - t0 < max * 1000 - 300) cut = true; if (!left) saving(); } });
+      const r = await record({ max, raw: own, onLevel: (v) => { const n = Date.now(); if (n - last < 70) return; last = n; const b = bars.firstChild; b.style.height = Math.round(6 + v * 38) + 'px'; bars.append(b); }, onStop: () => { clearInterval(tm); if (!asked && !left && Date.now() - t0 < max * 1000 - 300) cut = true; if (!left) saving(); } });
       clearTimeout(wait);
       busy = false;
       if (r.code === 'away') { if (!left) idle(T.recAway); return; } // слова ждут, пока вернутся

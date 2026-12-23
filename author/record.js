@@ -1,18 +1,19 @@
 // Запись с микрофона. Нажал – пишем, нажал ещё раз – остановили. Звонок, другая программа, конец минуты – останавливаем
-// сами и оставляем то, что записалось. Пишем mp4 (его играет любой телефон); где его нет – переводим в wav.
+// сами и оставляем то, что записалось. Как бы телефон ни писал, храним wav (author/wav.js): его откроет любой телефон, и
+// длину видно по размеру файла.
 import { decode } from './player.js';
-import { ownSoundSec, soundSeconds } from './soundlen.js';
-import { toWav, quiet } from './wav.js';
+import { soundSeconds } from './soundlen.js';
+import { toWav, quiet, RATE } from './wav.js';
 
 const session = (type) => { try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) { /* старый iOS */ } };
 export const canRecord = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
 const KINDS = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', ''];
 const kind = () => KINDS.find((k) => !k || MediaRecorder.isTypeSupported(k));
 
-// Начать. wav – сразу в wav с такой частотой (свой звук истории). onLevel(громкость 0–1), onStop() – запись встала.
+// Начать. raw – без шумодава (свой звук истории: шаги, скрип). onLevel(громкость 0–1), onStop() – запись встала.
 // → { stop(), done: обещание { ok, bytes, type, ext, sec, cut, quiet } | { ok: false, code } }; quiet – ничего не слышно; не началась – { code }: 'none' – нет
 // микрофона, 'denied' – не дали, 'away' – приложение свернули, пока телефон спрашивал: микрофон сразу отпущен
-export async function record({ max, wav = 0, raw = false, onLevel = null, onStop = null }) {
+export async function record({ max, raw = false, onLevel = null, onStop = null }) {
   if (!canRecord()) return { code: 'none' };
   session('play-and-record'); // пока тип «проигрыватель», айфон микрофон не даёт
   // следим за уходом со страницы ещё до вопроса: ответить на него можно и тогда, когда приложение уже свёрнуто
@@ -42,12 +43,10 @@ export async function record({ max, wav = 0, raw = false, onLevel = null, onStop
     off();
     if (ac) ac.close().catch(() => {});
     try {
-      const bytes = await new Blob(parts).arrayBuffer(), len = wav ? 0 : ownSoundSec(bytes);
+      const bytes = await new Blob(parts).arrayBuffer();
       if (bytes.byteLength < 200 || sec < 0.4) { end({ ok: false, code: 'short' }); return; }
-      // такую запись откроет и телефон друга; любую другую переводим в wav
-      if (len > 0.3) { let q = false; try { q = quiet(await decode(bytes, 8000)); } catch (e) { /* не проверили – не спрашиваем */ } end({ ok: true, bytes, type: 'audio/mp4', ext: 'm4a', sec: len, quiet: q }); return; }
-      const buf = await decode(bytes, wav || 16000);
-      end({ ok: true, bytes: toWav(buf, wav || 16000, max), type: 'audio/wav', ext: 'wav', sec: Math.min(max, buf.duration), quiet: quiet(buf) });
+      const buf = await decode(bytes, RATE);
+      end({ ok: true, bytes: toWav(buf, RATE, max), type: 'audio/wav', ext: 'wav', sec: Math.min(max, buf.duration), quiet: quiet(buf) });
     } catch (e) { console.warn(e); end({ ok: false, code: 'fail' }); }
   }
   rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
@@ -72,7 +71,7 @@ export async function record({ max, wav = 0, raw = false, onLevel = null, onStop
 }
 // Звук с телефона → { ok, bytes, type, ext, sec, cut } | { ok: false, code }. Всегда заново в wav: в названии и пометках
 // файла бывает место записи, оно в историю не попадёт. Длиннее max секунд – берём начало
-export async function readSound(file, max, rate = 22050) {
+export async function readSound(file, max, rate = RATE) {
   if (file.size > 30 * 1024 * 1024) return { ok: false, code: 'big' };
   try {
     const bytes = await file.arrayBuffer(), len = soundSeconds(bytes);

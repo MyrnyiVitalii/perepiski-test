@@ -1,8 +1,10 @@
 // Сцена «как в чате» для страницы правки слов (K1, макет 02A): пункт сцены → строка экрана простыми словами,
 // без скобок и команд. Что можно править – из sceneItems() (patch.js), сами правки делает окно.
 // Чистый модуль: без страницы и без node:*.
-import { kindOf, innerNode, condText as condWords } from './kinds.js';
+import { w as our, named } from './words.js';
+import { kindOf, innerNode } from './kinds.js';
 import { exitsOf, isReplay } from './mapmodel.js';
+import { condWords as lockWords, sayCond } from './condwords.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const plain = (s) => String(s == null ? '' : s).replace(/_/g, ' ');
@@ -14,7 +16,7 @@ const FX = {
   'темнота': 'экран гаснет', 'темнота-выбор': 'экран гаснет перед голосованием', 'стук-в-экран': 'стук в экран',
 };
 export const fxWords = (name) => (own(FX, name) ? FX[name] : 'эффект: ' + plain(name).replace(/-/g, ' '));
-export const soundWords = (name) => 'звук: ' + plain(name).replace(/-/g, ', ');
+export const soundWords = (name) => 'звук: ' + (named(name) || plain(name).replace(/-/g, ', '));
 
 // Изменение страха, доверия и т. п. словами: «страх Аня +1», «Олег погибает»
 export function changeWords(story, e) {
@@ -26,9 +28,22 @@ export function changeWords(story, e) {
   return '';
 }
 
+// Кого удалили: «Иру», «Рому», «Марка» – по последней букве; иностранное – как есть
+export function whomOf(who) {
+  const w = String(who || '');
+  if (!/^[А-Яа-яЁё]+$/.test(w)) return w;
+  const last = w.slice(-1).toLowerCase();
+  if (last === 'а') return w.slice(0, -1) + 'у';
+  if (last === 'я') return w.slice(0, -1) + 'ю';
+  if (last === 'й' || last === 'ь') return w.slice(0, -1) + 'я';
+  return 'бвгджзклмнпрстфхцчшщ'.includes(last) ? w + 'а' : w;
+}
+// «Рома удалил Аню из чата», «Лена вернула Аню в чат»
+export const eventWords = (story, n) => { const whom = story.me ? whomOf(story.me) : 'главного героя'; return n.t === 'removed' ? `${n.who} ${pastOf(story, n.who, 'удалил', 'удалила')} ${whom} из чата` : `${n.who} ${pastOf(story, n.who, 'вернул', 'вернула')} ${whom} в чат`; };
+export const pastOf = (story, who, m, f) => { const c = own(story.characters, who) ? story.characters[who] : null; return c && c.gender === 'ж' ? f : c && c.gender === 'м' ? m : m + '(а)'; };
 // Условие словами: «если жив Олег»; непонятное – «если …»
 export function ifWords(story, c) {
-  try { return 'если ' + plain(condWords(c, { story })); } catch { return 'если …'; }
+  return 'если ' + (sayCond(c, story) || '…');
 }
 
 const MEDIA = { photo: 'фото', video: 'видео', audio: 'голосовое', sticker: 'стикер' };
@@ -69,11 +84,12 @@ function rowOf(story, n, i, info) {
     case 'react': return r('line', { icon: 'chat', text: `${n.who} ставит реакцию ${n.emoji}` });
     case 'var': return r('line', { icon: 'measure', text: changeWords(story, n) });
     case 'kill': return r('dead', { text: changeWords(story, n) });
+    case 'removed': case 'returned': return r('group', { out: n.t === 'removed', who: n.who, text: eventWords(story, n) });
     case 'phone': return r('line', { icon: 'chat', text: `дальше пишут с телефона: ${n.who}` });
     case 'flashback': return r('line', { icon: 'chat', text: 'воспоминание' });
     case 'flag': return r('line', { icon: 'memo', text: (n.on === false ? 'история забудет: ' : 'история запомнит: ') + plain(n.name) });
     case 'trust': return r('line', { icon: 'measure', text: `доверие ${n.who} ${n.delta < 0 ? '−' : '+'}${Math.abs(n.delta)}` });
-    case 'end': return r('end', { text: n.kind === 'good' ? 'Конец серии, хорошая концовка' : n.kind === 'bad' ? 'Конец серии, плохая концовка' : 'Конец серии' });
+    case 'end': return r('end', { text: our(n.kind === 'good' ? 'Конец серии, хорошая концовка' : n.kind === 'bad' ? 'Конец серии, плохая концовка' : 'Конец серии') });
     case 'jump': return r('jump', { text: `дальше – сцена «${sceneName(story, n.target)}»`, target: n.target });
     case 'vote': return r('vote', { text: n.question || 'Голосование зрителей' });
     case 'result': return r('vote', { text: 'Итог голосования зрителей' });
@@ -89,6 +105,7 @@ function rowOf(story, n, i, info) {
           changes: (o.effects || []).map((e) => changeWords(story, e)).filter(Boolean)
             .concat((o.trust || []).map((t) => `доверие ${t.who} ${t.delta < 0 ? '−' : '+'}${Math.abs(t.delta)}`)),
           remember: (o.flags || []).map(plain).concat(o.remember ? [o.remember] : []),
+          lock: o.need ? { text: lockWords(o.need, story), words: o.lock || '' } : null,
         })),
       });
     }
@@ -124,7 +141,7 @@ export function sceneInfo(story, key) {
     }
     for (const c of ex.cond) if (c.target === key) from.push(`Из сцены «${sc.name}», ${ifWords(story, c.cond)}`);
   });
-  if (i === 0) from.unshift('Серия начинается с этой сцены');
+  if (i === 0) from.unshift(our('Серия начинается с этой сцены'));
   const ex = exitsOf(story, key);
   let next;
   if (ex.kind === 'choice') {
@@ -133,7 +150,7 @@ export function sceneInfo(story, key) {
   } else if (ex.kind === 'vote') next = 'Голосование зрителей';
   else if (ex.kind === 'jump') next = `Дальше – сцена «${sceneName(story, ex.targets[0])}»`;
   else if (ex.kind === 'fall') next = `Дальше по порядку – сцена «${sceneName(story, ex.targets[0])}»`;
-  else if (ex.kind === 'end') next = 'Конец серии';
+  else if (ex.kind === 'end') next = our('Конец серии');
   else next = 'Дальше ничего нет';
   const sc = story.scenes[key];
   let bg = null;

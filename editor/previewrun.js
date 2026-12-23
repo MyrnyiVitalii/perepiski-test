@@ -83,11 +83,11 @@ export function makeRun(story, opts = {}, limit = null) {
     } else if (ctx.choice) run.before.set(runner.state.log.length, nodes);
     return ctx;
   };
-  runner.choose = (i, typed) => {
+  runner.choose = (i, typed, force) => {
     const ch = runner.currentChoice(), scene = runner.state.scene, opt = ch && ch.options[i];
     if (!opt) return null;
     run.seen = [];
-    const ctx = base.choose.call(runner, i, typed);
+    const ctx = base.choose.call(runner, i, typed, force);
     if (!ctx) return ctx;
     for (const it of ctx.items) run.info.set(it, { line: it.t === 'msg' && it.line ? it.line : opt.line, scene, nodes: [] });
     run.picked[runner.state.decisions.length - 1] = { line: opt.line, len: runner.state.log.length };
@@ -105,8 +105,9 @@ function optionOf(ch, pick) {
 
 // Нажимать до места: picks – решения по порядку [{ id, line }]. until({ ctx, done }) → true – стоп; ctx – последнее нажатие
 // (null – ещё не нажимали), done – все решения уже приняты. → 'hit' | 'choice' (решения кончились) | 'lost' (такой кнопки
-// больше нет) | 'end' | 'limit'
-export function advance(run, picks, until) {
+// больше нет) | 'shut' (кнопка закрыта замком) | 'end' | 'limit'. old – столько первых решений уже были приняты: их замок
+// не держит (как в приложении)
+export function advance(run, picks, until, old = 0) {
   const { runner } = run;
   let k = 0;
   if (until({ ctx: null, done: !picks.length })) return 'hit';
@@ -119,7 +120,8 @@ export function advance(run, picks, until) {
       const i = optionOf(ch, picks[k]);
       if (i < 0) return 'lost';
       k++;
-      ctx = runner.choose(i);
+      ctx = runner.choose(i, undefined, k <= old);
+      if (!ctx) return 'shut';
       if (s.dark === 'choices') s.dark = false; // после голосования серия в приложении не идёт – дальше обычный экран
     } else {
       if (s.ended !== null) return 'end';
@@ -172,7 +174,7 @@ export function sameRun(old, story, opts, map, limit) {
       if (!byLine) return taps++ >= tail.length;
       if (ctx && !ctx.items && lineOf(run, ctx) === line) n++;
       return n >= nth;
-    });
+    }, picks.length);
     return { run, res };
   };
   let r = go(line !== null);
@@ -239,7 +241,8 @@ export function runTo(cur, target, limit) {
   };
   // прошли мимо: условие не выполнено или строка ниже уже сработала
   const passed = (run, ctx) => !!ctx && run.seen.some((x) => x.scene === target.scene && x.node.line >= target.line);
-  const attempt = (picks) => {
+  const shut = []; // дороги, где новая кнопка закрыта замком: последними – их открывает автор
+  const attempt = (picks, old) => {
     const run = makeRun(story, opts, limit);
     let nearTaps = -1;
     let res;
@@ -248,25 +251,26 @@ export function runTo(cur, target, limit) {
         if (hit(run, ctx)) return true;
         if (nearTaps < 0 && passed(run, ctx)) nearTaps = run.taps;
         return false;
-      });
+      }, old);
+      if (res === 'shut') { if (shut.length < MAX_TRIES / 4) shut.push(picks); return null; }
       if (res === 'hit' && target.msg) {
-        run.runner.choose(target.opt);
+        run.runner.choose(target.opt, undefined, true);
         if (run.runner.state.dark === 'choices') run.runner.state.dark = false;
       }
     } catch (e) { if (e && e.name === 'TestTimeout') throw e; return null; } // этот путь упал – другой может дойти
     if (res === 'hit') { run.exact = true; return run; }
-    if (nearTaps >= 0 && !near) near = { picks, taps: nearTaps };
+    if (nearTaps >= 0 && !near) near = { picks, taps: nearTaps, old };
     return null;
   };
   const picks = picksOf(cur);
   try {
-    const first = attempt(picks);
+    const first = attempt(picks, picks.length);
     if (first) return finish(first);
     seen.add(picks.map((p) => p.id).join('\n'));
     for (let k = picks.length; k >= 0; k--) {
       // где стоим после k решений
       const pre = makeRun(story, opts, limit), head = picks.slice(0, k);
-      try { if (advance(pre, head, ({ done }) => done) !== 'hit') continue; } catch (e) { if (e && e.name === 'TestTimeout') throw e; continue; }
+      try { if (advance(pre, head, ({ done }) => done, k) !== 'hit') continue; } catch (e) { if (e && e.name === 'TestTimeout') throw e; continue; }
       const from = pre.runner.state.scene;
       if (!own(story.scenes, from)) continue;
       const map = { sceneOrder: [START].concat(story.sceneOrder), scenes: Object.assign({ [START]: { items: [{ t: 'jump', target: from, line: 0 }] } }, story.scenes) };
@@ -277,15 +281,16 @@ export function runTo(cur, target, limit) {
         if (seen.has(key)) continue;
         seen.add(key);
         if (++here > MAX_TRIES / 4 || ++tries > MAX_TRIES) break;
-        const run = attempt(all);
+        const run = attempt(all, k);
         if (run) return finish(run);
       }
       if (tries > MAX_TRIES) break;
     }
+    for (const all of shut) { const run = attempt(all, all.length); if (run) { run.forced = true; return finish(run); } }
   } catch (e) { if (!e || e.name !== 'TestTimeout' || !near) throw e; }
   if (!near) return null;
   const run = makeRun(story, opts, null);
-  advance(run, near.picks, () => run.taps >= near.taps);
+  advance(run, near.picks, () => run.taps >= near.taps, near.old);
   run.exact = false;
   return finish(run);
 }

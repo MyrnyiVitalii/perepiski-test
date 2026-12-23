@@ -3,6 +3,8 @@
 // строка вне сцен (шапка файла) – только в тексте. Адрес проблемы не меняется, когда строки сдвигаются:
 // (код, ошибка/предупреждение, сцена, пункт|кнопка|'header', текст без чисел). Чистый модуль.
 
+import { plainWords } from './problemwords.js';
+
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 
 // Пункт сцены по строке: кнопка (её строка и уточнения под ней – до следующей кнопки или следующего пункта)
@@ -70,7 +72,7 @@ export function placeProblems(problems, id, { story, spans, model }) {
             else if (r) { out.place = 'chip'; out.optLine = optLine; }
           } else if (it) out.where = 'i' + it.item;
         }
-        if (!seriesWide(out)) {
+        if (!seriesWide(out) && !p.open) { // недописанное в своей истории (editor/owncheck.js) – не ошибка: без кружка
           const c = byScene.get(sp.key) || { E: 0, W: 0 };
           c[sev]++;
           byScene.set(sp.key, c);
@@ -78,6 +80,7 @@ export function placeProblems(problems, id, { story, spans, model }) {
       }
     }
     out.addr = problemAddr(out, out.scene, out.where);
+    out.words = plainWords(out, story); // словами автора; '' – показать слова проверки
     list.push(out);
   }
   // по порядку: ошибки, потом предупреждения; внутри – по строке (вся серия – в начале)

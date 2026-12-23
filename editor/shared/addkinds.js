@@ -3,6 +3,7 @@
 // (K8: помощник добавляет их в те же списки; загрузка – экран «Звуки и картинки»). Проверка полей – здесь, простыми словами; саму правку проверяет ядро (insertItem, setItem).
 // Чистый модуль: без страницы и без node:*.
 import { innerNode } from './kinds.js';
+import { w as our } from './words.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const PIC = /\.(jpe?g|png|webp)$/i, VID = /\.mp4$/i;
@@ -25,12 +26,18 @@ export const ADD = [
   { id: 'bg', group: 'Звук и экран', label: 'Фон чата', sub: 'картинка за перепиской' },
   { id: 'time', group: 'Время и ход истории', label: 'Время', sub: 'например, 00:14' },
   { id: 'var', group: 'Время и ход истории', label: 'Страх или доверие', sub: 'у любого героя' },
+  // только у общей переписки (план 16): главный герой вне чата, дальше – только лички
+  { id: 'removed', group: 'Герои и чат', label: 'Удалили из чата', sub: 'дальше только лички' },
+  { id: 'returned', group: 'Герои и чат', label: 'Вернули в чат', sub: 'общий чат снова виден' },
 ];
+// Кто может удалить и вернуть: те, кто сам в общем чате (и в личку потом можно написать – хотя бы тому, кто удалил)
+export const removers = (story) => heroes(story).filter((n) => n !== story.me && story.characters[n].declared && !story.characters[n].outside);
 export const addById = (id) => ADD.find((a) => a.id === id) || null;
 
 // Виды меню «+», которые есть в этой серии (страх и доверие – только если они объявлены в серии)
 export function addKinds(story) {
-  return ADD.filter((a) => a.id !== 'var' || Object.keys(story.vars || {}).length > 0);
+  const event = (id) => id === 'removed' || id === 'returned';
+  return ADD.filter((a) => (a.id !== 'var' || Object.keys(story.vars || {}).length > 0) && (!event(a.id) || (story.isGroup && story.format === 2 && removers(story).length > 0)));
 }
 
 // Какой строкой меню «+» показан узел (для «Заменить на другое» – текущий вид отмечен) или ''
@@ -38,7 +45,7 @@ export function addIdOf(node) {
   const n = innerNode(node);
   if (!n) return '';
   if (n.t === 'msg') return n.kind === 'text' ? 'text' : n.kind === 'photo' || n.kind === 'video' ? 'media' : n.kind === 'audio' ? 'audio' : '';
-  return ['author', 'sound', 'effect', 'voice', 'time', 'bg'].includes(n.t) ? n.t : n.t === 'var' && n.op === 'add' ? 'var' : '';
+  return ['author', 'sound', 'effect', 'voice', 'time', 'bg', 'removed', 'returned'].includes(n.t) ? n.t : n.t === 'var' && n.op === 'add' ? 'var' : '';
 }
 
 const heroes = (story) => Object.keys(story.characters || {});
@@ -47,8 +54,10 @@ const opts = (list) => list.map((x) => (Array.isArray(x) ? x : [x, x]));
 const withValue = (list, v) => (v && !list.some((x) => x[0] === v) ? [[v, v]].concat(list) : list);
 
 // Поля формы вида id. assets – { pictures, videos, audio, sounds: [{ name, file }] } с помощника; was – прежние значения
+// titles – { звук: как его назвать } (своя история)
 // → [{ name, label, type: 'pick' | 'text' | 'line' | 'toggle' | 'number', options?, value, sound? }]
-export function formOf(id, story, assets, was) {
+export const formOf = (...a) => fieldsOf(...a).map((f) => Object.assign(f, { label: our(f.label) }, f.empty ? { empty: our(f.empty) } : {}));
+function fieldsOf(id, story, assets, was) {
   const a = assets || {}, v = Object.assign({}, was || {});
   const who = { name: 'who', label: 'Кто пишет', type: 'pick', options: withValue(opts(heroes(story)), v.who), value: v.who || '' };
   const words = (label, required) => ({ name: 'text', label, type: 'text', value: v.text || '', required });
@@ -68,7 +77,7 @@ export function formOf(id, story, assets, was) {
       for (const k of story.sceneOrder || []) for (const n of story.scenes[k].items) { const x = innerNode(n); if (x && x.t === 'sound' && x.name && !names.includes(x.name)) names.push(x.name); }
       // свой звук серии (K8): честно – на телефоне заиграет после обновления приложения
       const mine = new Set((a.sounds || []).filter((s) => s.own).map((s) => s.name));
-      const list = names.sort((x, y) => x.localeCompare(y, 'ru')).map((x) => [x, mine.has(x) ? x + ' – свой, на телефоне после обновления приложения' : x.replace(/-/g, ', ')]);
+      const list = names.sort((x, y) => x.localeCompare(y, 'ru')).map((x) => [x, a.titles ? a.titles[x] || x : mine.has(x) ? x + ' – свой, на телефоне после обновления приложения' : x.replace(/-/g, ', ')]);
       return [{ name: 'name', label: 'Звук', type: 'pick', options: withValue(list, v.name), value: v.name || '', play: 'sound' }];
     }
     case 'effect': return [{ name: 'name', label: 'Эффект', type: 'pick', options: withValue(EFFECTS.slice(), v.name), value: v.name || '' }];
@@ -77,7 +86,7 @@ export function formOf(id, story, assets, was) {
       { name: 'file', label: 'Запись (можно без неё)', type: 'pick', options: [['', 'без записи']].concat(withValue(opts(a.audio || []), v.file)), value: v.file || '', play: 'media' }];
     case 'time': return [{ name: 'value', label: 'Время', type: 'line', value: v.value || '', hint: '00:13', required: true }];
     // R13: фон за перепиской держится до следующего «фон» или «без фона» – и в следующих сценах
-    case 'bg': return [{ name: 'file', label: 'Картинка серии', type: 'pick', options: [['', 'без фона']].concat(withValue(opts(a.pictures || []), v.file)), value: v.file || '' }];
+    case 'bg': return [{ name: 'file', label: 'Картинка серии', type: 'pick', options: [['', 'без фона']].concat(withValue(opts((a.pictures || []).concat((a.backs || []).filter((n) => !(a.pictures || []).includes(n)))).map(([n, t]) => [n, (a.titles || {})[n] || t]), v.file)), value: v.file || '' }];
     case 'var': {
       const vars = Object.keys(story.vars || {}), name = own(story.vars, v.var) ? v.var : vars[0] || '';
       const list = name && story.vars[name].per === 'char' ? story.vars[name].heroes || heroes(story) : [];
@@ -85,6 +94,8 @@ export function formOf(id, story, assets, was) {
         { name: 'who', label: 'У кого', type: 'pick', options: withValue(opts(list), v.who), value: v.who && list.includes(v.who) ? v.who : list[0] || '', hidden: !list.length },
         { name: 'value', label: 'На сколько (+1, −2)', type: 'number', value: typeof v.value === 'number' && v.value ? v.value : 1, required: true }];
     }
+    case 'removed': return [{ name: 'who', label: 'Кто удалил', type: 'pick', options: withValue(opts(removers(story)), v.who), value: removers(story).includes(v.who) ? v.who : '' }];
+    case 'returned': return [{ name: 'who', label: 'Кто вернул', type: 'pick', options: withValue(opts(removers(story)), v.who), value: removers(story).includes(v.who) ? v.who : '' }];
     default: return [];
   }
 }
@@ -99,12 +110,14 @@ export function valuesOf(node) {
   else if (n.t === 'sound' || n.t === 'effect') take('name');
   else if (n.t === 'time') take('value');
   else if (n.t === 'bg') take('file');
+  else if (n.t === 'removed' || n.t === 'returned') take('who');
   else if (n.t === 'var') take('var', 'who', 'value');
   return out;
 }
 
 // Узел из формы → { node } | { error } (простыми словами); old – прежний узел (его пометки остаются)
-export function nodeFrom(id, values, story, old) {
+export function nodeFrom(...a) { const r = nodeOf(...a); return r.error ? { error: our(r.error) } : r; }
+function nodeOf(id, values, story, old) {
   const v = values || {}, str = (x) => (typeof x === 'string' ? x : '');
   const text = str(v.text).replace(/\r\n?/g, '\n');
   const keep = (n) => {
@@ -165,6 +178,7 @@ export function nodeFrom(id, values, story, old) {
       if (!Number.isInteger(value) || !value || Math.abs(value) > 10) return { error: 'На сколько – целое число от −10 до +10, не ноль' };
       return { node: { t: 'var', op: 'add', var: v.var, who, value } };
     }
+    case 'removed': case 'returned': return removers(story).includes(v.who) ? { node: { t: id, op: id, who: v.who } } : { error: id === 'removed' ? 'Выберите, кто удалил' : 'Выберите, кто вернул' };
     default: return { error: 'Такую строку окно пока не добавляет' };
   }
 }

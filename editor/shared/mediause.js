@@ -34,6 +34,12 @@ export function heroOf(story, name) {
   return m && story && story.characters && Object.prototype.hasOwnProperty.call(story.characters, m[1]) ? m[1] : '';
 }
 
+// Портрет, а не место: фото героя или картинка чата – в списке фонов их нет
+export function isFace(story, name) {
+  const c = (story && story.characters) || {};
+  return !!name && (!!heroOf(story, name) || (story && story.chatAvatar) === name || Object.keys(c).some((k) => c[k].avatar === name));
+}
+
 // Первые байты картинки (Uint8Array) → { fmt: 'jpeg' | 'png' | 'webp' | 'heic' | '', w, h }
 export function imageHead(b) {
   const out = { fmt: '', w: 0, h: 0 };

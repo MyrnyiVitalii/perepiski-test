@@ -11,9 +11,14 @@
 .top-ic { font-size: 16px; line-height: 1; }
 .top-saveBox { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 .top-state { font-size: 14px; font-weight: 600; color: #23211d; }
-.top-save { height: 36px; padding: 0 16px; border: 0; border-radius: 10px; background: #6b4fd8; color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.top-save { height: 36px; padding: 0 15px; border: 1px solid transparent; border-radius: 10px; background: #6b4fd8; color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .top-save:hover:not(:disabled) { background: #5b3fc9; }
-.top-save:disabled { opacity: .6; cursor: default; }
+.top-drop { height: 36px; padding: 0 14px; border: 1px solid #cfc8bb; border-radius: 10px; background: #fff; color: #23211d; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.top-drop:hover:not(:disabled) { background: #f3f0ea; border-color: #b9b1a3; }
+.top-save:disabled, .top-drop:disabled { border-color: #e0dacf; background: #f1eee8; color: #77716a; cursor: default; }
+.top-save:focus-visible, .top-drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.top-state { white-space: nowrap; }
+.top-saveBox { gap: 10px; } .top-state + .top-drop { margin-left: 4px; }
 .top-edit + .engine { margin-left: 18px; }
 
 .ask-bar { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 6; width: min(640px, 92vw); background: #fff; border: 1px solid #cfc8bb; border-radius: 16px; box-shadow: 0 10px 30px rgba(0, 0, 0, .14); padding: 16px 20px; font-size: 14px; }
@@ -202,3 +207,6 @@
 .pg-name-note { margin: 6px 0 0 !important; color: #6a645c; font-size: 12.5px !important; }
 .mn-cell.off { cursor: default; opacity: .55; }
 .mn-cell.off:hover, .mn-cell.off:focus { background: transparent; }
+/* удалили из чата и вернули; замок на кнопке */
+.pg-group { display: inline-block; margin: 2px auto; padding: 3px 14px; border-radius: 13px; background: #fbe0db; color: #98251a; font-size: 14px; font-weight: 600; } .pg-group.in { background: #dcf0e2; color: #1f5f3a; }
+.pg-opt-lock { width: fit-content; padding: 1px 9px; border-radius: 8px; background: #fff3d6; color: #6b4a00; font-size: 13px; }

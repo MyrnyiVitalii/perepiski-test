@@ -1,4 +1,5 @@
 // Звук → файл wav. Чистый модуль: без страницы.
+export const RATE = 16000; // точек в секунду у всего, что записывают и берут из телефона: минута – 1,9 МБ
 // Звук в памяти → файл wav: один голос, 16 бит. max – секунд; тихое делаем громче
 export function toWav(buf, rate, max = 60) {
   const n = Math.min(Math.floor(buf.duration * rate), Math.floor(max * rate)), ch = [];
@@ -29,4 +30,4 @@ export function quiet(buf) {
   return true;
 }
 // Полоска без звука: 3 секунды тишины – для тех, у кого нет микрофона
-export const silence = (sec = 3) => toWav({ duration: sec, numberOfChannels: 1, sampleRate: 8000, getChannelData: () => new Float32Array(sec * 8000) }, 8000);
+export const silence = (sec = 3) => toWav({ duration: sec, numberOfChannels: 1, sampleRate: RATE, getChannelData: () => new Float32Array(sec * RATE) }, RATE);

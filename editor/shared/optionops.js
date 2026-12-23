@@ -7,6 +7,10 @@
 //   effects { effects: [{ op: 'add' | 'set', var, who?, value } | { op: 'kill', who }] } – строка «меняет:»;
 //   memory { flags: [имена], remember: имя | '' } – «запомнить:» и «запомнится:»; новые имена – в «Флаги:» шапки;
 //   sound { sounds: [имена] } – «звук:» при нажатии;
+//   lock { need: условие | null } – замок «нужно:»: кнопка открывается не всем; null – снять вместе со словами. Доверия в
+//     серии ещё нет – та же правка заводит его строкой «Переменные:» (scales.js);
+//   why { text } – «замок:», слова на закрытой кнопке ('' – их скажет приложение);
+//   scale { name, drop?, at?: { line }, lines? } – только строка числа в шапке (шаг назад за сохранение: scaleOps);
 //   branch { who, text } – сообщение только после этой кнопки: «если <флаг кнопки>: Кто: слова» в начале сцены,
 //     куда ведёт кнопка; флага у кнопки нет – он заводится из слов надписи;
 //   cond { at: { scene, item }, cond | null } – условие «если …» у сообщения (через setItem) или у перехода;
@@ -18,10 +22,11 @@
 import { joinDoc, splitDoc } from './lines.js';
 import { SUB_RE, sceneSpans } from './markup.js';
 import { condText, effectText, toLine, innerNode, KindError } from './kinds.js';
+import { scaleInsert, scaleDiff } from './scales.js';
 
-export const OPTION_ACTS = ['label', 'desc', 'send', 'effects', 'memory', 'sound', 'branch', 'cond', 'flags'];
+export const OPTION_ACTS = ['label', 'desc', 'send', 'effects', 'memory', 'sound', 'branch', 'cond', 'flags', 'lock', 'why', 'scale'];
 // в вышедшей серии после «Разблокировать» – только слова
-export const WORD_ACTS = ['label', 'desc', 'send'];
+export const WORD_ACTS = ['label', 'desc', 'send', 'why'];
 // Постоянные коды решений (движок, aab24b1): когда правка меняет код решения кнопки, прежний закрепляется строкой
 // «код: …». Пока выключено – движок ещё не принимает такие коды
 export const PIN_CODES = false;
@@ -58,6 +63,9 @@ export const OM = {
   afterVote: 'После голосования сообщений не бывает – серия на нём заканчивается',
   noCond: 'Условие у этой строки не меняется',
   value: 'Число должно быть целым, от −1000 до 1000',
+  lockCall: 'Под звонком замков не бывает: трубку можно и взять, и сбросить',
+  lockOff: 'Замка на этой кнопке нет',
+  lockNo: 'Открывать замок некому: добавьте героя, которого главный герой знает',
   error: (msg) => `После правки в серии появится ошибка: ${msg}`,
   syntax: 'Такую правку программа прочитает не так, как задумано, – напишите по-другому',
 };
@@ -187,6 +195,7 @@ function applyOption(engine, doc, parsed, op) {
   if (!isObj(op) || !OPTION_ACTS.includes(op.act)) return H.refuse('op', OM.op);
   if (op.act === 'cond') return setCond(engine, doc, parsed, op);
   if (op.act === 'flags') return setFlagLine(engine, doc, parsed, op);
+  if (op.act === 'scale') return setScaleLine(engine, doc, parsed, op);
   const x = openOption(engine, doc, parsed, op);
   if (!x.ok) return x;
   const { st, key, choice, opt, o, b } = x;
@@ -295,6 +304,40 @@ function applyOption(engine, doc, parsed, op) {
         want = (n) => JSON.stringify(n.sounds || []) === JSON.stringify(list);
         break;
       }
+      case 'lock': {
+        if (op.need === null) { // замка больше нет – и слов на нём
+          putSub(doc, b, e, 'нужно', ''); putSub(doc, b, e, 'замок', '');
+          want = (n) => !n.need && !n.lock;
+          break;
+        }
+        if (!isObj(op.need)) return H.refuse('op', OM.op);
+        if (!valuesOk(op.need)) return H.refuse('value', OM.value);
+        if (underCall(st, key, x.item)) return H.refuse('call', OM.lockCall);
+        // доверия в серии ещё нет – заводим
+        const name = op.need.type === 'var' ? op.need.var : '';
+        if (name && !own(st.vars || {}, name)) {
+          const sp = sceneSpans(doc, engine.sceneKey), s = scaleInsert(st, doc.lines.slice(0, sp.length ? sp[0].header : 0).map((l) => l.text), name);
+          if (!s) return H.refuse('who', OM.lockNo);
+          for (const l of s.lines) insAfter(e, s.after, l);
+          info.scale = name;
+        }
+        const text = condText(op.need, ctxOf(st));
+        putSub(doc, b, e, 'нужно', text);
+        want = (n, ns) => !!n.need && condText(n.need, ctxOf(ns)) === text && (n.lock || '') === (o.lock || '');
+        break;
+      }
+      case 'why': {
+        const t = typeof op.text === 'string' ? op.text.replace(/\s+/g, ' ').trim() : null;
+        if (t === null) return H.refuse('op', OM.op);
+        if (!o.need) return H.refuse('op', OM.lockOff);
+        if (t) { const w = words(t); if (w.error) return H.refuse('words', w.error); }
+        const had = subsOf(doc, b, 'замок').length, needs = subsOf(doc, b, 'нужно');
+        // новые слова – сразу под условием замка
+        if (t && !had && needs.length) insAfter(e, needs[needs.length - 1], indentOf(doc, b) + 'замок: ' + t);
+        else putSub(doc, b, e, 'замок', t);
+        want = (n) => (n.lock || '') === t && !!n.need;
+        break;
+      }
       case 'branch': {
         const w = words(op.text);
         if (w.error) return H.refuse('words', w.error);
@@ -349,6 +392,13 @@ function applyOption(engine, doc, parsed, op) {
   const nc = next.story.scenes[key] && next.story.scenes[key].items[x.item];
   if (!nc || nc.t !== 'choice' || !nc.options[opt] || !want(nc.options[opt], next.story)) return H.refuse('syntax', OM.syntax);
   return step;
+}
+
+// Под звонком: выше в этой же сцене звонят – замков на «взять» и «сбросить» не бывает (движок их не закрывает, L3)
+function underCall(st, key, item) {
+  const items = st.scenes[key].items;
+  for (let i = item - 1; i >= 0; i--) { const n = innerNode(items[i]); if (n && n.t === 'call') return true; }
+  return false;
 }
 
 // ---- Условие «если …» у сообщения или перехода ----
@@ -454,6 +504,35 @@ export function flagLineOps(engine, from, to) {
   return ops;
 }
 
+// То же для числа, которое завёл первый замок («Переменные:»): правка «завести» или «убрать» или []
+export function scaleOps(engine, from, to) {
+  const a = splitDoc(from), b = splitDoc(to), ta = a.lines.slice(0, headEnd(engine, a)).map((l) => l.text), tb = b.lines.slice(0, headEnd(engine, b)).map((l) => l.text);
+  const add = scaleDiff(ta, tb), drop = add ? null : scaleDiff(tb, ta);
+  if (add && add.at > 0) return [{ op: 'option', act: 'scale', at: { line: add.at }, expect: ta[add.at - 1], name: add.name, lines: add.lines }];
+  return drop ? [{ op: 'option', act: 'scale', at: { line: drop.at + 1 }, expect: drop.lines.join('\n'), name: drop.name, drop: true }] : [];
+}
+function setScaleLine(engine, doc, parsed, op) {
+  const at = op.at, end = headEnd(engine, doc), e = edits();
+  if (!isObj(at) || !isIdx(at.line) || at.line < 1 || at.line > end || typeof op.expect !== 'string' || typeof op.name !== 'string') return H.refuse('op', OM.op);
+  const head = doc.lines.slice(0, end).map((l) => l.text), idx = at.line - 1;
+  if (op.drop) {
+    const n = op.expect.split('\n').length, rest = head.slice(0, idx).concat(head.slice(idx + n)), d = head.slice(idx, idx + n).join('\n') === op.expect ? scaleDiff(rest, head) : null;
+    if (!d || d.name !== op.name || d.at !== idx) return H.refuse('expect', H.STALE);
+    for (let j = 0; j < n; j++) e.del.add(idx + j);
+  } else {
+    if (head[idx] !== op.expect || !Array.isArray(op.lines) || op.lines.some((l) => typeof l !== 'string')) return H.refuse('expect', H.STALE);
+    const d = scaleDiff(head, head.slice(0, idx + 1).concat(op.lines, head.slice(idx + 1)));
+    if (!d || d.name !== op.name || own(parsed.story.vars || {}, op.name)) return H.refuse('op', OM.op);
+    const bad = H.checkLines(op.lines);
+    if (bad) return bad;
+    for (const l of op.lines) insAfter(e, idx, l);
+  }
+  const step = H.build(doc, e, { kind: 'option', act: 'scale', scale: op.name, head: true });
+  if (!step.ok || !step.changedNew.size && !step.changedOld.size) return step;
+  const added = newErrors(parsed.errors, engine.parseStory2(joinDoc(step.doc)).errors);
+  return added.length ? H.refuse('line', OM.error(added[0].msg)) : step;
+}
+
 // Строка «Флаги:» есть только в одной шапке (её добавила первая нужда в флаге, R14): одна правка «добавить» или «убрать»
 function wholeFlagLine(a, b, ea, eb) {
   const drop = ea > eb, long = drop ? a : b, short = drop ? b : a, k = Math.abs(ea - eb), le = Math.max(ea, eb);
@@ -470,9 +549,9 @@ function wholeFlagLine(a, b, ea, eb) {
   return [{ op: 'option', act: 'flags', at: { line: after + 1 }, expect: short.lines[after].text, text: long.lines[f].text, lines: 'add', blank: k === 2 }];
 }
 
-// Текст to со шапкой из from, если шапки отличаются только строками «Флаги:» (иначе to как есть)
+// Текст to со шапкой из from, если шапки отличаются только строками «Флаги:» или числом первого замка (иначе to как есть)
 export function withHead(engine, from, to) {
-  if (!flagLineOps(engine, from, to).length) return to;
+  if (!flagLineOps(engine, from, to).length && !scaleOps(engine, from, to).length) return to;
   const a = splitDoc(from), b = splitDoc(to), e = headEnd(engine, a);
   return joinDoc({ bom: b.bom, lines: a.lines.slice(0, e).concat(b.lines.slice(headEnd(engine, b))) });
 }
@@ -504,7 +583,7 @@ export function optionView(engine, doc, parsed, scene, item, opt, itemsOf) {
     expect: blockText(doc, b), label: o.label, desc: o.desc || '',
     send: !Array.isArray(o.msgs) ? { mode: 'label', msgs: [] } : !o.msgs.length ? { mode: 'none', msgs: [] } : { mode: 'own', msgs: o.msgs.map((m) => m.text || ''), media: !text },
     effects: (o.effects || []).map((f) => Object.assign({}, f)), flags: (o.flags || []).slice(), remember: o.remember || '', sounds: (o.sounds || []).slice(),
-    target: o.target, code: o.code || '', branch,
-    can: { words: !vote && st.format === 2, more: !vote && st.format === 2 && !subsOf(doc, b, 'доверие').length },
+    target: o.target, code: o.code || '', branch, need: o.need || null, lock: o.lock || '',
+    can: { words: !vote && st.format === 2, more: !vote && st.format === 2 && !subsOf(doc, b, 'доверие').length, call: underCall(st, key, item) },
   };
 }

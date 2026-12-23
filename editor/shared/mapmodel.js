@@ -2,6 +2,8 @@
 // На входе – разобранная история (story из parseStory2 движка) и строки файла; на выходе – данные для раскладки.
 // Чистый модуль: без страницы и без node:*. Неизвестные команды движка (новые версии формата) пропускаются.
 
+import { sayCond } from './condwords.js';
+
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 export const cut = (s, n) => { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s; };
 
@@ -43,17 +45,6 @@ export function flagsRead(cond, out = new Set()) {
   if (cond.type === 'flag' && typeof cond.name === 'string') out.add(cond.name);
   for (const k of Object.keys(cond)) if (cond[k] && typeof cond[k] === 'object') flagsRead(cond[k], out);
   return out;
-}
-
-// Условие простыми словами: «если взяла_ключ», «если не взяла_ключ», «если страх Аня ≥ 5»
-export function condText(c) {
-  if (!c || typeof c !== 'object') return 'условие';
-  if (c.type === 'flag') return (c.neg ? 'не ' : '') + c.name;
-  const parts = [];
-  for (const k of ['who', 'var', 'name', 'op', 'value']) if (own(c, k) && (typeof c[k] === 'string' || typeof c[k] === 'number')) parts.push(String(c[k]));
-  for (const k of Object.keys(c)) if (c[k] && typeof c[k] === 'object') parts.push(condText(c[k]));
-  const t = parts.join(' ').trim();
-  return (c.neg ? 'не ' : '') + (t || 'условие');
 }
 
 const inner = (n) => { let x = n; while (x && x.t === 'cond') x = x.node; return x; };
@@ -259,7 +250,7 @@ export function buildEpisodeMap(story, { lines = null, errors = [] } = {}) {
       // строки кармана: кнопки выбора или «если …» / «иначе» (иначе – конец серии, если сцена кончается)
       const rows = ch ? ch.options.map((o, i) => optionRow(story, o, i, R))
         : branch.map((t, i) => {
-          const label = i < ex.cond.length ? 'если ' + condText(ex.cond[i].cond) : 'иначе';
+          const label = i < ex.cond.length ? 'если ' + (sayCond(ex.cond[i].cond, story) || 'условие') : 'иначе';
           return { n: i + 1, label: cut(label, 28), full: label, text: '', target: t, line: i < ex.cond.length ? ex.cond[i].line : ex.line, badges: [], flags: [], ownLines: 0, vote: null };
         });
       if (!ch && (ex.kind === 'end' || ex.kind === 'none')) rows.push({ n: rows.length + 1, label: 'иначе', full: 'иначе', text: '', target: null, line: 0, badges: [], flags: [], ownLines: 0, vote: null, end: true });

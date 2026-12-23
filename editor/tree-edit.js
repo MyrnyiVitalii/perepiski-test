@@ -13,10 +13,12 @@ import { TT } from './tree-texts.js';
 
 const MOVE = 5; // столько пикселей – уже перетаскивание, а не щелчок
 
-// ctx: { host, view, story, acts, get() → { L, svg, z, groups }, onDragged() }
+// ctx: { host, view, board, acts, get() → { L, top, z, groups, story }, onDragged(), extra(id) → пункты меню карточки }
+// board – доска дерева (карточки – обычные элементы), top – SVG поверх карточек для точек, «+» и тянущейся стрелки
 export function treeEdit(ctx) {
-  const { host, view, story, acts } = ctx;
-  let L = null, svg = null, z = 1, groups = null;
+  const { host, view, board } = ctx;
+  let { acts } = ctx, story = ctx.get().story;
+  let L = null, top = null, z = 1, groups = null;
   let layer = null, pts = [], arrows = [], plus = [], owners = null;
   let pend = null;  // нажали, ещё не сдвинули: { kind: point|option, hit, x, y, id }
   let drag = null;  // тянем: { src, from, tg } или { branch, slots }
@@ -26,9 +28,11 @@ export function treeEdit(ctx) {
   tip.hidden = true; bar.hidden = true;
   host.append(tip, bar);
   const name = (k) => String((story.scenes[k] && story.scenes[k].name) || k || '').replace(/_/g, ' ');
-  const toTree = (cx, cy) => { const r = svg.getBoundingClientRect(); return { x: (cx - r.left) / z, y: (cy - r.top) / z }; };
-  const toHost = (x, y) => { const r = svg.getBoundingClientRect(), b = host.getBoundingClientRect(); return { x: r.left - b.left + x * z, y: r.top - b.top + y * z }; };
-  const toClient = (x, y) => { const r = svg.getBoundingClientRect(); return { x: r.left + x * z, y: r.top + y * z }; };
+  const toTree = (cx, cy) => { const r = board.getBoundingClientRect(); return { x: (cx - r.left) / z, y: (cy - r.top) / z }; };
+  const toHost = (x, y) => { const r = board.getBoundingClientRect(), b = host.getBoundingClientRect(); return { x: r.left - b.left + x * z, y: r.top - b.top + y * z }; };
+  const toClient = (x, y) => { const r = board.getBoundingClientRect(); return { x: r.left + x * z, y: r.top + y * z }; };
+  // издалека «+» спрятаны и не ловят мышь
+  const pick = (p) => { const x = pickAt(pts, p.x, p.y, z); return x && x.type === 'plus' && board.classList.contains('far') ? null : x; };
   const sized = (x, y, ...kids) => s('g', { class: 'te-px', transform: `translate(${x},${y}) scale(${(1 / z).toFixed(4)})` }, ...kids);
   // «+ вариант»: место под него дала раскладка (92 × 30 в размерах дерева) – мельче 100 % он уменьшается вместе с деревом
   const addScale = () => (1 / Math.max(1, z)).toFixed(4);
@@ -36,13 +40,13 @@ export function treeEdit(ctx) {
 
   // ---------- после каждой раскладки ----------
   function built() {
-    ({ L, svg, z, groups } = ctx.get());
+    ({ L, top, z, groups } = ctx.get());
     cancel(true);
     sel = null; bar.hidden = true;
     owners = branchOwners(story);
     const e = editPoints(L, story), dots = e.dots;
     ({ arrows, plus, pts } = e);
-    svg.classList.add('editing');
+    board.classList.add('editing');
     layer = s('g', { class: 'edit' });
     for (const p of plus) {
       if (p.kind === 'option') {
@@ -51,17 +55,20 @@ export function treeEdit(ctx) {
       } else layer.append(sized(p.x, p.y, s('g', { class: 'plus', 'data-id': p.id }, s('circle', { r: 12 }), s('path', { d: 'M-5,0 H5 M0,-5 V5' }))));
     }
     for (const d of dots) layer.append(sized(d.x, d.y, s('circle', { class: 'dot', 'data-id': d.arrow, 'data-hit': d.type, r: 7 })));
-    svg.append(layer);
-    // меню у карточек: правая кнопка, клавиша меню, Shift+F10
-    for (const [id, g] of groups) {
-      g.addEventListener('contextmenu', (e) => { e.preventDefault(); nodeMenu(id, { x: e.clientX, y: e.clientY }); });
-      g.addEventListener('keydown', (e) => { if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) { e.preventDefault(); e.stopPropagation(); nodeMenu(id, null); } });
-    }
+    for (const x of top.querySelectorAll('.edit')) x.remove();
+    top.append(layer);
   }
+  // меню у карточек: правая кнопка, клавиша меню, Shift+F10 (у строки – своё меню, cardedit.js)
+  const cardOf = (t) => { const g = t.closest && t.closest('.t-cards > [data-id]'); return g ? g.dataset.id : null; };
+  view.addEventListener('contextmenu', (e) => { const id = e.defaultPrevented ? null : cardOf(e.target); if (id) { e.preventDefault(); nodeMenu(id, { x: e.clientX, y: e.clientY }); } });
+  view.addEventListener('keydown', (e) => {
+    const id = e.defaultPrevented ? null : cardOf(e.target);
+    if (id && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); e.stopPropagation(); nodeMenu(id, null); }
+  });
   function zoomed() {
     ({ z } = ctx.get());
     if (!layer) return;
-    for (const g of svg.querySelectorAll('.te-px')) g.setAttribute('transform', g.getAttribute('transform').replace(/scale\([^)]*\)/, `scale(${g.classList.contains('te-add') ? addScale() : (1 / z).toFixed(4)})`));
+    for (const g of top.querySelectorAll('.te-px')) g.setAttribute('transform', g.getAttribute('transform').replace(/scale\([^)]*\)/, `scale(${g.classList.contains('te-add') ? addScale() : (1 / z).toFixed(4)})`));
     place();
   }
   const optCount = (key) => { const e = exitsOf(story, key); return e.choice ? e.choice.options.length : 0; };
@@ -70,9 +77,12 @@ export function treeEdit(ctx) {
   function down(e) {
     if (e.button !== 0 || !L) return false;
     if (menu) { if (!menu.box.contains(e.target)) { closeMenu(); return true; } return false; }
-    const p = toTree(e.clientX, e.clientY), hit = pickAt(pts, p.x, p.y, z);
+    // кнопки и слова карточки важнее точки под ней
+    if (e.target.closest && e.target.closest('[contenteditable], .t-cards button, .t-cards [data-a], .c-grip, video')) { if (sel) unselect(); return false; }
+    const p = toTree(e.clientX, e.clientY), hit = pick(p);
     if (hit) { pend = { kind: 'point', hit, x: e.clientX, y: e.clientY, id: e.pointerId }; e.preventDefault(); return true; }
-    const g = e.target.closest && e.target.closest('.ocard.k-option');
+    // порядок кнопок меняют за цифру; за остальное тянется сама карточка (cardmove.js)
+    const g = e.target.closest && e.target.closest('.num-o') && e.target.closest('.ocard.k-option');
     if (g && !g.classList.contains('folded')) { pend = { kind: 'option', id: e.pointerId, x: e.clientX, y: e.clientY, node: g.dataset.id }; return true; }
     const a = e.target.closest && e.target.closest('.hits .hit');
     if (a) { const d = arrows.find((q) => q.id === a.dataset.id); if (d) { pend = { kind: 'arrow', d, x: e.clientX, y: e.clientY, id: e.pointerId }; return true; } }
@@ -81,7 +91,7 @@ export function treeEdit(ctx) {
   }
   function move(e) {
     if (drag && e.pointerId === drag.id) { e.preventDefault(); edgeScroll(e); (drag.branch ? branchMove : rubberMove)(e); return; }
-    if (!pend || e.pointerId !== pend.id || Math.hypot(e.clientX - pend.x, e.clientY - pend.y) < MOVE) { if (!pend && !drag && !menu) hover(e); return; }
+    if (!pend || e.pointerId !== pend.id || Math.hypot(e.clientX - pend.x, e.clientY - pend.y) < MOVE) { if (!pend && !drag && !menu && !e.buttons) hover(e); return; }
     const p = pend;
     pend = null;
     if (p.kind === 'point' && p.hit.type !== 'plus') startRubber(e, p.hit.src, p.hit.arrow);
@@ -93,7 +103,7 @@ export function treeEdit(ctx) {
     if (!pend || e.pointerId !== pend.id) return;
     const p = pend;
     pend = null;
-    if (p.kind === 'option') return; // обычный щелчок по варианту – страница сцены
+    if (p.kind === 'option') return; // обычный щелчок по варианту – правка слов на месте
     ctx.onDragged(); // щелчок по точке или «+» – не щелчок по карточке под ней
     if (p.kind === 'arrow') { select(p.d); return; }
     if (p.hit.type === 'plus') plusMenu(p.hit);
@@ -102,9 +112,9 @@ export function treeEdit(ctx) {
   // наведение: «+» и точка под мышью крупнее, подсказка
   let hot = null;
   function hover(e) {
-    if (!L || !svg.contains(e.target) && e.target !== view) { setHot(null); return; }
+    if (!L || !board.contains(e.target) && e.target !== view) { setHot(null); return; }
     const p = toTree(e.clientX, e.clientY);
-    setHot(pickAt(pts, p.x, p.y, z));
+    setHot(e.target.closest('.t-cards button, .t-cards [data-a], [contenteditable]') ? null : pick(p));
     // точки видны рядом с мышью (до 70 px), остальные спрятаны – чтобы не рябило
     for (const c of layer.querySelectorAll('.dot')) {
       const t = c.parentNode.transform.baseVal.getItem(0).matrix;
@@ -114,7 +124,7 @@ export function treeEdit(ctx) {
   function setHot(hit) {
     if (hot === hit) return;
     hot = hit;
-    for (const x of svg.querySelectorAll('.edit .hot')) x.classList.remove('hot');
+    for (const x of top.querySelectorAll('.edit .hot')) x.classList.remove('hot');
     view.classList.toggle('te-grab', !!hit);
     if (!hit) { tip.hidden = true; return; }
     const el = hit.type === 'plus' ? layer.querySelector(`[data-id="${CSS.escape(hit.id)}"]`) : layer.querySelector(`.dot[data-id="${CSS.escape(hit.arrow)}"][data-hit="${hit.type}"]`);
@@ -144,8 +154,8 @@ export function treeEdit(ctx) {
     const a = L.arrows.find((q) => q.id === arrowId);
     drag = { id: e.pointerId, src, from: a.a, arrow: arrowId, tg: targetsFor(story, src), over: null, at: null };
     view.setPointerCapture(e.pointerId);
-    svg.classList.add('dragging');
-    const lk = svg.querySelector(`.lk[data-id="${CSS.escape(arrowId)}"]`);
+    board.classList.add('dragging');
+    const lk = board.querySelector(`.lk[data-id="${CSS.escape(arrowId)}"]`);
     if (lk) lk.classList.add('was');
     for (const [id, g] of groups) {
       const n = L.byId.get(id);
@@ -159,7 +169,7 @@ export function treeEdit(ctx) {
   }
   function rubberMove(e) {
     const p = toTree(e.clientX, e.clientY), n = sceneAt(L, p.x, p.y), a = drag.from;
-    for (const g of svg.querySelectorAll('.drop-ok, .drop-no')) g.classList.remove('drop-ok', 'drop-no');
+    for (const g of board.querySelectorAll('.drop-ok, .drop-no')) g.classList.remove('drop-ok', 'drop-no');
     if (drag.ghost) { drag.ghost.remove(); drag.ghost = null; }
     drag.over = n; drag.at = p;
     let b = p;
@@ -230,20 +240,21 @@ export function treeEdit(ctx) {
     const n = L.byId.get(id), { slots, why } = slotsFor(L, story, id);
     drag = { id: e.pointerId, branch: id, slots, why, over: null, dx: e.clientX, dy: e.clientY };
     view.setPointerCapture(e.pointerId);
-    svg.classList.add('dragging');
+    board.classList.add('dragging');
     groups.get(id).classList.add('moving');
     drag.bars = slots.map((q) => { const r = s('rect', { class: 'slot', 'data-id': q.id, x: q.x - 3, y: q.y, width: 6, height: q.h, rx: 3 }); layer.append(r); return r; });
     drag.ghost = groups.get(id).cloneNode(true);
-    drag.ghost.setAttribute('class', drag.ghost.getAttribute('class') + ' te-ghost');
+    drag.ghost.classList.add('te-ghost');
     drag.ghost.removeAttribute('tabindex');
     drag.ghost.removeAttribute('data-id');
     drag.n = n;
-    layer.append(drag.ghost);
+    groups.get(id).after(drag.ghost);
     branchMove(e);
   }
   function branchMove(e) {
     const p = toTree(e.clientX, e.clientY), n = drag.n;
-    drag.ghost.setAttribute('transform', `translate(${p.x - n.w / 2 + 14},${p.y - 18})`);
+    drag.ghost.style.left = p.x - n.w / 2 + 14 + 'px';
+    drag.ghost.style.top = p.y - 18 + 'px';
     // ближайшая полоска не дальше 40 px экрана по сторонам и в пределах высоты карточек
     let best = null, bd = Infinity;
     for (const q of drag.slots) {
@@ -268,7 +279,7 @@ export function treeEdit(ctx) {
     unselect();
     setHot(null);
     sel = d;
-    const lk = svg.querySelector(`.lk[data-id="${CSS.escape(d.id)}"]`);
+    const lk = board.querySelector(`.lk[data-id="${CSS.escape(d.id)}"]`);
     if (lk) lk.classList.add('on');
     for (const x of layer.querySelectorAll(`.dot[data-id="${CSS.escape(d.id)}"]`)) x.classList.add('on');
     clear(bar);
@@ -287,14 +298,14 @@ export function treeEdit(ctx) {
   }
   function unselect() {
     if (!sel) return;
-    for (const x of svg.querySelectorAll('.lk.on, .dot.on')) x.classList.remove('on');
+    for (const x of board.querySelectorAll('.lk.on, .dot.on')) x.classList.remove('on');
     sel = null;
     bar.hidden = true;
   }
   // панель – над серединой выбранной стрелки
   function place() {
     if (!sel || bar.hidden) return;
-    const lk = svg.querySelector(`.lk[data-id="${CSS.escape(sel.id)}"]`);
+    const lk = board.querySelector(`.lk[data-id="${CSS.escape(sel.id)}"]`);
     let m = sel.b;
     if (lk && lk.getTotalLength) { const len = lk.getTotalLength(), q = lk.getPointAtLength(len / 2); m = { x: q.x, y: q.y }; }
     const q = toHost(m.x, m.y), vr = view.getBoundingClientRect(), hb = host.getBoundingClientRect();
@@ -339,8 +350,9 @@ export function treeEdit(ctx) {
   function nodeMenu(id, at, anchor) {
     const n = L.byId.get(id);
     if (!n) return;
-    const g = groups.get(id), items = [], src = sourceOfNode(L, story, id);
-    if (src && src.refuse) { openMenu(at || g, { title: TT.voteNo, items: [] }, null, g); return; }
+    const g = groups.get(id), items = [], src = sourceOfNode(L, story, id), own = ctx.extra ? ctx.extra(id) : [];
+    if (src && src.refuse) { openMenu(at || anchor || g, { title: TT.voteNo, items: own }, null, g); return; }
+    if (own.length) items.push(...own, { sep: true });
     if (src) {
       items.push({ act: 'where', label: TT.mWhere, list: () => pickList(src) });
       const p = plusOf(src);
@@ -453,9 +465,9 @@ export function treeEdit(ctx) {
       drag = null;
     }
     pend = null;
-    if (svg && !quiet) {
-      svg.classList.remove('dragging');
-      for (const g of svg.querySelectorAll('.can, .cant, .now, .drop-ok, .drop-no, .moving, .was')) g.classList.remove('can', 'cant', 'now', 'drop-ok', 'drop-no', 'moving', 'was');
+    if (!quiet) {
+      board.classList.remove('dragging');
+      for (const g of board.querySelectorAll('.can, .cant, .now, .drop-ok, .drop-no, .moving, .was')) g.classList.remove('can', 'cant', 'now', 'drop-ok', 'drop-no', 'moving', 'was');
     }
     tip.hidden = true;
   }
@@ -502,5 +514,9 @@ export function treeEdit(ctx) {
   view.addEventListener('pointerleave', () => { if (drag) return; setHot(null); if (layer) for (const c of layer.querySelectorAll('.dot.near')) c.classList.remove('near'); });
   view.addEventListener('scroll', () => { place(); if (!drag) tip.hidden = true; }, { passive: true });
 
-  return { built, zoomed, down, busy: () => !!(drag || pend || menu) };
+  // карточку тянут – «+» едут за ней: [{ id, x, y }]
+  function plusAt(list) { for (const p of list) { const g = layer.querySelector(`[data-id="${CSS.escape(p.id)}"]:not(.dot)`), px = g && g.closest('.te-px'); if (px) px.setAttribute('transform', px.getAttribute('transform').replace(/translate\([^)]*\)/, `translate(${p.x},${p.y})`)); } }
+
+  // текст серии стал другим: use() – до новой раскладки
+  return { built, zoomed, down, plusAt, menu: nodeMenu, use(st, a) { story = st; acts = a; }, busy: () => !!(drag || pend || menu) };
 }

@@ -68,7 +68,7 @@ function msgBody(n) {
 
 const LETTERS = 'АБВГ'; // место варианта в прошлом голосовании: в файле – цифрой
 const targetName = (key, ctx) => { const s = ctx && ctx.story && own(ctx.story.scenes, key) ? ctx.story.scenes[key] : null; return s ? s.name : key; };
-const OPTION = { label: '', desc: '', target: '', msgs: null, trust: [], flags: [], sounds: [], remember: '', effects: [], vote: null, code: '' };
+const OPTION = { label: '', desc: '', target: '', msgs: null, trust: [], flags: [], sounds: [], remember: '', effects: [], need: null, lock: '', vote: null, code: '' };
 function optionLines(o, ctx) {
   const out = [];
   const sub = (k, v) => out.push('  ' + k + ': ' + v);
@@ -81,6 +81,8 @@ function optionLines(o, ctx) {
   if (o.sounds && o.sounds.length) sub('звук', o.sounds.join(', '));
   if (o.remember) sub('запомнится', o.remember);
   if (o.effects && o.effects.length) sub('меняет', o.effects.map((e) => effectText(e, ctx)).join(', '));
+  if (o.need) sub('нужно', condText(o.need, ctx)); // кнопка с замком: открывается не всем
+  if (o.lock) sub('замок', o.lock);
   if (o.vote) sub('голосование', [o.vote.id, o.vote.letter ? String(LETTERS.indexOf(o.vote.letter) + 1) : '', o.vote.canon ? 'канон' : ''].filter(Boolean).join(' '));
   if (o.code) sub('код', o.code);
   return out;
@@ -138,6 +140,9 @@ export const KINDS = [
   row('react', CHAT, 'Реакция', 'react', ['реакция'], { who: '', emoji: '' }, [WHO, F('emoji', 'Смайлик', 'line', { required: true })], (n) => cmd('реакция', n.who, n.emoji)),
   row('var', HERO, 'Меняется страх, доверие…', 'var', [], { op: 'add', var: '', who: '', value: 0 }, [F('effect', 'Что меняется', 'effect-var', { required: true })], (n, ctx) => '[' + effectText(n, ctx) + ']'),
   row('kill', HERO, 'Герой погиб', 'kill', ['погиб', 'погибла'], { op: 'kill', who: '' }, [WHO], (n, ctx) => '[' + effectText(n, ctx) + ']'),
+  // [удалили из группы Рома], [вернули в группу Инга]: главный герой вне общего чата, пишут ему только лично
+  row('removed', HERO, 'Удалили из чата', 'removed', ['удалили'], { op: 'removed', who: '' }, [F('who', 'Кто удалил', 'hero', { required: true })], (n) => cmd('удалили', 'из группы', n.who)),
+  row('returned', HERO, 'Вернули в чат', 'returned', ['вернули'], { op: 'returned', who: '' }, [F('who', 'Кто вернул', 'hero', { required: true })], (n) => cmd('вернули', 'в группу', n.who)),
   row('phone', HERO, 'Пишут с телефона погибшего', 'phone', ['телефон'], { who: '' }, [F('who', 'Чей телефон', 'hero', { required: true })], (n) => cmd('телефон', n.who)),
   row('flashback', HERO, 'Воспоминание', 'flashback', ['воспоминание'], {}, [], () => '[воспоминание]'),
   row('flag', HERO, 'Запомнить решение', 'flag', ['запомнить', 'забыть'], { name: '', on: true }, [F('name', 'Что запомнить', 'flag', { required: true }), F('on', 'Запомнить (нет – забыть)', 'bool')], (n) => cmd(n.on ? 'запомнить' : 'забыть', n.name)),

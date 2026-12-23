@@ -1,14 +1,20 @@
-// Фон за перепиской на дереве (R13, дополнение): какой фон стоит у каждой строки сцены. Правило – как у читалки
-// (js/engine.js): фон – одно состояние s.bg; «[фон X]» ставит его, «[фон нет]» убирает; ни переход в другую сцену,
-// ни выбор его не сбрасывают; серия начинается без фона. Условный «[фон X]» («если …») может сработать, а может нет –
-// дальше возможны оба. В сцену ведут несколько путей – фон в её начале = все фоны всех входящих путей.
+// Фон за перепиской на дереве (R13; полоса слева – техзадание 17, раздел А): какой фон стоит у каждой строки сцены.
+// Правило – как у читалки (js/engine.js): фон – одно состояние s.bg; «[фон X]» ставит его, «[фон нет]» убирает; ни переход
+// в другую сцену, ни выбор его не сбрасывают; серия начинается без фона. Условный «[фон X]» («если …») может сработать,
+// а может нет – дальше возможны оба. В сцену ведут несколько путей – фон в её начале = все фоны всех входящих путей.
+// Тем же ходом считается, какой чат открыт у каждой строки (shared/chatflow.js).
 // Чистая функция, без окна. '' – «без фона».
 const inner = (n) => { let x = n; while (x && x.t === 'cond') x = x.node; return x; };
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 // → { scenes: Map(ключ → { start: [файлы], rows: Map(пункт → [фоны, пока виден этот пункт]), sets: Map(пункт → файл),
 //      end: [фоны в конце сцены], last: bool – сцена кончает серию }), files: [файлы по порядку появления] }
-export function bgFlow(story) {
+export const bgFlow = (story) => flowOf(story, (x) => (x.t === 'bg' ? x.file || '' : null), null);
+
+// Общий ход по серии: pick(узел) → новое значение, или правило «прежнее → новое» (функция), или null (узел его не меняет);
+// серия начинается с first; pick.opt(кнопка) – то же для нажатой кнопки (если есть);
+// lost – значение в сценах, куда от начала не дойти (null – неизвестно)
+export function flowOf(story, pick, lost, first = '') {
   const order = story.sceneOrder || [], scenes = story.scenes || {};
   const start = new Map(), out = new Map(), files = [];
   const seen = new Set();
@@ -23,15 +29,15 @@ export function bgFlow(story) {
     return more;
   };
   const work = [];
-  if (order.length) { grow(order[0], new Set([''])); work.push(order[0]); }
+  if (order.length) { grow(order[0], new Set([first])); work.push(order[0]); }
   let guard = 0;
   while (work.length && guard++ < 20000) {
-    const k = work.shift(), r = walk(scenes, order, k, start.get(k));
+    const k = work.shift(), r = walk(scenes, order, k, start.get(k), pick);
     out.set(k, r);
     for (const [to, set] of r.outs) if (grow(to, set) && !work.includes(to)) work.push(to);
   }
   // сцены, куда не дойти от начала: фон до первой строки «фон» неизвестен
-  for (const k of order) if (!out.has(k)) out.set(k, walk(scenes, order, k, new Set()));
+  for (const k of order) if (!out.has(k)) { if (lost !== null) start.set(k, new Set([lost])); out.set(k, walk(scenes, order, k, start.get(k) || new Set(), pick)); }
   const res = new Map();
   for (const k of order) {
     const r = out.get(k);
@@ -42,15 +48,16 @@ export function bgFlow(story) {
   return { scenes: res, files };
 }
 
-function walk(scenes, order, k, from) {
+function walk(scenes, order, k, from, pick) {
   const sc = scenes[k], rows = new Map(), sets = new Map(), outs = [];
   let cur = new Set(from || []), stop = false, last = false;
   for (const [i, n] of (sc ? sc.items : []).entries()) {
     const x = inner(n), cond = n !== x || (n.t === 'jump' && !!n.cond);
-    if (x && x.t === 'bg') {
-      const f = x.file || '';
-      if (cond) cur = new Set([...cur, f]); else cur = new Set([f]);
-      sets.set(i, f);
+    const f = x ? pick(x) : null;
+    if (f !== null) {
+      const now = typeof f === 'function' ? [...cur].map(f) : [f];
+      cur = new Set(cond ? [...cur, ...now] : now);
+      if (typeof f !== 'function') sets.set(i, f);
     }
     rows.set(i, [...cur]);
     if (!x) continue;
@@ -58,7 +65,7 @@ function walk(scenes, order, k, from) {
       outs.push([x.target, new Set(cur)]);
       if (!cond) { stop = true; break; }
     } else if (x.t === 'choice' && !cond) {
-      for (const o of x.options) outs.push([o.target, new Set(cur)]);
+      for (const o of x.options) { const f = pick.opt ? pick.opt(o) : null; outs.push([o.target, new Set(f ? [...cur].map(f) : cur)]); }
       stop = true; break;
     } else if (x.t === 'end' && !cond) { stop = true; last = true; break; }
   }
@@ -69,66 +76,74 @@ function walk(scenes, order, k, from) {
   return { rows, sets, outs, end: cur, last };
 }
 
-// Линии фона на дереве: у левого края строк и карточек, которые фон покрывает, дальше – вдоль стрелок, до отметки конца.
-// L – раскладка layoutTree (карточки с rows: [{ item, y, h }], стрелки с a, b и d), flow – bgFlow(story).
-// Каждый фон – своя дорожка (lane, 0–2) и свой цвет (ci – номер фона по порядку появления).
-// → { lines: [{ file, ci, d, part: 'card' | 'arrow' | 'join', dx? }], ends: [{ file, ci, x, y }],
-//      starts: [{ file, ci, x, y, key, item, node }] – где фон начинается (строка «фон»; её можно перетащить), files }
-export const BG_LANES = 3;
-export function bgDraw(L, flow, model) {
-  const lines = [], ends = [], starts = [], gi = new Map(flow.files.map((f, i) => [f, i]));
-  const laneX = (f) => 5 + (gi.get(f) % BG_LANES) * 4;          // на карточке – у левого края
-  const arrowDx = (f) => -6 - (gi.get(f) % BG_LANES) * 4;      // на стрелке – чуть левее неё
-  const sceneOf = (n) => {
-    if (!n) return null;
-    if (n.kind === 'vote') { const v = model && model.votes ? model.votes.get(n.key) : null; return v ? v.scene : null; }
-    return n.id.startsWith('s:') ? n.key : n.scene || null;
-  };
-  const r = (x) => Math.round(x * 10) / 10;
-  const end = (f, x, y) => ends.push({ file: f, ci: gi.get(f), x: r(x), y: r(y) });
+// Полоса фонов слева от дерева – как дорожка в монтажной программе: один фон – один кусок своей высоты.
+// L – раскладка layoutTree (карточки с rows: [{ item, y, h }], стрелки с a и b), flow – bgFlow(story).
+// Кусок – все места одного фона, что идут подряд сверху вниз (сцены, кнопки и стрелки между ними). На одной высоте разные
+// фоны (ветки) – куски стоят рядом, до BG_TRACKS полосок. ci – номер цвета (по порядку появления фона).
+// → { blocks: [{ id, file, ci, y1, y2, track, tracks, nodes: [id карточек], spans: [{ node, y1, y2 }],
+//      starts: [{ key, item, y, node, cond }] }] } – starts: где этот фон ставят (строка «фон»); cond – «если …», сработает не всегда
+export const BG_TRACKS = 3;
+export function bgBlocks(L, flow, story) {
+  const parts = new Map(), gi = new Map(flow.files.map((f, i) => [f, i])); // файл → [{ y1, y2, node? }]
+  const put = (f, y1, y2, node, x) => { if (!f || y2 <= y1) return; if (!parts.has(f)) parts.set(f, []); parts.get(f).push({ y1, y2, node: node || '', x: x || 0 }); };
+  const starts = new Map();
+  const sceneOf = (n) => (!n ? null : n.id.startsWith('s:') ? n.key : n.owner ? sceneOf(L.byId.get(n.owner)) : n.vote || n.scene || null);
   for (const n of L.nodes) {
-    if (!n.id.startsWith('s:') && n.kind !== 'vote') continue;
     const k = sceneOf(n), s = k ? flow.scenes.get(k) : null;
-    if (!s || !n.rows) continue;
-    // точки карточки: верх (фоны, что пришли), строки по порядку, низ (свёрнутая сцена – остальное внизу)
-    const pts = [{ y: 0, set: new Set(s.start) }];
-    const drawn = new Set(n.rows.map((q) => q.item));
-    for (const q of [...n.rows].sort((a, b) => a.y - b.y)) pts.push({ y: q.y, set: new Set(s.rows.get(q.item) || []) });
-    const lastRow = Math.max(-1, ...[...s.rows.keys()]);
-    if (lastRow >= 0 && !drawn.has(lastRow) && n.long) pts.push({ y: n.h - 16, set: new Set(s.end) });
-    for (const q of n.rows) { const f = s.sets.get(q.item); if (f) starts.push({ file: f, ci: gi.get(f), x: r(n.x + laneX(f)), y: r(n.y + q.y + 2), key: k, item: q.item, node: n.id }); }
-    const all = new Set(pts.flatMap((p) => [...p.set]).filter(Boolean));
-    for (const f of all) {
-      const x = n.x + laneX(f);
-      let from = null;
-      pts.forEach((p, i) => {
-        const on = p.set.has(f), y = n.y + p.y;
-        if (on && from === null) from = y;
-        if (!on && from !== null) { lines.push({ file: f, ci: gi.get(f), d: `M${r(x)},${r(from)} V${r(y)}`, part: 'card' }); end(f, x, y); from = null; }
-        if (i === pts.length - 1 && from !== null) {
-          lines.push({ file: f, ci: gi.get(f), d: `M${r(x)},${r(from)} V${r(n.y + n.h)}`, part: 'card' });
-          if (s.last) end(f, x, n.y + n.h);
-        }
-      });
+    if (!s) continue;
+    if (!n.id.startsWith('s:')) { for (const f of s.end) put(f, n.y, n.y + n.h, n.id, n.cx); continue; }
+    // точки карточки: верх (фоны, что пришли), строки по порядку; дальше последней видимой – фон конца сцены
+    const rows = (n.rows || []).slice().sort((a, b) => a.item - b.item), last = rows[rows.length - 1];
+    const yAt = (i) => { const q = rows.find((r) => r.item >= i); return q ? n.y + q.y : last ? n.y + last.y + last.h : n.y + n.h / 2; };
+    const items = [...s.rows.keys()].sort((a, b) => a - b), pts = [{ y: n.y, set: s.start }];
+    let was = s.start.join('\u0001');
+    for (const i of items) { const now = s.rows.get(i).join('\u0001'); if (now !== was) { pts.push({ y: yAt(i), set: s.rows.get(i) }); was = now; } }
+    pts.forEach((p, i) => { const to = pts[i + 1] ? pts[i + 1].y : n.y + n.h; for (const f of p.set) put(f, p.y, to, n.id, n.cx); });
+    for (const [i, f] of s.sets) {
+      const node = story ? story.scenes[k].items[i] : null;
+      if (!starts.has(f)) starts.set(f, []);
+      starts.get(f).push({ key: k, item: i, y: yAt(i), node: n.id, cond: !!node && node.t === 'cond' });
     }
   }
-  // вдоль стрелок: фоны конца сцены, откуда стрелка (в сцену – только те, что в ней есть в начале)
+  // стрелки: фон конца сцены идёт дальше, если он есть и в начале следующей
   for (const a of L.arrows) {
     if (a.kind === 'far' || !a.a || !a.b) continue;
-    const fromN = L.byId.get(Array.isArray(a.from) ? a.from[0] : a.from), toN = L.byId.get(a.to);
-    const k = sceneOf(fromN), s = k ? flow.scenes.get(k) : null;
-    if (!s) continue;
-    let files = s.end.filter(Boolean);
-    const tk = toN && (toN.id.startsWith('s:') || toN.kind === 'vote') ? sceneOf(toN) : null, ts = tk ? flow.scenes.get(tk) : null;
-    if (ts) files = files.filter((f) => ts.start.includes(f));
-    for (const f of files) {
-      const dx = arrowDx(f);
-      lines.push({ file: f, ci: gi.get(f), d: a.d, dx, part: 'arrow' });
-      // стык: от линии на карточке к линии вдоль стрелки
-      if (fromN && fromN.id.startsWith('s:') && Math.abs(a.a.y - (fromN.y + fromN.h)) < 2) lines.push({ file: f, ci: gi.get(f), d: `M${r(fromN.x + laneX(f))},${r(a.a.y)} H${r(a.a.x + dx)}`, part: 'join' });
-      if (ts && toN && Math.abs(a.b.y - toN.y) < 14) lines.push({ file: f, ci: gi.get(f), d: `M${r(a.b.x + dx)},${r(toN.y)} H${r(toN.x + laneX(f))}`, part: 'join' });
-      if (toN && (toN.kind === 'end' || toN.kind === 'broken')) end(f, a.b.x + dx, a.b.y);
+    for (const from of Array.isArray(a.from) ? a.from : [a.from]) {
+      const s = flow.scenes.get(sceneOf(L.byId.get(from))), to = L.byId.get(a.to), t = to && to.id.startsWith('s:') ? flow.scenes.get(to.key) : null;
+      if (!s) continue;
+      const src = L.byId.get(from), y1 = Math.min(a.a.y, src.y + src.h), y2 = to ? Math.max(a.b.y, to.y) : a.b.y;
+      for (const f of s.end) if (!t || t.start.includes(f)) put(f, y1, y2);
     }
   }
-  return { lines, ends, starts, files: flow.files };
+  const blocks = [];
+  for (const [f, list] of parts) {
+    list.sort((a, b) => a.y1 - b.y1);
+    let b = null;
+    for (const p of list) {
+      if (!b || p.y1 > b.y2 + 2) { b = { id: '', file: f, ci: gi.get(f) || 0, y1: p.y1, y2: p.y2, track: 0, tracks: 1, nodes: [], spans: [], starts: [], x: Infinity }; blocks.push(b); }
+      b.y2 = Math.max(b.y2, p.y2);
+      if (p.node) { if (!b.nodes.includes(p.node)) b.nodes.push(p.node); b.spans.push({ node: p.node, y1: p.y1, y2: p.y2 }); b.x = Math.min(b.x, p.x); }
+    }
+  }
+  for (const b of blocks) b.starts = (starts.get(b.file) || []).filter((s) => s.y >= b.y1 - 1 && s.y <= b.y2 + 1).sort((p, q) => p.y - q.y);
+  // «если …»: фон поставлен строкой, которая сработает не всегда, а другой такой же строки рядом нет
+  blocks.sort((a, b) => a.y1 - b.y1 || a.x - b.x);
+  blocks.forEach((b, i) => { b.id = 'bg' + i; });
+  // полоски: пересекаются по высоте – рядом; порядок – как стоят ветки слева направо
+  for (let i = 0; i < blocks.length;) {
+    let j = i + 1, low = blocks[i].y2;
+    while (j < blocks.length && blocks[j].y1 < low - 1) { low = Math.max(low, blocks[j].y2); j++; }
+    const group = blocks.slice(i, j).sort((a, b) => a.x - b.x || a.y1 - b.y1), ends = [];
+    for (const b of group) {
+      const busy = new Set(group.filter((q) => q !== b && q.done && q.y1 < b.y2 - 1 && b.y1 < q.y2 - 1).map((q) => q.track));
+      let t = 0;
+      while (busy.has(t) && t < BG_TRACKS - 1) t++;
+      b.track = t; b.done = true;
+      ends[t] = true;
+    }
+    for (const b of group) { b.tracks = ends.length; }
+    i = j;
+  }
+  for (const b of blocks) delete b.done;
+  return { blocks };
 }

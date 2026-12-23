@@ -897,9 +897,11 @@ function n1Reach(story, file, add, reached, real, sampled) {
 //   votes.json целиком или ответ parseVotesFile; ещё раз через parseVotesFile). Без votes P6 не проверяется
 export function analyzeSeries(episodes, opts = {}) {
   if (opts.project === false) return analyze(episodes, opts);
+  const t0 = Date.now();
   try { return analyze(episodes, opts); } catch (e) {
     if (e !== TOO_DEEP) throw e;
-    return analyze(episodes, Object.assign({}, opts, { project: false }));
+    // второй раз – в тот же срок, если он задан: «Проверка истории» в телефоне ждать вдвое дольше не должна
+    return analyze(episodes, Object.assign({}, opts, { project: false }, opts.maxMs > 0 ? { maxMs: Math.max(1, opts.maxMs - (Date.now() - t0)) } : {}));
   }
 }
 function analyze(episodes, opts) {

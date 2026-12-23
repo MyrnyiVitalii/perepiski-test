@@ -8,7 +8,8 @@
 // Чужие ключи не пишем и не стираем. Сохранилось – это когда база закончила запись, не раньше.
 import { storyInfo } from './info.js';
 import { packCopy, unpackCopy, hashOf, MAX_FILE, MAX_STORY, MAX_STORIES, MAX_MEDIA } from './copyfile.js';
-import { usedMedia } from './media.js';
+import { usedMedia, isSound } from './media.js';
+import { ownSoundSec } from './soundlen.js';
 import { parseStory2 } from '../js/narrative/format.js';
 
 export const PRE = 'own|';
@@ -21,6 +22,14 @@ export const MAX_TEXT = 2000000;
 
 export const keyOf = (id) => PRE + id;
 export const okId = (id) => typeof id === 'string' && ID_RE.test(id);
+// Слова, которые ждут записи вне базы (write.js, send.js): стёрли историю – стираем и их
+function forget(id) {
+  try {
+    localStorage.removeItem('own-wait|' + id);
+    localStorage.removeItem('own-places|' + id); // как стояли карточки дерева (editor/store-device.js)
+    for (const k of ['own-title', 'own-draft']) if ((JSON.parse(localStorage.getItem(k) || 'null') || {}).id === id) localStorage.removeItem(k);
+  } catch (e) { /* нет памяти */ }
+}
 const isOwnKey = (k) => typeof k === 'string' && k.startsWith(PRE) && okId(k.slice(PRE.length));
 
 // Что пошло не так: место кончилось или база не ответила
@@ -50,7 +59,8 @@ export function keepVersions(times, now) {
 }
 
 // db – { get, set, del, all, update } из js/storage.js; tab – имя этой вкладки
-export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persist = null } = {}) {
+// voice(байты) → наш wav или null: чем перевести голосовое прежней версии (author/oldvoice.js)
+export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persist = null, voice = null } = {}) {
   const tab = randomId(rnd);
   const read = async (id) => { const r = await db.get('stories', keyOf(id)); return r && typeof r === 'object' && typeof r.text === 'string' ? r : null; };
   const versionKey = (id, t) => `${keyOf(id)}|v|${t}`;
@@ -155,6 +165,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     await db.del('settings', 'own|copy|' + id);
     await db.del('settings', 'own|draft|' + id);
     await db.del('stories', keyOf(id));
+    forget(id);
   }
 
   // Фото и звуки истории
@@ -199,25 +210,48 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   };
   // В файл идёт только то, что в истории сейчас стоит: убранное фото не должно уйти вместе с ней
   const mediaOf = async (id, text) => usedMedia(parseStory2(text).story, await media.list(id));
+  // Голосовые в файл – только наш wav: другого вида файл друга не примет. Имя прежнее – оно стоит в тексте. Не перевелось –
+  // в файл не кладём (lost), у истории в телефоне запись остаётся
+  async function ours(list) {
+    const out = [];
+    let lost = 0;
+    for (const m of list) {
+      if (!isSound(m) || ownSoundSec(m.bytes)) { out.push(m); continue; }
+      const b = voice ? await Promise.resolve(voice(m.bytes)).catch(() => null) : null;
+      if (b) out.push(Object.assign({}, m, { bytes: b, size: b.byteLength, type: 'audio/wav' })); else lost++;
+    }
+    return { media: out, lost };
+  }
+  // { name, text, lost } или { heavy: 'one' | 'all' } – такой файл само же приложение и не откроет
+  async function pack(list, lost, all) {
+    return heavy(list) ? { heavy: all ? 'all' : 'one' } : Object.assign(await packCopy(list, now()), { lost });
+  }
   const heavy = (list) => list.length > MAX_STORIES || list.some((s) => s.text.length > MAX_STORY) || list.reduce((n, s) => n + s.media.length, 0) > MAX_MEDIA
     || list.reduce((n, s) => n + s.text.length + s.media.reduce((a, m) => a + (m.size || m.bytes.byteLength) * 1.36 + 400, 0), 0) > MAX_FILE * 0.98;
 
   // Копия файлом: вся история с фото и звуками → { name, text }; отметка «копия была» – после того, как файл отдали (copied)
   async function copyOut(id) {
     const r = await open(id);
-    return r ? packCopy([{ title: r.title, icon: r.icon || '', text: r.text, media: await mediaOf(id, r.text) }], now()) : null;
+    if (!r) return null;
+    const m = await ours(await mediaOf(id, r.text));
+    return pack([{ title: r.title, icon: r.icon || '', text: r.text, media: m.media }], m.lost);
   }
   // Копия того, что на экране (в базу не записалось): текст – свой, фото – какие есть
   async function packOne(s, id) {
-    let m = [];
-    try { m = await mediaOf(id, s.text); } catch (e) { /* базы нет – хотя бы слова */ }
-    return packCopy([{ title: s.title, icon: s.icon || '', text: s.text, media: m }], now());
+    let m = { media: [], lost: 0 };
+    try { m = await ours(await mediaOf(id, s.text)); } catch (e) { /* базы нет – хотя бы слова */ }
+    return pack([{ title: s.title, icon: s.icon || '', text: s.text, media: m.media }], m.lost);
   }
   async function copyAll() {
     const all = [];
-    for (const s of (await list()).filter((x) => x.kind === 'own')) { const r = await open(s.id); all.push({ title: r.title, icon: r.icon || '', text: r.text, media: await mediaOf(s.id, r.text) }); }
-    if (heavy(all)) return { heavy: true }; // такой файл само же приложение и не откроет
-    return all.length ? packCopy(all, now()) : null;
+    let lost = 0;
+    for (const s of (await list()).filter((x) => x.kind === 'own')) {
+      const r = await open(s.id), m = await ours(await mediaOf(s.id, r.text));
+      lost += m.lost;
+      all.push({ title: r.title, icon: r.icon || '', text: r.text, media: m.media });
+      if (heavy(all)) return { heavy: 'all' }; // дальше не читаем: память
+    }
+    return all.length ? pack(all, lost, true) : null;
   }
   async function copied(id) {
     const r = await open(id);

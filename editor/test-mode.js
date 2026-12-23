@@ -4,6 +4,9 @@
 import { createTest, varRows, TestTimeout } from './shared/testrun.js';
 import { bidiShow } from './shared/bidi.js';
 import { badge } from './shared/mapmodel.js';
+import { innerNode } from './shared/kinds.js';
+import { removers } from './shared/addkinds.js';
+import { icon } from './cards.js';
 import { h, clear } from './dom.js';
 import { colorOf } from './scene.js';
 import { T } from './texts.js';
@@ -16,6 +19,8 @@ const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnPro
 // limit – срок действия «Тест отсюда», которое началось с прошлых серий (deadline);
 // onRun({ visited, current, moved }) – подсветить схему; → { goTo(scene), highlight(), close() }
 export function openTest(host, { api, story, e, from, prev, limit, onRun, onClose }) {
+  const me = story.me || 'Главный герой';
+  const hasEvents = Object.values(story.scenes).some((x) => x.items.some((n) => { const q = innerNode(n); return !!q && (q.t === 'removed' || q.t === 'returned'); }));
   let start = prev && prev.carry ? 'prev' : 'before';
   let target = from || null;
   let test = null;
@@ -59,7 +64,7 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
       let r;
       try { r = test.goTo(target, until); }
       catch (err) { if (!(err instanceof TestTimeout)) throw err; note = { text: T.goSlow(name), warn: true }; return; }
-      note = r === 'ok' ? { text: T.testFromNote(name) } : { text: r === 'none' ? T.unreachable(name) : r === 'crash' ? T.crashed(name) : T.blocked(name), warn: true };
+      note = r === 'ok' ? { text: T.testFromNote(name) } : r === 'forced' ? { text: T.forcedNote(name), warn: true } : { text: r === 'none' ? T.unreachable(name) : r === 'crash' ? T.crashed(name) : T.blocked(name), warn: true };
     });
   }
 
@@ -200,10 +205,14 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
     const ch = test.choice;
     if (!ch) return;
     opts.append(h('div', { className: 'choices-title', text: ch.vote ? T.voteQ(ch.vote.id, ch.vote.question || '') : T.chooses(story.me || 'Владелец телефона') }));
-    ch.options.forEach((o, i) => opts.append(h('button', { className: 'optb' + (ch.vote ? ' vote' : ''), type: 'button', 'data-fk': 'opt' + i, onClick: () => act(() => test.choose(i)) },
+    const why = test.locks();
+    // закрытая кнопка – как у зрителя: серая, с причиной; автор может открыть её в тесте отдельной кнопкой
+    ch.options.forEach((o, i) => { opts.append(h('button', { className: 'optb' + (ch.vote ? ' vote' : '') + (why[i] ? ' shut' : ''), type: 'button', 'data-fk': 'opt' + i, 'aria-disabled': why[i] ? 'true' : null, onClick: () => { if (!why[i]) act(() => test.choose(i)); } },
       h('span', { className: 'opt-n', text: String(i + 1) }), h('span', { className: 'opt-l', text: o.label || o.text }),
+      why[i] ? h('span', { className: 'opt-why' }, icon('lock'), h('span', { text: T.shutBtn(why[i]) })) : null,
       o.vote ? h('span', { className: 'tag', text: o.vote.canon ? T.canon : T.notCanon }) : null,
-      (o.effects || []).map(badge).filter(Boolean).map((b) => h('span', { className: 'bdg b-' + b.tone, text: b.text })))));
+      (o.effects || []).map(badge).filter(Boolean).map((b) => h('span', { className: 'bdg b-' + b.tone, text: b.text }))));
+    if (why[i]) opts.append(h('button', { className: 'opt-force', type: 'button', 'data-fk': 'force' + i, title: T.openAnywayTip, 'aria-label': `${o.label || o.text}: ${T.openAnyway}. ${T.openAnywayTip}`, onClick: () => act(() => test.choose(i, true)) }, icon('unlock'), h('span', { text: `${i + 1} – ${T.openAnyway}` }), h('small', { text: T.openAnywayTip }))); });
     if (ch.vote) opts.append(h('p', { className: 'vote-note', text: T.voteHere }));
   }
 
@@ -235,8 +244,9 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
   }
 
   const changeText = (c) => (c.kind === 'var' ? `${c.who ? c.who + ': ' : ''}${c.name} ${c.from} → ${c.to}`
+    : c.kind === 'group' ? T.groupChange(me, c.who) : c.kind === 'met' ? T.metChange(c.who)
     : c.kind === 'char' ? `${c.who}: ${T.status(story.characters[c.who], c.alive, c.at)}` : T.flagChange(c.name, c.on));
-  const changeCls = (c) => (c.kind === 'char' ? (c.alive ? 'b-up' : 'b-dead') : c.kind === 'var' ? (c.to > c.from ? 'b-up' : 'b-down') : 'b-flag');
+  const changeCls = (c) => (c.kind === 'group' ? (c.who ? 'b-down' : 'b-up') : c.kind === 'char' ? (c.alive ? 'b-up' : 'b-dead') : c.kind === 'var' ? (c.to > c.from ? 'b-up' : 'b-down') : 'b-flag');
 
   function drawState() {
     const s = test.state, rows = varRows(story, s);
@@ -246,6 +256,15 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
     side.append(h('h4', { text: T.lastStep }),
       test.last && test.last.length ? h('ul', { className: 'changes' }, test.last.map((c) => h('li', { className: changeCls(c), text: changeText(c) })))
         : h('p', { className: 'none', text: test.last ? T.lastNothing : '–' }));
+    // общий чат и незнакомцы (план 16)
+    const strange = test.strangers(), outBy = s.removed || '';
+    if (story.isGroup && (outBy || strange.length || hasEvents)) {
+      side.append(h('h4', { text: T.groupTitle }));
+      const row = (cls, text, key, fk, label, go) => h('div', { className: 'chat-st ' + cls }, h('span', { text }), hand(key), h('button', { className: 'life', type: 'button', 'data-fk': fk, onClick: () => act(go), text: label }));
+      const by = outBy || removers(story)[0];
+      if (by) side.append(row(outBy ? 'out' : 'in', outBy ? T.outGroup(me, outBy) : T.inGroup(me), 'group', 'group', outBy ? T.takeBack : T.takeOut, () => test.setRemoved(outBy ? '' : by)));
+      for (const x of strange) side.append(row(x.met ? 'in' : '', x.met ? T.known(x.who) : T.unknown(x.who), 'met:' + x.who, 'met-' + x.who, x.met ? T.makeUnknown : T.makeKnown, () => test.setMet(x.who, !x.met)));
+    }
     side.append(h('h4', { text: T.heroes }));
     for (const who of Object.keys(s.chars)) {
       const c = s.chars[who];

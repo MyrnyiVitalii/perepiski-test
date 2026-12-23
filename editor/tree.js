@@ -1,20 +1,33 @@
 // Схема серии деревом сверху вниз (K2; макеты 01A, 12A, 12B, Правила_экранов.md, разделы 1, 2 и 4).
-// Раскладка – editor/shared/layout-tree.js (та же в тестах). Здесь: рисование SVG, движение как в Miro (тянуть пустое место, колесо,
-// Ctrl и колесо, обзор в углу), выбор, значки проверки и ход теста. Места карточек не хранятся: дерево раскладывается само.
+// Раскладка – editor/shared/layout-tree.js (та же в тестах). Здесь: стрелки (SVG) под карточками (обычные элементы, cards.js –
+// один рисовальщик для просмотра и правки, техзадание 17), движение как в Miro (тянуть пустое место, колесо, Ctrl и колесо, обзор
+// в углу), выбор, значки проверки и ход теста. Высоту карточек меряем после рисования и раскладываем ещё раз. Правка слов –
+// cardedit.js, фон слева – bgtrack.js. Дерево раскладывается само; что переставили и растянули руками (cardmove.js) – hand,
+// запись поверх раскладки (shared/handplace.js): её хранит окно (places.js), в тексте серии её нет.
 // Имена и места для следующего шага (тянуть стрелки, «+») – data-id у всего и невидимый слой .hits; описание – ПРОЧТИ.md.
 import { layoutTree, pathsTo } from './shared/layout-tree.js';
 import { drawEpisode, legend } from './map.js';
-import { s, tspans } from './svg.js';
+import { s } from './svg.js';
 import { h, clear } from './dom.js';
 import { outlineAt } from './outline.js';
 import { TT } from './tree-texts.js';
+import { CT } from './card-texts.js';
 import { treeEdit } from './tree-edit.js';
+import { cardEl, fitCard, isScene as isCard, ratios, sizePic } from './cards.js';
+import { cardEdit } from './cardedit.js';
+import { bgTrack } from './bgtrack.js';
+import { chatFlow } from './shared/chatflow.js';
+import { openMenu } from './menu.js';
+import { cardMove } from './cardmove.js';
+import { anyHand, adopt } from './shared/handplace.js';
 
-const MIN_Z = 0.25, MAX_Z = 2, FIT_Z = 0.08, FAR = 0.45;
+const MIN_Z = 0.25, MAX_Z = 2, FIT_Z = 0.03, PIC_Z = 0.08, FAR = 0.45; // «вся серия» – до FIT_Z; мельче PIC_Z картинок не видно, не грузим
 const HEADS = ['branch', 'next', 'split', 'vote', 'broken', 'far'];
 let old = false;             // показываем прежнюю схему (до перезагрузки окна)
 const places = new Map();    // серия → { z, x, y, open } – где был и что раскрыто; только в памяти окна
 let live = null;             // дерево на экране – для клавиш
+const MISS = 2.4;            // нет файла картинки: стороны рамки
+const LOW = 900;             // дерево уже – размер в своей строке под ним, обзора нет: иначе они закрывают слова карточек
 let miniOff = false;         // обзор в углу спрятан (до перезагрузки окна)
 
 document.addEventListener('keydown', (e) => {
@@ -36,63 +49,12 @@ export function drawMap(host, model, story, opts) {
 // Вид схемы серии (масштаб, место, что раскрыто): «Шаг назад» после правки мышью возвращает и его
 export function viewOf(id) { const p = places.get(id); return p ? { z: p.z, x: p.x, y: p.y, open: new Map(p.open), folded: new Set(p.folded || []) } : null; }
 export function setView(id, v) { if (v) places.set(id, { z: v.z, x: v.x, y: v.y, open: new Map(v.open), folded: new Set(v.folded || []) }); }
-// Строка под схемой: подсказка (или значки прежней схемы) и переключатель; onKind – нарисовать заново; editable – серию можно править мышью
-export function mapLegend(onKind, editable = false) {
+// Строка под схемой: подсказка (или значки прежней схемы) и переключатель; onKind – нарисовать заново; editable – серию можно править мышью;
+// ready() – закрыть открытое поле, как «Готово» (false – остаёмся)
+export function mapLegend(onKind, editable = false, ready = null) {
   const p = old ? legend() : h('p', { className: 'legend' }, h('span', { text: editable ? TT.editHint : TT.hint }));
-  p.append(h('button', { className: 'link-btn', type: 'button', 'data-act': 'map-kind', onClick: () => { old = !old; onKind(); }, text: old ? TT.newMap : TT.oldMap }));
+  p.append(h('button', { className: 'link-btn', type: 'button', 'data-act': 'map-kind', onClick: () => { if (ready && !ready()) return; old = !old; onKind(); }, text: old ? TT.newMap : TT.oldMap }));
   return p;
-}
-
-// ---------- карточки ----------
-function drawItem(q) {
-  if (q.k === 't') {
-    const at = { class: q.c, x: q.x, y: q.y, 'data-row': Number.isInteger(q.row) && q.row >= 0 ? String(q.row) : null, 'data-fold': q.fold ? '1' : null };
-    return q.parts.length === 1 && !q.parts[0].c ? s('text', Object.assign(at, { text: q.parts[0].t })) : tspans(at, q.parts.map((p) => ({ text: p.t, cls: p.c })));
-  }
-  // R13: место картинки (сама картинка – слоем поверх, только у видного места) и ▶ у звука
-  if (q.k === 'thumb') return s('g', { class: 't-thumb k-' + q.kind, 'data-thumb': q.file, 'data-row': String(q.row), transform: `translate(${q.x},${q.y})` },
-    s('rect', { width: q.w, height: q.h, rx: 6 }), s('text', { class: 't-thumb-l', x: q.w / 2, y: q.h / 2 + 4, text: TT.thumbLoading }));
-  if (q.k === 'play') return s('g', { class: 't-play', 'data-sound': q.name, 'data-row': String(q.row), transform: `translate(${q.x},${q.y})`, role: 'button', 'aria-label': TT.listen },
-    s('circle', { r: 8 }), s('path', { d: 'M-2.6,-4 L4.2,0 L-2.6,4 Z' }));
-  if (q.k === 'num') return s('g', { class: 'num-o', transform: `translate(${q.x},${q.y})` }, s('circle', { r: 10.5 }), s('text', { y: 4.6, text: q.n }));
-  if (q.k === 'rule') return s('path', { class: 't-rule', d: `M${q.x},${q.y} H${q.x2}` });
-  if (q.k === 'cross') return s('path', { class: 'i-cross', d: `M${q.x + 5},${q.y - 6} v12 M${q.x + 1},${q.y - 2.5} h8` });
-  if (q.k === 'flag') return s('path', { class: 'i-flag', d: `M${q.x - 5},${q.y + 7} v-14 h11 l-2.5,4 l2.5,4 h-11` });
-  if (q.k === 'fork') return s('path', { class: 'i-fork', d: `M${q.x},${q.y - 7} v5 C${q.x},${q.y + 2} ${q.x - 7},${q.y + 1} ${q.x - 7},${q.y + 7} M${q.x},${q.y - 2} C${q.x},${q.y + 2} ${q.x + 7},${q.y + 1} ${q.x + 7},${q.y + 7}` });
-  return null;
-}
-const isCard = (n) => n.id.startsWith('s:');
-const RX = { option: 10, cond: 10, voteopt: 10, split: 16, ref: 15 };
-
-function drawNode(n, story, act) {
-  const sc = n.key && story.scenes[n.key], name = n.kind === 'vote' ? TT.voteShort : String((sc && sc.name) || n.key || '').replace(/_/g, ' ');
-  const label = isCard(n) ? (n.kind === 'vote' ? TT.vote : TT.scene(name)) : n.n ? TT.option(n.n, String(n.tip || '').split('\n')[0]) : null;
-  const g = s('g', {
-    class: (isCard(n) ? 'card' : 'ocard') + ' k-' + n.kind + (n.folded ? ' folded' : ''), 'data-id': n.id, 'data-key': isCard(n) ? n.key : null,
-    'data-scene': isCard(n) ? null : n.scene, 'data-line': n.line || null, transform: `translate(${n.x},${n.y})`, tabindex: '0', role: 'button', 'aria-label': label,
-    onClick: (e) => act(n, e),
-  });
-  g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(n); } });
-  const tip = [n.tip, n.folded ? TT.folded : n.kind === 'ref' ? TT.goTo : ''].filter(Boolean).join('\n');
-  g.append(s('rect', { class: 'card-bg', width: n.w, height: n.h, rx: RX[n.kind] || 12, title: tip || null }), ...n.draw.map(drawItem));
-  if (isCard(n)) { // издалека видно только имя, крупно
-    const f = s('text', { class: 'c-far', x: n.w / 2, y: n.h / 2, text: name });
-    f.style.setProperty('--cap', Math.min(n.h * 0.6, n.w / Math.max(4, name.length * 0.6)).toFixed(1) + 'px');
-    g.append(f);
-  }
-  return g;
-}
-
-// Значки проверки: красный – ошибки, жёлтый – предупреждения; у сцены – сразу после имени, у сложенного варианта – в углу
-function drawBadges(g, n, cnt) {
-  for (const x of g.querySelectorAll('.c-err, .c-err-n, .c-warn')) x.remove();
-  let x = n.folded ? n.w - 16 : n.nameEnd + 17;
-  const y = n.folded ? 16 : n.nameY;
-  for (const [k, cls, tip] of [['E', 'c-err', TT.errors], ['W', 'c-warn', TT.warns]]) {
-    if (!cnt[k]) continue;
-    g.append(s('circle', { class: cls, cx: x, cy: y, r: 9, title: tip(cnt[k]) }), s('text', { class: 'c-err-n', x, y: y + 4, text: cnt[k] }));
-    x += n.folded ? -22 : 22;
-  }
 }
 
 // Невидимый слой для следующего шага: стрелки и оба их конца, места для «+», точка внизу каждой карточки.
@@ -106,24 +68,33 @@ function hits(L) {
 }
 
 // ---------- дерево ----------
-function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, acts, onRow, media, at } = {}) {
+function drawTree(host, model, story, opts = {}) {
+  const { id, onScene, onEmpty, selected, acts, media, at, testing } = opts;
   clear(host).classList.add('treehost');
-  const place = places.get(id) || { z: 1, x: 0, y: 0, open: new Map(), folded: new Set() };
+  const place = places.get(id) || { z: opts.zoom || 1, x: 0, y: 0, open: new Map(), folded: new Set() };
   if (!place.folded) place.folded = new Set(); // свёрнутые длинные сцены (R13)
   places.set(id, place);
-  const paths = pathsTo(model);
-  let L = null, svg = null, laidAt = 0, tall = 0, z = place.z, sel = selected || null, pick = null, marked = [], runNow = null, byScene = counts || null;
-  let groups = new Map(); // id карточки → её <g>
+  let paths = pathsTo(model);
+  let L = null, laidAt = 0, tall = 0, z = place.z, sel = selected || null, pick = null, marked = [], runNow = null, byScene = opts.counts || null;
+  let groups = new Map(); // id карточки → её элемент
+  const sizes = new Map(); // id карточки → { h, rows } – померено
+  const cache = new Map(); // id карточки → { sig, el }: не поменялась – остаётся той же (фокус, видео, место каретки)
   let ed = null;          // правка мышью (K6, только при включённой пробе – acts)
+  let ce = null;          // правка прямо на карточке
+  let col = null;         // полоса фонов слева
+  let mv = null;          // карточки двигают и растягивают
+  let hand = anyHand(opts.hand) ? opts.hand : null;
   let rowAt = at || null; // J2б: выбранная строка { key, item, optLine } – та же, что в живой переписке; optLine – строка кнопки, если выбрали её
-  let inl = null;         // R13: строки сцены страницей поверх карточки { id, el, onOutside, keep }
-  let pop = null;         // R13: картинка крупнее – { el }
 
   const view = h('div', { className: 'treeview', tabindex: '0', role: 'group', 'aria-label': TT.tree });
   const space = h('div', { className: 'treespace' });
   view.append(space);
-  const shots = h('div', { className: 't-shots' }); // картинки у строк – только у видного места
-  space.append(shots);
+  // доска: стрелки, поверх – карточки, поверх – точки и «+» (нажатия сквозь них)
+  const board = h('div', { className: 'map tree', role: 'group', 'aria-label': TT.tree }), layer = h('div', { className: 't-cards' });
+  let svg = s('svg', { class: 't-lines' });
+  const top = s('svg', { class: 't-top' });
+  board.append(svg, layer, top);
+  space.append(board);
   const mini = h('div', { className: 'mini', title: TT.overview });
   const zb = (act, title, d) => {
     const b = h('button', { type: 'button', 'data-act': 'zoom-' + act, title, 'aria-label': title, onClick: () => zoom(act) });
@@ -134,45 +105,37 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
   // обзор закрывает карточки в углу – его можно спрятать
   const nav = h('div', { className: 'treenav' + (miniOff ? ' nomini' : '') }), eye = zb('mini', miniOff ? TT.miniOn : TT.miniOff, 'M2,4 L6,2.5 L10,4 L14,2.5 V12 L10,13.5 L6,12 L2,13.5 Z M6,2.5 V12 M10,4 V13.5');
   eye.setAttribute('aria-pressed', String(!miniOff));
-  nav.append(mini, h('div', { className: 'z-row' }, zb('out', TT.zoomOut, 'M3,8 H13'), pct, zb('in', TT.zoomIn, 'M3,8 H13 M8,3 V13'), zb('fit', TT.fit, 'M2,6 V2 H6 M10,2 H14 V6 M14,10 V14 H10 M6,14 H2 V10'), eye));
+  const even = h('button', { className: 'z-even', type: 'button', 'data-act': 'even', title: TT.evenTip, text: TT.even, onClick: () => { if (!ce || ce.finish()) setHand(null); } });
+  nav.append(mini, even, h('div', { className: 'z-row' }, zb('out', TT.zoomOut, 'M3,8 H13'), pct, zb('in', TT.zoomIn, 'M3,8 H13 M8,3 V13'), zb('fit', TT.fit, 'M2,6 V2 H6 M10,2 H14 V6 M14,10 V14 H10 M6,14 H2 V10'), eye));
   host.append(view, nav);
   // где обзор и масштаб внутри окна схемы
-  const navBox = () => { const a = nav.getBoundingClientRect(), b = view.getBoundingClientRect(); return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height }; };
+  const low = () => host.classList.toggle('low', host.clientWidth > 0 && host.clientWidth < LOW);
+  low();
+  const navBox = () => { if (host.classList.contains('low')) return { x: view.clientWidth + 8, y: view.clientHeight + 8, w: 0, h: 0 }; const a = nav.getBoundingClientRect(), b = view.getBoundingClientRect(); return { x: a.left - b.left, y: a.top - b.top, w: a.width, h: a.height }; };
 
   // --- место на экране: вокруг дерева – пустые поля в пол-окна, чтобы двигать его свободно в любую сторону.
-  // place: x – насколько середина окна правее главной линии, y – что у верхнего края окна (в размерах дерева)
-  const PX = () => Math.round(view.clientWidth / 2), PY = () => Math.round(view.clientHeight / 2);
-  const save = () => { place.z = z; place.x = (view.scrollLeft + view.clientWidth / 2 - PX()) / z - L.axis; place.y = (view.scrollTop - PY()) / z; };
-  const go = (x, y) => { view.scrollLeft = (L.axis + x) * z + PX() - view.clientWidth / 2; view.scrollTop = y * z + PY(); };
-  function size() {
+  // place: x – насколько середина окна правее главной линии, y – что у верхнего края окна (в размерах дерева, от его верха)
+  // win – размеры окна на время одной перекладки: иначе каждый вопрос заставляет браузер считать всё заново (60 сцен – 50 мс)
+  let win = null;
+  const wide = () => (win ? win.w : view.clientWidth), high = () => (win ? win.h : view.clientHeight);
+  const PX = () => Math.round(wide() / 2), PY = () => Math.round(high() / 2);
+  const save = () => { place.z = z; place.x = (view.scrollLeft + wide() / 2 - PX()) / z - L.axis; place.y = (view.scrollTop - PY()) / z - L.oy; };
+  const go = (x, y) => { view.scrollLeft = (L.axis + x) * z + PX() - wide() / 2; view.scrollTop = (y + L.oy) * z + PY(); };
+  const ry = (l, n) => n.y - l.oy; // высота от верха дерева: карточку подняли выше первой – остальные считаются там же
+  function size(later) {
     space.style.width = Math.round(L.width * z) + 2 * PX() + 'px';
     space.style.height = Math.round(L.height * z) + 2 * PY() + 'px';
-    svg.style.left = PX() + 'px';
-    svg.style.top = PY() + 'px';
-    svg.setAttribute('width', Math.round(L.width * z));
-    svg.setAttribute('height', Math.round(L.height * z));
-    svg.classList.toggle('far', z < FAR);
-    svg.style.setProperty('--far', (13 / z).toFixed(1) + 'px');
+    board.style.left = PX() + 'px';
+    board.style.top = PY() + 'px';
+    board.style.width = L.width * z + 'px';
+    board.style.height = L.height * z + 'px';
+    layer.style.transform = `scale(${z})`;
+    for (const g of [svg, top]) { g.setAttribute('width', L.width * z); g.setAttribute('height', L.height * z); }
+    board.classList.toggle('far', z < FAR);
+    board.style.setProperty('--far', (13 / z).toFixed(1) + 'px');
     pct.textContent = Math.round(z * 100) + ' %';
     if (ed) ed.zoomed();
-    placeInline();
-    shotsSoon();
-  }
-  // R13: место поверх карточки (в размерах окна схемы, едет вместе с ней); карточки нет – закрыть
-  function placeInline() {
-    if (!inl || !L) return;
-    const n = L.byId.get(inl.id);
-    if (!n) { const o = inl.onOutside; o(); return; }
-    // открытая карточка в раскладке – настоящей высоты строк: остальное дерево ниже, ничего не закрыто
-    const hh = Math.ceil(inl.el.offsetHeight / z) + 6;
-    if (inl.el.offsetHeight && (!place.grow || place.grow.id !== inl.id || Math.abs(place.grow.h - hh) > 1)) {
-      place.grow = { id: inl.id, h: hh };
-      if (n.h !== hh && !inl.building) { inl.building = true; build(inl.id, true); inl.building = false; return; }
-    }
-    const w = Math.max(n.w * z, 440) + 6; // чуть шире карточки – её рамка не выглядывает
-    inl.el.style.width = Math.round(w) + 'px';
-    inl.el.style.left = Math.round(PX() + (n.x + n.w / 2) * z - w / 2) + 'px';
-    inl.el.style.top = Math.round(PY() + n.y * z - 3) + 'px';
+    if (col && !later) col.moved(); // later – полосу фонов сейчас всё равно соберут заново
   }
   // точка (px, py) окна остаётся на месте
   function setZoom(next, px = view.clientWidth / 2, py = view.clientHeight / 2, min = MIN_Z) {
@@ -183,6 +146,7 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     view.scrollTop = y * z + PY() - py;
     save();
     frame();
+    if (opts.onZoom) opts.onZoom(z);
   }
   function zoom(act) {
     if (act === 'in') setZoom(Math.floor(z * 10 + 1.001) / 10);
@@ -210,126 +174,61 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     const move = (a, len, now, all) => (len > all - 2 * gap || a < now + gap ? a - gap : a + len > now + all - gap ? a + len - all + gap : now);
     view.scrollTop = center && n.h * z < H ? y1 + (n.h * z - H) / 2 : move(y1, n.h * z, view.scrollTop, H);
     view.scrollLeft = move(x1, n.w * z, view.scrollLeft, W);
-    // карточка под обзором и масштабом – выше или правее него
+    // карточка под обзором и масштабом – выше или левее него
     const nb = navBox(), cx = x1 - view.scrollLeft, cy = y1 - view.scrollTop, cw = n.w * z, ch = n.h * z;
     if (cx < nb.x + nb.w + 8 && cx + cw > nb.x - 8 && cy + ch > nb.y - 8 && cy < nb.y + nb.h + 8) {
       if (ch + 2 * gap < nb.y) view.scrollTop += cy + ch - (nb.y - gap);
-      else if (nb.x + nb.w + gap + cw <= W - 8) view.scrollLeft -= nb.x + nb.w + gap - cx;
-      // правее обзора не влезает (ушла бы под панель теста): верх карточки – у верхнего края, обзор закрывает только низ
+      else if (cw + gap <= nb.x) view.scrollLeft += cx + cw - (nb.x - gap);
+      // левее обзора не влезает: верх карточки – у верхнего края, обзор закрывает только низ
       else view.scrollTop += cy - gap;
     }
     save();
     frame();
   }
-  // ---- картинки у строк (R13): <img> только у видного места (с запасом в пол-экрана); далеко – одни рамки ----
-  let shotList = [], shotRaf = 0;
-  const shotEls = new Map(); // ключ → { el, n, q }
-  function collectShots() {
-    shotList = [];
-    for (const n of L.nodes) for (const q of n.draw) if (q.k === 'thumb') shotList.push({ key: n.id + '|' + q.row + '|' + q.file, n, q });
-    for (const [k, v] of shotEls) { if (!shotList.some((x) => x.key === k)) { v.el.remove(); shotEls.delete(k); } }
-  }
-  function shotsSoon() { if (!shotRaf) shotRaf = requestAnimationFrame(() => { shotRaf = 0; drawShots(); }); }
-  function drawShots() {
-    if (!media || !media.url || !L) return;
-    const far = z < FAR, top = view.scrollTop - view.clientHeight / 2, bot = view.scrollTop + view.clientHeight * 1.5;
-    const left = view.scrollLeft - view.clientWidth / 2, right = view.scrollLeft + view.clientWidth * 1.5;
-    for (const x of shotList) {
-      const X = PX() + (x.n.x + x.q.x) * z, Y = PY() + (x.n.y + x.q.y) * z, W = x.q.w * z, H = x.q.h * z;
-      const near = !far && Y + H > top && Y < bot && X + W > left && X < right && !(L.hidden && L.hidden.has(x.n.key));
-      let v = shotEls.get(x.key);
-      // ушло с экрана – прячем, а не убираем: загрузка не обрывается, вернулись – уже на месте
-      if (!near) { if (v) v.el.hidden = true; continue; }
-      if (!v) { v = shotOf(x); shotEls.set(x.key, v); shots.append(v.el); }
-      v.el.hidden = false;
-      Object.assign(v.el.style, { left: Math.round(X) + 'px', top: Math.round(Y) + 'px', width: Math.round(W) + 'px', height: Math.round(H) + 'px' });
-    }
-  }
-  // одна картинка: «загружается» – рамка в схеме; нет файла – «файла нет» красным там же
-  function shotOf(x) {
-    const el = h('div', { className: 't-shot' + (x.q.hidden ? ' hid' : ''), 'data-thumb': x.q.file, 'data-row': String(x.q.row) });
-    const label = (t, miss) => { const g = groups.get(x.n.id), r = g && g.querySelector(`.t-thumb[data-row="${x.q.row}"] .t-thumb-l`); if (r) { r.textContent = t; r.classList.toggle('t-miss', !!miss); } };
-    Promise.resolve(media.url(x.q.file)).then((url) => {
-      if (!el.isConnected) return; // схему уже убрали (другая серия – адреса blob: освобождены)
-      if (!url) { el.remove(); label(TT.thumbMissing, true); return; }
-      const m = document.createElement(x.q.kind === 'video' ? 'video' : 'img');
-      if (x.q.kind === 'video') { m.muted = true; m.preload = 'auto'; m.playsInline = true; }
-      else m.alt = x.q.file;
-      m.addEventListener('error', () => { el.remove(); label(TT.thumbMissing, true); });
+  // ---- картинки (R13): <img> только у видного места (с запасом в пол-экрана), один раз на карточку ----
+  const pics = new IntersectionObserver((list) => { for (const x of list) if (x.isIntersecting && z >= PIC_Z) { pics.unobserve(x.target); loadPic(x.target); } }, { root: view, rootMargin: '50% 50%' });
+  function watchPics(el) { if (media && media.url) for (const b of el.querySelectorAll('.c-pic')) pics.observe(b); }
+  function loadPic(box) {
+    const file = box.dataset.thumb, video = box.dataset.kind === 'video', miss = () => {
+      box.classList.add('miss');
+      const w = box.querySelector('.c-pic-w');
+      if (w) w.replaceChildren(CT.noFile, h('span', { className: 'c-pic-f', text: file }));
+      if (box.dataset.kind !== 'sticker' && box.isConnected) turn(MISS); // картинки нет – рамка пониже: места зря не занимает
+    };
+    // узнали стороны картинки – карточка подросла или осела
+    const turn = (now) => {
+      const g = box.closest('[data-id]'), n = g && L.byId.get(g.dataset.id), was = box.style.height; // ту же картинку могла измерить другая строка – сверяем саму рамку
+      ratios.set(file, now);
+      if (!n) return;
+      sizePic(box, n.w);
+      if (box.style.height !== was) grew(n.id);
+    };
+    Promise.resolve(media.url(file)).then((url) => {
+      if (!box.isConnected) return; // схему уже убрали (другая серия – адреса blob: освобождены)
+      if (!url) { miss(); return; }
+      const m = document.createElement(video ? 'video' : 'img');
+      if (video) { m.muted = true; m.preload = 'auto'; m.playsInline = true; } else { m.alt = file; m.draggable = false; }
+      const ready = () => {
+        const w = m.videoWidth || m.naturalWidth, hh = m.videoHeight || m.naturalHeight;
+        box.classList.add('ready');
+        if (video && Number.isFinite(m.duration)) { const k = box.querySelector('.c-pic-k'), d = Math.round(m.duration); k.textContent = `${CT.video} ${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}`; try { m.currentTime = Math.min(0.5, m.duration / 2); } catch { /* кадр не важен */ } }
+        if (!w || !hh || box.dataset.kind === 'sticker') return;
+        turn(w / hh);
+      };
+      m.addEventListener('error', () => { m.remove(); miss(); });
+      m.addEventListener(video ? 'loadedmetadata' : 'load', ready);
       m.src = url;
-      el.append(m);
-    }, () => label(TT.thumbMissing, true));
-    el.addEventListener('click', (e) => { if (Date.now() - dragged < 80) return; e.stopPropagation(); openPop(x.n, x.q); });
-    return { el };
+      box.prepend(m);
+    }, miss);
   }
-  // картинка крупнее: подпись, «Заменить», «Убрать» (правка – те же действия строки, что на странице сцены)
-  function openPop(n, q) {
-    closePop();
-    const big = h('div', { className: 't-pop-pic' + (q.hidden ? ' hid' : '') });
-    const el = h('div', { className: 't-pop', role: 'dialog', 'aria-label': q.file },
-      big,
-      h('div', { className: 't-pop-row' },
-        h('span', { className: 't-pop-name', text: (q.kind === 'bg' ? TT.bgName : '') + q.file + (q.hidden ? ' · ' + TT.hiddenTap : '') }),
-        h('span', { className: 't-pop-gap' }),
-        media.pick ? h('button', { className: 'tb', type: 'button', 'data-act': 'pop-replace', text: TT.replace, onClick: () => { closePop(); media.pick(n, q.row, 'replace'); } }) : null,
-        media.pick ? h('button', { className: 'tb', type: 'button', 'data-act': 'pop-remove', text: TT.remove, onClick: () => { closePop(); media.pick(n, q.row, 'delete'); } }) : null,
-        h('button', { className: 'tb', type: 'button', 'data-act': 'pop-close', title: TT.close, 'aria-label': TT.close, text: '×', onClick: () => closePop() })));
-    big.append(h('span', { className: 't-pop-l', text: TT.thumbLoading }));
-    Promise.resolve(media.url(q.file)).then((url) => {
-      if (!el.isConnected) return;
-      clear(big);
-      if (!url) { big.append(h('span', { className: 't-pop-l t-miss', text: TT.thumbMissing })); return; }
-      const m = document.createElement(q.kind === 'video' ? 'video' : 'img');
-      if (q.kind === 'video') { m.controls = true; m.playsInline = true; } else m.alt = q.file;
-      m.src = url;
-      big.append(m);
-    });
-    el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closePop(); } });
-    const X = PX() + (n.x + q.x) * z, Y = PY() + (n.y + q.y) * z;
-    el.style.left = Math.round(X) + 'px'; el.style.top = Math.round(Y) + 'px';
-    space.append(el);
-    pop = { el };
-    const b = el.querySelector('button'); if (b) b.focus({ preventScroll: true });
-  }
-  function closePop() { if (pop) { pop.el.remove(); pop = null; } }
-
-  // ---- линии фона (R13): подсветка всего отрезка одного фона и его имя ----
-  const bgTip = h('div', { className: 't-bgtip' });
-  bgTip.hidden = true;
-  space.append(bgTip);
-  function bgLight(file, at, start) {
-    for (const x of svg.querySelectorAll('.bg-ln.on, .bg-end.on, .bg-start.on')) x.classList.remove('on');
-    if (!file) { bgTip.hidden = true; return; }
-    for (const x of svg.querySelectorAll(`.bg-ln[data-bg="${CSS.escape(file)}"], .bg-end[data-bg="${CSS.escape(file)}"], .bg-start[data-bg="${CSS.escape(file)}"]`)) x.classList.add('on');
-    bgTip.textContent = TT.bgName + file + (start ? ' – ' + TT.bgMove : '');
-    bgTip.hidden = false;
-    if (at) { const r = space.getBoundingClientRect(); bgTip.style.left = Math.round(at.x - r.left + 12) + 'px'; bgTip.style.top = Math.round(at.y - r.top + 12) + 'px'; }
-  }
-  function bgLayer() {
-    const g = s('g', { class: 'bg-lines' });
-    if (!L.bg) return g;
-    for (const l of L.bg.lines) {
-      const tr = l.dx ? `translate(${l.dx},0)` : null, cls = 'bg-ln c' + (l.ci % 6) + ' p-' + l.part;
-      g.append(s('path', { class: cls, 'data-bg': l.file, d: l.d, transform: tr }), s('path', { class: 'bg-hit', 'data-bg': l.file, d: l.d, transform: tr }));
-    }
-    for (const e of L.bg.ends) g.append(s('path', { class: 'bg-end c' + (e.ci % 6), 'data-bg': e.file, d: `M${e.x - 5},${e.y} H${e.x + 5}` }));
-    // начало фона (строка «фон») – кружок: тянуть к другому сообщению (R13 г)
-    if (media && media.moveRow) for (const b of L.bg.starts || []) g.append(s('circle', { class: 'bg-start c' + (b.ci % 6), 'data-bg': b.file, 'data-key': b.key, 'data-item': String(b.item), cx: b.x, cy: b.y, r: 5 }));
-    g.addEventListener('pointerdown', (e) => { const t = e.target.closest('.bg-start'); if (t && e.button === 0) startBgDrag(e, t); });
-    g.addEventListener('pointerover', (e) => { const t = e.target.closest('[data-bg]'); if (t) bgLight(t.dataset.bg, { x: e.clientX, y: e.clientY }, t.classList.contains('bg-start')); });
-    g.addEventListener('pointerout', (e) => { if (!pinBg && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('.bg-lines'))) bgLight(null); });
-    g.addEventListener('click', (e) => { const t = e.target.closest('[data-bg]'); if (!t) return; e.stopPropagation(); pinBg = t.dataset.bg; bgLight(pinBg, { x: e.clientX, y: e.clientY }); });
-    return g;
-  }
-  let pinBg = null;
 
   // ---- перенос строки на другую карточку (R13 г): куда упадёт, линия места ----
   // (cx, cy) – точка окна; skip – карточка, которую пропустить (открытые поверх неё строки ловят место сами)
   // → { key, node, after, end, y } | null; after – пункт, после которого встанет строка (-1 – в начало); end – ниже всех строк
   // свёрнутой карточки (встанет в конец сцены)
   function rowTarget(cx, cy, skip) {
-    if (!svg || !L) return null;
-    const r = svg.getBoundingClientRect(), x = (cx - r.left) / z, y = (cy - r.top) / z;
+    if (!L) return null;
+    const r = board.getBoundingClientRect(), x = (cx - r.left) / z, y = (cy - r.top) / z;
     const n = L.nodes.find((q) => isCard(q) && q.kind !== 'vote' && q.key && q.rows && q.id !== skip && x >= q.x && x <= q.x + q.w && y >= q.y && y <= q.y + q.h);
     if (!n) return null;
     const rows = n.rows.slice().sort((a, b) => a.y - b.y);
@@ -340,110 +239,144 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     return { key: n.key, node: n.id, after, end: below && !!n.long && place.folded.has(n.key), y: n.y + ly };
   }
   function dropHint(t) {
-    for (const x of svg ? svg.querySelectorAll('.row-drop') : []) x.remove();
+    for (const x of top.querySelectorAll('.row-drop')) x.remove();
     const n = t && L ? L.byId.get(t.node) : null;
-    if (n) svg.append(s('path', { class: 'row-drop', d: `M${n.x + 8},${t.y} H${n.x + n.w - 8}` }));
+    if (n) top.append(s('path', { class: 'row-drop', d: `M${n.x + 8},${t.y} H${n.x + n.w - 8}` }));
   }
-  // тянут начало фона: место под курсором подсвечено, у края окна схема едет сама; Esc – отмена
-  let rowDrag = null;
-  function startBgDrag(e, t) {
-    e.stopPropagation(); e.preventDefault();
-    if (pop) closePop();
-    if (inl) { const o = inl.onOutside; o(); if (inl) return; }
-    rowDrag = { from: { key: t.dataset.key, item: Number(t.dataset.item) }, file: t.dataset.bg, x: e.clientX, y: e.clientY, on: false, to: null, auto: 0 };
-    document.addEventListener('pointermove', bgDragMove, true);
-    document.addEventListener('pointerup', bgDragUp, true);
-    document.addEventListener('keydown', bgDragKey, true);
-  }
-  function bgDragEnd() {
-    const d = rowDrag;
-    rowDrag = null;
-    document.removeEventListener('pointermove', bgDragMove, true);
-    document.removeEventListener('pointerup', bgDragUp, true);
-    document.removeEventListener('keydown', bgDragKey, true);
-    if (d) { if (d.auto) cancelAnimationFrame(d.auto); view.classList.remove('t-rowdrag'); dropHint(null); bgLight(pinBg); }
-    return d;
-  }
-  const bgDragKey = (e) => { if (e.key === 'Escape' && rowDrag) { e.preventDefault(); e.stopPropagation(); bgDragEnd(); } };
-  function bgDragTrack() { rowDrag.to = rowTarget(rowDrag.x, rowDrag.y, null); dropHint(rowDrag.to); }
-  function bgDragMove(e) {
-    if (!rowDrag) return;
-    if (!rowDrag.on) {
-      if (Math.hypot(e.clientX - rowDrag.x, e.clientY - rowDrag.y) < 5) return;
-      rowDrag.on = true;
-      view.classList.add('t-rowdrag');
-      bgLight(rowDrag.file);
-      bgTip.hidden = true; // подсказка не закрывает строки, куда тянут
-    }
-    e.preventDefault();
-    rowDrag.x = e.clientX; rowDrag.y = e.clientY;
-    bgDragTrack();
-    if (!rowDrag.auto) rowDrag.auto = requestAnimationFrame(bgEdge);
-  }
-  function bgEdge() {
-    if (!rowDrag || !rowDrag.on) return;
-    rowDrag.auto = 0;
-    const r = view.getBoundingClientRect(), E = 48, sp = (v) => Math.max(-24, Math.min(24, Math.ceil(v / 4)));
-    const dy = rowDrag.y < r.top + E ? sp(rowDrag.y - r.top - E) : rowDrag.y > r.bottom - E ? sp(rowDrag.y - r.bottom + E) : 0;
-    const dx = rowDrag.x < r.left + E ? sp(rowDrag.x - r.left - E) : rowDrag.x > r.right - E ? sp(rowDrag.x - r.right + E) : 0;
-    if (!dx && !dy) return;
-    const l = view.scrollLeft, t = view.scrollTop;
-    view.scrollLeft = l + dx; view.scrollTop = t + dy;
-    if (view.scrollLeft !== l || view.scrollTop !== t) bgDragTrack();
-    rowDrag.auto = requestAnimationFrame(bgEdge);
-  }
-  function bgDragUp() {
-    const d = bgDragEnd();
-    if (!d || !d.on) return;
-    dragged = Date.now();
-    const stop = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
-    window.addEventListener('click', stop, true);
-    setTimeout(() => window.removeEventListener('click', stop, true), 0);
-    if (d.to) media.moveRow(d.from, d.to);
-  }
-
-  const seen = (n) => n.y * z >= place.y * z + 8 && (n.y + n.h) * z <= place.y * z + (tall || view.clientHeight) - 8;
+  const seen = (n) => ry(L, n) * z >= place.y * z + 8 && (ry(L, n) + n.h) * z <= place.y * z + (tall || view.clientHeight) - 8;
 
   // --- разложить и нарисовать заново; anchor – карточка, которая останется на своём месте экрана
+  // с расставленными карточками дерево разложено под ту же ширину, что была тогда: от ширины окна оно не прыгает
+  const lay = () => layoutTree(model, story, hand ? hand.avail : laidAt, place.open, { addopt: !!ed, folded: place.folded, sizes, hand });
+  const noLine = (k, v) => (k === 'line' || k === 'can' ? undefined : v);
   function build(anchor, still) {
-    const keep = L && anchor ? L.byId.get(anchor) : null, x = place.x, top = place.y;
-    const focused = svg && svg.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+    const keep = L && anchor ? L.byId.get(anchor) : null, x = place.x, y0 = place.y;
+    const focused = document.activeElement && layer.contains(document.activeElement) ? focusOf(document.activeElement) : null;
     laidAt = view.clientWidth;
     tall = view.clientHeight;
-    L = layoutTree(model, story, laidAt, place.open, { addopt: !!ed, folded: place.folded, grow: place.grow || null });
-    const next = s('svg', { class: 'map tree', width: L.width, height: L.height, viewBox: `0 0 ${L.width} ${L.height}`, role: 'group', 'aria-label': TT.tree });
+    const was = L;
+    L = lay();
+    if (cards()) L = lay();
+    putAll();
+    badges();
+    paint();
+    const now = anchor ? L.byId.get(anchor) : null;
+    go(x, now && keep ? y0 + ry(L, now) - ry(was, keep) : y0);
+    if (now && !still) reveal(now); else { save(); frame(); }
+    if (focused) focusBack(focused);
+  }
+  // карточки, которых не было или которые изменились, – нарисовать и померить → true, если высоты другие
+  function cards() {
+    const c = { story, edit: !!ed, free: !!io && io.can && io.released === 'no', anyRoom: chatFlow(story).any }, heroes = JSON.stringify(story.characters), fresh = [];
+    groups = new Map();
+    for (const n of L.nodes) {
+      const sig = JSON.stringify([n.kind, n.n, n.scene, n.view, c.edit, c.free, c.anyRoom, n.key && story.scenes[n.key].name, heroes], noLine), was = cache.get(n.id);
+      let el = was && was.sig === sig ? was.el : null;
+      if (!el) {
+        el = cardEl(n, c);
+        el.style.width = n.w + 'px';
+        if (was) was.el.replaceWith(el); else layer.append(el);
+        cache.set(n.id, { sig, el, w: n.w });
+        fresh.push(n);
+      } else if (was.w !== n.w) { fitCard(el, n.w); was.w = n.w; fresh.push(n); }
+      if (n.line) el.dataset.line = n.line; else delete el.dataset.line;
+      groups.set(n.id, el);
+    }
+    for (const [i, v] of cache) if (!groups.has(i)) { v.el.remove(); cache.delete(i); sizes.delete(i); }
+    // порядок в разметке – порядок дерева (Tab, чтение вслух)
+    let prev = null;
+    for (const n of L.nodes) { const el = groups.get(n.id); if ((prev ? prev.nextSibling : layer.firstChild) !== el) { if (prev) prev.after(el); else layer.prepend(el); } prev = el; }
+    let diff = false;
+    for (const n of fresh) { sizes.set(n.id, measure(n)); const q = sizes.get(n.id); if (q.h !== n.h || q.rows) diff = true; }
+    for (const n of fresh) watchPics(groups.get(n.id));
+    return diff;
+  }
+  function measure(n) {
+    const el = groups.get(n.id), rows = isCard(n) ? [...el.querySelectorAll('[data-row]:not([data-in]):not([data-row="new"])')].map((r) => ({ item: Number(r.dataset.row), y: r.offsetTop, h: r.offsetHeight })) : null;
+    return { h: el.offsetHeight, rows };
+  }
+  // карточка стала выше или ниже (набирают слова, приехала картинка): остальное дерево двигается, сами карточки те же
+  const grown = new Set();
+  let growRaf = 0;
+  function grew(nid) { grown.add(nid); growSoon(); }
+  // тянут стрелку, карточку, строку или край фона – под мышью ничего не двигаем: дерево осядет, когда отпустят
+  const holding = () => (ed && ed.busy()) || mv.busy() || (ce && ce.dragging()) || (col && col.busy());
+  function growSoon() {
+    if (growRaf) return;
+    growRaf = requestAnimationFrame(() => {
+      growRaf = 0;
+      if (!host.isConnected) return;
+      if (!holding()) { settle(); return; }
+      growRaf = 1;
+      setTimeout(() => { growRaf = 0; growSoon(); }, 120);
+    });
+  }
+  function settle() {
+    let diff = false;
+    const at = ce && ce.card() ? ce.card() : anchorId();
+    for (const i of grown) { const n = L.byId.get(i); if (!n || !groups.has(i)) continue; const m = measure(n); if (m.h !== n.h) diff = true; sizes.set(i, m); if (m.rows) n.rows = m.rows; }
+    grown.clear();
+    if (!diff) { if (col) col.built(); return; }
+    relay(at);
+  }
+  // разложить заново теми же карточками; at – карточка, которая стоит на экране
+  function relay(at, quick) {
+    const was = L, keep = at && L.byId.get(at), y0 = place.y, x = place.x;
+    L = lay();
+    win = { w: view.clientWidth, h: view.clientHeight, host: host.clientWidth };
+    try {
+      putAll(quick);
+      paintRow();
+      const now = at && L.byId.get(at);
+      go(x, now && keep ? y0 + ry(L, now) - ry(was, keep) : y0);
+      save();
+      frame();
+    } finally { win = null; }
+  }
+  // Карточки переставили: next – новая запись (null – всё ровно); key – движения подряд одним шагом
+  // was – что было до перетаскивания края (в дереве уже новая ширина)
+  function setHand(next, key, was) {
+    const before = was === undefined ? hand : was;
+    hand = anyHand(next) ? next : null;
+    build(null);
+    if (opts.onHand) opts.onHand(before, hand, key || '');
+  }
+  // места карточек, стрелки, точки, обзор
+  function putAll(quick) {
+    for (const n of L.nodes) { const el = groups.get(n.id); el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; if (n.kind === 'ref' || n.kind === 'split') el.style.height = n.h + 'px'; }
+    const next = s('svg', { class: 't-lines', viewBox: `0 0 ${L.width} ${L.height}` });
     next.append(s('defs', null, HEADS.map((k) => s('marker', { id: 'tr-' + k, viewBox: '0 0 10 9', refX: 5, refY: 8, markerWidth: 5.6, markerHeight: 5, orient: 0 }, s('path', { d: 'M0,0 H10 L5,9 z', class: 'hd-' + k })))));
     for (const a of L.arrows) next.append(s('path', { class: `lk t-${a.kind}`, 'data-id': a.id, 'data-to': a.to, d: a.d, 'marker-end': a.head ? `url(#tr-${a.kind})` : null }));
     // дальние стрелки ловят мышь полосой пошире (под карточками): наведение подсвечивает всю линию
     for (const a of L.arrows) if (a.kind === 'far') next.append(s('path', { class: 'far-hit', 'data-id': a.id, d: a.d }));
     for (const l of L.labels) next.append(s('text', { class: 't-label' + (l.mid ? ' mid' : ''), x: l.x, y: l.y, text: l.text }));
-    groups = new Map();
-    for (const n of L.nodes) { const g = drawNode(n, story, act); groups.set(n.id, g); next.append(g); }
-    next.append(bgLayer());
     next.append(hits(L));
-    next.addEventListener('pointerover', (e) => lightAt(e.target));
-    next.addEventListener('pointerleave', () => light(null));
-    if (svg) svg.replaceWith(next); else space.append(next);
+    svg.replaceWith(next);
     svg = next;
+    top.setAttribute('viewBox', `0 0 ${L.width} ${L.height}`);
     lit = null;
-    size();
+    size(!quick);
     if (ed) ed.built();
+    if (quick) return; // тянут край: обзор и полоса фонов – когда отпустят
+    if (col) col.built();
+    if (mv) mv.built();
+    even.hidden = !hand;
     drawMini();
-    badges();
-    paint();
-    const now = anchor ? L.byId.get(anchor) : null;
-    go(x, now && keep ? top + now.y - keep.y : top);
-    if (now && !still) reveal(now); else frame();
-    collectShots();
-    drawShots();
-    if (focused && groups.has(focused)) groups.get(focused).focus({ preventScroll: true });
+  }
+  // фокус на том же месте после перерисовки: карточка и строка в ней
+  const focusOf = (el) => { const c = el.closest('[data-id]'), r = el.closest('[data-row]'); return c ? { id: c.dataset.id, row: r ? r.dataset.row : null, act: el.dataset.act || null, el } : null; };
+  function focusBack(f) {
+    if (f.el.isConnected && f.el === document.activeElement) return;
+    const g = groups.get(f.id), r = g && f.row !== null ? g.querySelector(`[data-row="${f.row}"]`) : null;
+    const el = (r && f.act && r.querySelector(`[data-act="${f.act}"]`)) || r || g;
+    if (el) el.focus({ preventScroll: true });
   }
   // Места под схему стало больше или меньше (панель, размер окна). Раскладка та же – карточки остаются те же самые
   function sync() {
     if (!host.isConnected || !view.clientWidth || (view.clientWidth === laidAt && view.clientHeight === tall)) return;
-    const at = anchorId(), was = at && seen(L.byId.get(at)), n = layoutTree(model, story, view.clientWidth, place.open, { addopt: !!ed, folded: place.folded, grow: place.grow || null });
+    const row = holdRow(), at = row ? row.closest('.t-cards > [data-id]').dataset.id : anchorId(), was = at && seen(L.byId.get(at)), y1 = row ? row.getBoundingClientRect().top : 0, n = layoutTree(model, story, hand ? hand.avail : view.clientWidth, place.open, { addopt: !!ed, folded: place.folded, sizes, hand });
     const same = n.width === L.width && n.nodes.length === L.nodes.length && n.nodes.every((q, i) => ['id', 'x', 'y', 'w', 'h'].every((k) => q[k] === L.nodes[i][k]));
-    if (!same) { build(at); return; }
+    if (!same) { build(at, !!row); if (row && row.isConnected) { view.scrollTop += row.getBoundingClientRect().top - y1; save(); frame(); } return; }
     const { x, y } = place;
     laidAt = view.clientWidth;
     tall = view.clientHeight;
@@ -451,11 +384,16 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     go(x, y);
     if (was) reveal(L.byId.get(at)); else frame();
   }
+  // строка, которую правят или выбрали, если её видно: при новой ширине на месте стоит она, а не верх её карточки
+  function holdRow() {
+    const a = document.activeElement, r = a && layer.contains(a) ? a.closest('[data-row]') : null, b = r && r.getBoundingClientRect(), v = view.getBoundingClientRect();
+    return b && b.height && b.bottom > v.top && b.top < v.bottom ? r : null;
+  }
   // что держать на месте: выбранное, если его видно, или верхняя сцена на экране
   function anchorId() {
     const a = [pick, ...marked.slice(-1), sel && 's:' + sel, runNow && 's:' + runNow.current].find((i) => i && L.byId.has(i) && seen(L.byId.get(i)));
     if (a) return a;
-    const top = place.y, n = L.nodes.filter((q) => isCard(q) && q.y + q.h > top + 10).sort((p, q) => p.y - q.y)[0];
+    const top = place.y + L.oy, n = L.nodes.filter((q) => isCard(q) && q.y + q.h > top + 10).sort((p, q) => p.y - q.y)[0];
     return n ? n.id : null;
   }
   // После правки мышью (QA K6): раскрыть ветки с новым, довести изменённое место с соседями до видного, коротко подсветить.
@@ -485,9 +423,11 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     const W = view.clientWidth, H = view.clientHeight, gap = 24, sx = x1 * z + PX(), sy = y1 * z + PY(), sw = (x2 - x1) * z, sh = (y2 - y1) * z;
     const shown = sx >= view.scrollLeft + gap && sx + sw <= view.scrollLeft + W - gap && sy >= view.scrollTop + gap && sy + sh <= view.scrollTop + H - gap;
     if (!shown) {
-      // помещается – посередине; нет – с первой изменённой карточки
+      // по ширине: помещается – посередине; нет – с первой изменённой карточки
       if (sw <= W - 2 * gap) view.scrollLeft = sx + sw / 2 - W / 2; else { const n = main[0]; view.scrollLeft = (n.x + n.w / 2) * z + PX() - W / 2; }
-      if (sh <= H - 2 * gap) view.scrollTop = sy + sh / 2 - H / 2; else view.scrollTop = main[0].y * z + PY() - gap;
+      // по высоте – самый малый сдвиг: помещается – видно целиком, нет – в окне только изменённое с соседями и первая изменённая карточка
+      const y = main[0].y * z + PY(), mid = (v, a, b) => Math.min(Math.max(v, Math.min(a, b)), Math.max(a, b)), part = (v, a, len) => mid(v, a - gap, a + len + gap - H);
+      view.scrollTop = part(part(view.scrollTop, sy, sh), y, Math.min(main[0].h * z, H - 2 * gap));
     }
     // дерево помещается по ширине – видно по ширине целиком (сдвиг – наименьший), не уезжает за край
     const tw = L.width * z, tx = PX();
@@ -509,30 +449,31 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     build(anchorId());
   }
 
-  // --- нажатия
+  // --- нажатия: на карточке – выбрать её или править прямо здесь (cardedit.js); страница сцены – только «⋯» → «Открыть подробно»
   function act(n, e) {
-    // «свернуть» / «ещё N строк – развернуть» у длинной сцены
-    const f = e && e.target && e.target.closest ? e.target.closest('[data-fold]') : null;
-    if (f && isCard(n) && n.key) { if (place.folded.has(n.key)) place.folded.delete(n.key); else place.folded.add(n.key); build(n.id); return; }
-    if (Date.now() - dragged < 80) return; // щелчок сразу после перетаскивания – это не щелчок
-    if (ed && ed.busy()) return;
-    const pl = e && e.target && e.target.closest ? e.target.closest('[data-sound]') : null;
-    if (pl && media && media.play) { media.play(pl.dataset.sound, pl); return; }
-    const th = e && e.target && e.target.closest ? e.target.closest('.t-thumb') : null;
-    if (th && media && media.url) { const q = n.draw.find((d) => d.k === 'thumb' && String(d.row) === th.dataset.row); if (q) { openPop(n, q); return; } }
-    // R13: щелчок по словам на карточке сцены – правка прямо здесь (издалека слов не видно)
-    const row = onRow && isCard(n) && z >= FAR && e && e.target && e.target.closest ? e.target.closest('[data-row]') : null;
-    if (row && onRow(n, Number(row.dataset.row))) return;
+    const t = e.target, f = t.closest('[data-fold]');
+    if (f && isCard(n)) { fold(n.key); return; }
+    if (n.folded) { pick = n.id; place.open.set(n.vote ? 'v:' + n.vote : n.scene, n.n); build(n.id); paint(); return; }
     if (n.kind === 'ref') { show(n.to); return; }
-    if (n.kind === 'end' || n.kind === 'broken') { const o = L.byId.get(n.owner); if (o) act(o); return; }
-    const own = !isCard(n) && n.kind !== 'split' && n.kind !== 'voteask';
-    pick = own ? n.id : null;
-    // сложенный вариант – только раскрыть
-    if (n.folded) { place.open.set(n.vote ? 'v:' + n.vote : n.scene, n.n); build(n.id); paint(); return; }
-    const key = isCard(n) ? n.key : n.scene;
-    if (onScene) onScene(key, own ? n.line || null : null, n);
-    if (sel !== key) pick = null; // остались в правке другой сцены
+    if (e.shiftKey) { mv.toggle(n); return; } // Shift + щелчок – несколько карточек: поедут вместе
+    mv.clear();
+    const far = z < FAR;
+    if (marked.length) { marked = []; paint(); } // обвели из списка – после первого щелчка рамка своё дело сделала
+    if (!far && ce && ce.click(e, n)) return;
+    choose(n);
+    // идёт тест: щелчок мимо слов – сцена панелью поверх него
+    if (testing && testing() && onScene) onScene(isCard(n) ? n.key : n.scene, isCard(n) ? null : n.line || null, n);
+  }
+  function fold(key, open) { if (open || place.folded.has(key)) place.folded.delete(key); else place.folded.add(key); build('s:' + key); }
+  // выбрать карточку: рамка, список сцен слева, переписка идёт туда же
+  function choose(n, quiet) {
+    const own = isCard(n) ? n : n.owner ? L.byId.get(n.owner) : n, key = isCard(own) ? own.key : own.scene;
+    pick = n.id;
+    if (!quiet) rowAt = null;
+    marked = [];
     paint();
+    if (key) outlineAt(key);
+    if (!quiet && opts.onSelect && key) opts.onSelect(key, own);
   }
   // QA K2: в запутанных сериях дальние стрелки идут пучком – наведение на стрелку или плашку «Назад к …»
   // подсвечивает всю линию (стрелку в плашку и обход) и обе карточки
@@ -546,11 +487,11 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
   function light(from) {
     if (lit === from) return;
     lit = from;
-    for (const x of svg.querySelectorAll('.lit')) x.classList.remove('lit');
+    for (const x of board.querySelectorAll('.lit')) x.classList.remove('lit');
     if (!from) return;
     const far = L.arrows.find((q) => q.kind === 'far' && q.from === from), ref = L.byId.get('ref:' + from);
     const ids = [from, far && far.id, far && far.to, ref && ref.id, ...(ref ? L.arrows.filter((q) => q.to === ref.id).map((q) => q.id) : []), ref && ref.to && 's:' + ref.to];
-    for (const i of ids) if (i) for (const x of svg.querySelectorAll(`[data-id="${CSS.escape(i)}"]:not(.far-hit):not(.hit):not(.hit-end)`)) x.classList.add('lit');
+    for (const i of ids) if (i) for (const x of board.querySelectorAll(`[data-id="${CSS.escape(i)}"]:not(.far-hit):not(.hit):not(.hit-end)`)) x.classList.add('lit');
   }
   // классы: выбрано, обведено «Показать», пройдено в тесте
   function paint() {
@@ -559,6 +500,7 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     for (const [i, g] of groups) {
       const n = L.byId.get(i), k = isCard(n) ? n.key : null;
       g.classList.toggle('sel', pick ? i === pick : !!k && k === sel);
+      if (col && i === pick) col.light(i);
       g.classList.toggle('hl', marked.includes(i));
       g.classList.toggle('vis', !!k && past.has(k));
       g.classList.toggle('cur', !!k && !!runNow && runNow.current === k);
@@ -568,20 +510,22 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
   const optOf = (a) => (a && a.optLine ? L.nodes.find((n) => !isCard(n) && n.line === a.optLine && n.scene === a.key) : null);
   const rowIn = (a) => { const n = a ? L.byId.get('s:' + a.key) : null, q = n && n.rows ? n.rows.find((r) => r.item === a.item) : null; return q ? { n, q } : null; };
   function paintRow() {
-    for (const x of svg.querySelectorAll('.row-at')) x.remove();
-    for (const x of svg.querySelectorAll('.at')) x.classList.remove('at');
+    for (const x of layer.querySelectorAll('.row-at, .at')) x.classList.remove('row-at', 'at');
     if (!rowAt) return;
-    const o = optOf(rowAt), r = o ? null : rowIn(rowAt), n = o || (r && r.n) || L.byId.get('s:' + rowAt.key);
-    if (!n) return;
-    const g = groups.get(n.id);
-    if (r) g.querySelector('.card-bg').after(s('rect', { class: 'row-at', x: 8, y: r.q.y - 1, width: n.w - 16, height: r.q.h + 2, rx: 6 }));
-    else g.classList.add('at');
+    const o = optOf(rowAt), r = o ? null : rowIn(rowAt), n = o || (r && r.n) || L.byId.get('s:' + rowAt.key), g = n && groups.get(n.id);
+    if (!g) return;
+    const row = r ? g.querySelector(`[data-row="${rowAt.item}"]`) : null;
+    if (row) row.classList.add('row-at'); else g.classList.add('at');
   }
+  // значки проверки: красный – ошибки, жёлтый – предупреждения
   function badges() {
     const of = (k) => (byScene ? byScene.get(k) || { E: 0, W: 0 } : { E: (model.cards.get(k) || { errors: 0 }).errors, W: 0 });
     for (const n of L.nodes) {
-      if (n.hides) { const l = n.hides.map(of); drawBadges(groups.get(n.id), n, { E: l.reduce((a, c) => a + c.E, 0), W: l.reduce((a, c) => a + c.W, 0) }); }
-      else if (isCard(n)) drawBadges(groups.get(n.id), n, of(n.key));
+      const g = groups.get(n.id), c = n.hides ? n.hides.map(of).reduce((a, q) => ({ E: a.E + q.E, W: a.W + q.W }), { E: 0, W: 0 }) : isCard(n) ? of(n.key) : null;
+      if (!c) continue;
+      for (const x of g.querySelectorAll('.c-err, .c-warn')) x.remove();
+      const box = g.querySelector('.c-badges') || g.querySelector('.c-box');
+      for (const [k, cls, tip] of [['E', 'c-err', TT.errors], ['W', 'c-warn', TT.warns]]) if (c[k]) box.append(h('span', { className: cls, title: tip(c[k]), text: String(c[k]) }));
     }
   }
   function show(key) {
@@ -609,7 +553,7 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
   function frame() {
     if (!box) return;
     const part = (from, len, all) => { const a = Math.min(all, Math.max(0, from)); return [a * k, Math.max(3, (Math.min(all, from + len) - a) * k)]; };
-    const [x, w] = part((view.scrollLeft - PX()) / z, view.clientWidth / z, L.width), [y, hh] = part((view.scrollTop - PY()) / z, view.clientHeight / z, L.height);
+    const [x, w] = part((view.scrollLeft - PX()) / z, wide() / z, L.width), [y, hh] = part((view.scrollTop - PY()) / z, high() / z, L.height);
     for (const [a, v] of Object.entries({ x, y, width: w, height: hh })) box.setAttribute(a, v.toFixed(1));
   }
   const jump = (e) => {
@@ -620,18 +564,15 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
   mini.addEventListener('pointerdown', (e) => { if (e.button) return; e.preventDefault(); mini.setPointerCapture(e.pointerId); jump(e); });
   mini.addEventListener('pointermove', (e) => { if (mini.hasPointerCapture(e.pointerId)) jump(e); });
 
-  // --- движение: тянуть пустое место (или средней кнопкой где угодно); щелчок по пустому месту – снять выбор
-  // тянуть можно и с карточки: сдвинули больше 4 px – это перетаскивание, щелчок по карточке не сработает
+  // --- движение схемы: тянуть пустое место (или средней кнопкой где угодно); щелчок по пустому месту – снять выбор
+  // с карточки тянется сама карточка (cardmove.js)
   let drag = null, dragged = 0;
   view.addEventListener('pointerdown', (e) => {
     const r = view.getBoundingClientRect();
     if (e.clientX - r.left >= view.clientWidth || e.clientY - r.top >= view.clientHeight) return; // полоса прокрутки
-    if (pop && pop.el.contains(e.target)) return;
-    if (pop) closePop();
-    if (pinBg && !(e.target.closest && e.target.closest('.bg-lines'))) { pinBg = null; bgLight(null); }
-    if (inl && inl.el.contains(e.target)) return; // строки поверх карточки – свои нажатия
-    if (inl) { const o = inl.onOutside; o(); if (inl) return; }
-    if (ed && ed.down(e)) return; // точка, «+», стрелка, вариант – правка, а не движение схемы
+    if (ce && ce.down(e)) return; // набирают слова, тянут строку, играет видео – свои нажатия
+    if (ed && ed.down(e)) return; // точка, «+», стрелка, номер варианта – правка, а не движение схемы
+    if (mv.down(e)) return;
     const empty = !e.target.closest('.card, .ocard');
     if (!(e.button === 1 || e.button === 0)) return;
     if (e.button === 1) e.preventDefault();
@@ -656,12 +597,32 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     view.classList.remove('panning');
     if (d.moved) dragged = Date.now();
     if (d.moved || !d.main || e.type !== 'pointerup') return;
+    if (ce && !ce.finish()) return;
     marked = [];
+    mv.clear();
+    pick = null;
     rowAt = null;
     paint();
     if (!sel) outlineAt(null);
     if (onEmpty) onEmpty();
   };
+  view.addEventListener('click', (e) => {
+    if (Date.now() - dragged < 80) return; // щелчок сразу после перетаскивания – это не щелчок
+    const g = e.target.closest && e.target.closest('.t-cards > [data-id]'), n = g && L.byId.get(g.dataset.id);
+    if (!n || (ed && ed.busy())) return;
+    act(n, e);
+  });
+  board.addEventListener('pointerover', (e) => { lightAt(e.target); if (col) { const g = e.target.closest('.t-cards > [data-id]'); col.light(g ? g.dataset.id : null); } });
+  board.addEventListener('pointerleave', () => { light(null); if (col) col.light(null); });
+  // клавиши у карточки: Enter – первая строка, у «Дальше – …» и сложенного варианта – то же, что щелчок
+  layer.addEventListener('keydown', (e) => {
+    const g = e.target, n = g.classList.contains('card') || g.classList.contains('ocard') ? L.byId.get(g.dataset.id) : null;
+    if (!n || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    if (n.folded || n.kind === 'ref') { act(n, e); return; }
+    choose(n);
+    if (ce) ce.enter(n);
+  });
   view.addEventListener('pointerup', drop);
   view.addEventListener('pointercancel', drop);
   view.addEventListener('wheel', (e) => {
@@ -670,17 +631,58 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     const r = view.getBoundingClientRect(), d = Math.max(-120, Math.min(120, e.deltaMode ? e.deltaY * 30 : e.deltaY));
     setZoom(z * Math.exp(-d * 0.0016), e.clientX - r.left, e.clientY - r.top, Math.min(MIN_Z, z));
   }, { passive: false });
-  view.addEventListener('scroll', () => { if (view.clientWidth === laidAt && view.clientHeight === tall) save(); frame(); shotsSoon(); }, { passive: true });
+  view.addEventListener('scroll', () => { if (view.clientWidth === laidAt && view.clientHeight === tall) save(); frame(); if (col) col.moved(); }, { passive: true });
 
-  if (acts) ed = treeEdit({ host, view, story, acts, get: () => ({ L, svg, z, groups }), onDragged: () => { dragged = Date.now(); } });
+  const tree = { host, view, board, layer, place, win: () => win || { w: view.clientWidth, h: view.clientHeight, host: host.clientWidth }, io: () => io, finish: () => (ce ? ce.finish() : true), get: () => ({ L, svg, top, board, z, groups, story, model }), onDragged: () => { dragged = Date.now(); }, rowTarget, dropHint, grew, choose, fold, build,
+    hand: () => hand, setHand, picked: () => pick,
+    avail: () => laidAt,
+    // тянут край карточки: новая ширина сразу на экране, запись – когда отпустят
+    tryHand(next, nid, quick) { hand = next; if (nid && groups.has(nid)) { const m = measure(L.byId.get(nid)); sizes.set(nid, m); } relay(null, quick); },
+    plusAt: (list) => { if (ed) ed.plusAt(list); },
+    menu: (nid, anchor, at2) => {
+      if (ed) { ed.menu(nid, at2 || null, anchor); return; }
+      const l = ce ? ce.cardActs(L.byId.get(nid)) : []; // только просмотр: стрелки не правят, но «Открыть подробно» есть
+      if (l.length) openMenu(anchor, [l], (a) => a.run(), at2);
+    } };
+  let io = opts.edit || null;
+  if (io) ce = cardEdit(tree, io);
+  if (acts) ed = treeEdit(Object.assign({}, tree, { acts, extra: (nid) => (ce ? ce.cardActs(L.byId.get(nid)) : []).concat(mv.acts(nid)) }));
+  mv = cardMove(tree);
+  if (media && media.url) col = bgTrack(tree, Object.assign({ edit: opts.edit || null }, media));
   build(null);
   live = { host, zoom };
   // панель открылась или закрылась, окно растянули – место другое; наблюдатель срабатывает до показа кадра
-  const watch = new ResizeObserver(() => { if (host.isConnected) { sync(); frame(); } else watch.disconnect(); });
+  const watch = new ResizeObserver(() => { if (host.isConnected) { low(); sync(); frame(); } else { watch.disconnect(); pics.disconnect(); } });
   watch.observe(view);
 
   return {
     get layout() { return L; },
+    // текст серии изменился (правка, «Шаг назад», файл на диске): те же места, перерисованы только изменившиеся карточки
+    update(o) {
+      const same = o.model === model && o.hand !== undefined && (o.hand || null) !== hand; // «Шаг назад» по карточкам: текст тот же
+      model = o.model; story = o.story;
+      paths = pathsTo(model);
+      if (o.counts !== undefined) byScene = o.counts;
+      const v = places.get(id);
+      if (v !== place) { Object.assign(place, { x: v.x, y: v.y, open: v.open, folded: v.folded || new Set() }); if (v.z !== z) z = v.z; places.set(id, place); }
+      rowAt = o.at || null;
+      if (sel && !story.scenes[sel]) sel = null;
+      if (ed) ed.use(story, o.acts || acts);
+      io = o.edit || io;
+      if (ce) ce.use(io);
+      if (o.hand !== undefined) hand = anyHand(o.hand) ? o.hand : null;
+      const wasL = L;
+      build(same ? null : (ce && ce.card()) || anchorId(), true);
+      // новая сцена – рядом со своей карточкой, а не у прежнего места той в дереве
+      const next = o.fresh && hand ? adopt(wasL, L, hand) : hand;
+      if (next !== hand) { const before = hand; hand = next; build((ce && ce.card()) || anchorId(), true); if (opts.onHand) opts.onHand(before, hand, null); }
+      if (ce) ce.rebuilt();
+    },
+    get edit() { return ce; },
+    editing: () => !!ce && ce.editing(),
+    finish: () => (ce ? ce.finish() : true),
+    cancel: () => { if (ce) ce.cancel(); },
+    close() { mv.close(); if (ce) ce.close(); if (col) col.close(); watch.disconnect(); pics.disconnect(); },
     sameAt: () => true, // дерево само следит за шириной
     counts(b) { byScene = b || null; badges(); },
     select(key) {
@@ -737,8 +739,8 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
       if (x < 0 || x + c.w * z > W) view.scrollLeft = (c.x + c.w / 2) * z + PX() - W / 2;
       save();
       frame();
-      const g = groups.get(c.id);
-      if (g) g.focus({ preventScroll: true });
+      const g = groups.get(c.id), rr = r && g ? g.querySelector(`[data-row="${a.item}"]`) : null;
+      if (g) (rr || g).focus({ preventScroll: true });
       return true;
     },
     // что видно: выбранная строка, если она на экране, иначе – верхняя строка сцены на экране → { key, item } | null
@@ -754,33 +756,5 @@ function drawTree(host, model, story, { id, onScene, onEmpty, selected, counts, 
     // R13 г: место строки под точкой окна и его линия (строки, открытые поверх карточки, тянут на другую карточку)
     rowTarget,
     dropHint,
-    // R13: место поверх карточки сцены (id) для её строк; onOutside – нажали мимо. → элемент или null
-    // keep – пункт, по словам которого щёлкнули: после settle() его строка там же на экране, где были слова
-    overlay(nid, onOutside, keep) {
-      if (inl) { inl.ro.disconnect(); inl.el.remove(); inl = null; }
-      const n = L && L.byId.get(nid);
-      if (!n) return null;
-      const el = h('div', { className: 't-inline', 'data-for': nid });
-      space.append(el);
-      const row = Number.isInteger(keep) && n.rows ? n.rows.find((q) => q.item === keep) : null;
-      inl = { id: nid, el, onOutside, keepY: row ? PY() + (n.y + row.y) * z - view.scrollTop : null, keep };
-      // поле правки открылось или закрылось – высота другая: дерево ниже двигается, карточка на месте
-      inl.ro = new ResizeObserver(() => { if (inl && inl.el === el && el.isConnected) placeInline(); });
-      inl.ro.observe(el);
-      return el;
-    },
-    settle() {
-      if (!inl) return;
-      placeInline();
-      const r = inl.keepY !== null ? inl.el.querySelector(`.pg-row[data-item="${inl.keep}"]`) : null;
-      if (r) { const vr = view.getBoundingClientRect(), y = r.getBoundingClientRect().top - vr.top; view.scrollTop += y - inl.keepY; save(); frame(); }
-      inl.keepY = null;
-    },
-    // keep – строки откроются снова (схема рисуется заново после правки): место под ними остаётся
-    closeOverlay(keep) {
-      if (!inl) return;
-      inl.ro.disconnect(); inl.el.remove(); inl = null;
-      if (place.grow && !keep) { place.grow = null; if (host.isConnected) build(null, true); }
-    },
   };
 }

@@ -3,6 +3,9 @@
 //
 //   await preview.load({ text, files, sounds, carry, votes, settings })  – первый показ и каждая правка; место остаётся.
 //     files, sounds – Map или объект «имя → адрес»; адрес – blob:, data: или от страницы редактора. Чего нет – как в прошлый раз.
+//     coming – имена файлов, которые ещё едут: вместо них спокойная серая рамка, а не имя файла.
+//     quiet – своя история читателя: звук, которого нет в sounds, молчит (как при чтении, author/read.js),
+//     а конец «Дальше ещё не написано» – тихой серой плашкой: её пишут прямо сейчас.
 //     → { ok: true, line } (line – последнее сообщение на экране) или { ok: false, error, line? } – прежняя переписка на месте.
 //   await preview.goTo(line, { quiet })  – показать сообщение этой строки. → { ok, line, exact }; exact: false – условие не пускает,
 //     рядом; quiet – место для начала: не выбрано, без рамки и вспышки
@@ -46,7 +49,7 @@ function inTurn(fn) {
 const toMap = (x) => (x instanceof Map || Object.prototype.toString.call(x) === '[object Map]' ? new Map(x) : new Map(Object.entries(x || {})));
 // Адреса даёт страница редактора – от неё и считаем (у рамки свой <base>)
 const parentBase = (() => { try { return window.parent !== window ? window.parent.document.baseURI : document.baseURI; } catch (e) { return document.baseURI; } })();
-const address = (u) => { try { return u ? new URL(u, parentBase).href : ''; } catch (e) { return ''; } };
+const address = (u) => { if (/^synth:/.test(u)) return u; try { return u ? new URL(u, parentBase).href : ''; } catch (e) { return ''; } };
 
 // адреса, которые не открылись: их таблички рисуем сразу, без мигания; список файлов сменился – пробуем снова
 const bad = new Set();
@@ -68,6 +71,24 @@ function setSettings(m, given) {
   for (const k of Object.keys(given || {})) if (Object.prototype.hasOwnProperty.call(s, k) && typeof s[k] === typeof given[k]) s[k] = given[k];
   m.settings.applySettings();
 }
+
+// Файл ещё едет – серая рамка на его месте; имя файла – только когда файла правда нет. Экран чата общий со зрителем,
+// поэтому табличку «Фото: имя» меняем здесь, до показа кадра
+let coming = new Set(), openEnd = '';
+const waitSheet = new CSSStyleSheet();
+waitSheet.replaceSync('.photo-missing.pv-wait { color: transparent !important; background: rgba(128, 128, 128, .22) !important; border-color: transparent !important; user-select: none; } .bubble.photo .photo-missing.pv-wait { height: min(85vw, 373px); }');
+document.adoptedStyleSheets = [...document.adoptedStyleSheets, waitSheet];
+waitSheet.insertRule('.endcard.pv-open, .chat.fx-dark .endcard.pv-open { padding: 4px 11px; border: 0; border-radius: 13px; background: rgba(128, 128, 128, .22); cursor: default; }');
+waitSheet.insertRule('.endcard.pv-open .end-big, .chat.fx-dark .endcard.pv-open .end-big { font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--meta); text-shadow: none; animation: none; }');
+function markWait() {
+  for (const el of root.querySelectorAll('.endcard')) el.classList.toggle('pv-open', !!openEnd && el.textContent.trim() === openEnd);
+  for (const el of root.querySelectorAll('.photo-missing')) {
+    const wait = coming.has(el.textContent.replace(/^[^:]*:\s*/, ''));
+    el.classList.toggle('pv-wait', wait);
+    if (wait) el.setAttribute('aria-hidden', 'true'); else el.removeAttribute('aria-hidden');
+  }
+}
+new MutationObserver(markWait).observe(root, { childList: true, subtree: true });
 
 // ---------- Лента ----------
 const feedEl = () => root.querySelector('.feed');
@@ -171,11 +192,17 @@ const load = (given = {}) => inTurn(async () => {
   const m = await mods;
   if (given.settings || !themed) { setSettings(m, given.settings); themed = true; } // и без настроек – тема зрителя: цвета имён и пузырей
   const g = {};
-  for (const k of ['files', 'sounds', 'carry', 'votes']) g[k] = k in given ? given[k] : cur ? cur.given[k] : undefined;
+  for (const k of ['files', 'sounds', 'carry', 'votes', 'quiet']) g[k] = k in given ? given[k] : cur ? cur.given[k] : undefined;
   if (typeof (g.votes || {}) === 'string') g.votes = m.votes.parseVotesFile(g.votes, { test: true });
+  if (given.coming) coming = new Set(given.coming);
   const text = typeof given.text === 'string' ? given.text : cur ? cur.text : '';
   const format = m.format.detectFormat(text);
-  const { story, errors } = format === 2 ? m.format.parseStory2(text) : m.parser.parseStory(text);
+  let { story, errors } = format === 2 ? m.format.parseStory2(text) : m.parser.parseStory(text);
+  if (g.quiet && !errors.length) {
+    openEnd = (await import('../author/info.js')).OPEN_END;
+    const own = await import('../author/readrun.js'), has = new Set([...toMap(g.sounds).keys()].map(m.sounds.soundName));
+    story = own.hush(own.calm(story), (n) => has.has(m.sounds.soundName(n)));
+  }
   if (errors.length || !story.sceneOrder.length) {
     const e = errors[0] || { line: 0, msg: 'В истории нет ни одной сцены' };
     return { ok: false, error: (e.line ? `Строка ${e.line}: ` : '') + e.msg, line: e.line || 0 };
@@ -197,6 +224,7 @@ const load = (given = {}) => inTurn(async () => {
   }
   await drawChat(m, run, rec, g, text, place);
   if (live) chat.live(live);
+  markWait();
   settled();
   const log = logOf(), f = log.length ? cur.run.info.get(log[log.length - 1]) : null;
   return { ok: true, line: f ? f.line : 0 };

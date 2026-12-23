@@ -16,13 +16,13 @@ const SAY_MS = 9000;      // «до этого места не дойти» – 
 // app – сетка окна; deps: onPick({ line, scene }), onKeys(событие клавиши в рамке)
 export function makeLive(app, { onPick, onKeys }) {
   let frame = null, win = null, ready = null;
-  let src = null;      // что показать: { id, text, story, why, media, sound, own, carry } – от окна
+  let src = null;      // что показать: { id, text, story, why, media, sound, own, carry, quiet } – от окна
   let shown = null;    // что показано: { id, text, files } (files – какой по счёту набор файлов)
   let line = 0;        // место, к которому пора перейти (0 – некуда)
   let on = false, busy = false, bad = false, opened = false;
   let begin = false;   // серию только открыли, места ещё не выбирали
   let typeTimer = 0;
-  let files = new Map(), sounds = new Map(), asked = new Set(), filesV = 0, filesTimer = 0, mediaRun = 0;
+  let files = new Map(), sounds = new Map(), asked = new Set(), coming = new Set(), filesV = 0, filesTimer = 0, mediaRun = 0;
 
   const wait = h('p', { className: 'live-wait', text: T.liveWait });
   const say = h('p', { className: 'live-say', role: 'status' });
@@ -85,13 +85,15 @@ export function makeLive(app, { onPick, onKeys }) {
   function fetchMedia() {
     const me = mediaRun, now = src, { list, need } = namesOf(now.story);
     const todo = list.filter((n) => !asked.has(n)).sort((a, b) => need.has(b) - need.has(a));
-    for (const n of todo) asked.add(n);
+    for (const n of todo) { asked.add(n); coming.add(n); }
     const head = [], jobs = todo.map((name) => { let done; const p = new Promise((r) => { done = r; }); if (need.has(name)) head.push(p); return { name, done }; });
     const work = async () => {
       for (let j = jobs.shift(); j; j = jobs.shift()) {
         const url = await now.media(j.name).catch(() => null);
         if (me !== mediaRun) return;
-        if (url) { files.set(j.name, url); arrived(); }
+        coming.delete(j.name);
+        if (url) files.set(j.name, url);
+        arrived(); // файла нет – тоже новость: вместо серой рамки – его имя
         j.done();
       }
     };
@@ -105,7 +107,7 @@ export function makeLive(app, { onPick, onKeys }) {
       }))).catch(() => {});
     return Promise.all(head);
   }
-  function dropFiles() { mediaRun++; files = new Map(); sounds = new Map(); asked = new Set(); noTimer(); }
+  function dropFiles() { mediaRun++; files = new Map(); sounds = new Map(); asked = new Set(); coming = new Set(); noTimer(); }
 
   // последнее из первых сообщений первой сцены (до кнопок)
   function firstLine(story) {
@@ -150,7 +152,7 @@ export function makeLive(app, { onPick, onKeys }) {
     }
     if (shown.text !== src.text || shown.files !== filesV) {
       const text = src.text, v = filesV;
-      const r = await p.load({ text, files, sounds, carry: shown.carry });
+      const r = await p.load(Object.assign({ text, files, sounds, coming: [...coming], carry: shown.carry }, src.quiet ? { quiet: true } : {}));
       if (!shown || !src || shown.id !== src.id) return;
       shown.text = text; shown.files = v;
       bad = !r.ok;

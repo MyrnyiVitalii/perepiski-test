@@ -73,3 +73,5 @@
 .pp-note { margin: 0; }
 .md-link.danger { color: #a02c20; padding-left: 0; }
 @media (max-width: 1000px) { .ns-side { display: none; } }
+/* незнакомец: главный герой не пишет ему первым */
+.pp-strange { display: flex; align-items: flex-start; gap: 9px; font-size: 14.5px; cursor: pointer; } .pp-strange input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); } .pp-strange small { display: block; font-size: 13px; color: #6a645c; }

@@ -1,6 +1,8 @@
 // Панель сцены (техзадание этапа 3, 12.1): «как в чате» и текст сцены с номерами строк; правка текста – editor/edit.js.
 // Картинки не показываются – подписи «фото: дом.jpg» (12.1). Всё – через textContent.
-import { badge, condText } from './shared/mapmodel.js';
+import { badge } from './shared/mapmodel.js';
+import { eventWords } from './shared/chatview.js';
+import { condWords as lockWords, sayCond } from './shared/condwords.js';
 import { h, clear, srcSpan } from './dom.js';
 import { T } from './texts.js';
 
@@ -33,10 +35,11 @@ function msgEl(story, n, tag) {
     n.forwarded ? h('span', { className: 'fwd', text: T.forwarded(n.forwarded) }) : null);
 }
 
+const condSay = (c, story) => sayCond(c, story) || 'условие';
 // Один пункт сцены → элемент «как в чате» (неизвестные команды – серой строкой с их типом)
 function itemEl(story, n, tag) {
   if (!n || typeof n !== 'object') return null;
-  if (n.t === 'cond') return itemEl(story, n.node, condText(n.cond));
+  if (n.t === 'cond') return itemEl(story, n.node, condSay(n.cond, story));
   const info = (text, cls) => h('div', { className: 'info ' + (cls || '') }, tag ? h('span', { className: 'if-tag', text: T.ifTag(tag) }) : null, text);
   switch (n.t) {
     case 'msg': return msgEl(story, n, tag);
@@ -50,9 +53,10 @@ function itemEl(story, n, tag) {
     case 'typing': return info(T.typing(n.sec), 'aux');
     case 'pin': return info(T.pin(n.who), 'aux');
     case 'room': return info(T.room(n.title), 'aux');
+    case 'removed': case 'returned': return info(eventWords(story, n), n.t === 'removed' ? 'dead' : 'aux');
     case 'kill': return info(T.died(n.who), 'dead');
     case 'var': { const b = badge(n); return b ? info(b.text, 'var b-' + b.tone) : null; }
-    case 'jump': return info(T.jump(n.target) + (n.cond ? ' – ' + T.ifTag(condText(n.cond)) : ''), 'jump');
+    case 'jump': return info(T.jump(n.target) + (n.cond ? ' – ' + T.ifTag(condSay(n.cond, story)) : ''), 'jump');
     case 'vote': return info(T.voteQ(n.id, n.question), 'vote');
     case 'result': return info(T.result(n.id), 'vote'); // карточка [итог v1] (движок C14)
     case 'end': return info(T.end, 'center end');
@@ -64,6 +68,7 @@ function itemEl(story, n, tag) {
           h('span', { className: 'opt-n', text: String(i + 1) }),
           h('span', { className: 'opt-l', text: o.label || o.text }),
           o.vote ? h('span', { className: 'tag', text: o.vote.canon ? T.canon : T.notCanon }) : null,
+          o.need ? h('span', { className: 'bdg b-lock', text: T.pgLock(lockWords(o.need, story), o.lock) }) : null,
           (o.effects || []).map(badge).filter(Boolean).map(badgeEl),
           (o.flags || []).length ? h('span', { className: 'bdg b-flag', text: T.remembers(o.flags.join(', ')) }) : null,
           h('span', { className: 'opt-to', text: T.jump(o.target) }))));

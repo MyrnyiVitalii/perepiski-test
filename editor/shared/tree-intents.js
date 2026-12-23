@@ -164,12 +164,13 @@ export function slotsFor(L, story, optionId) {
 }
 
 // ---------- «+» ----------
-// Места L.gaps без двойников: «+» под вариантом и «+» перед первой сценой его ветки – одно место (то, что на стрелке)
+// Места L.gaps без двойников: «+» под вариантом и «+» перед первой сценой его ветки – одно место (то, что на стрелке);
+// карточку сцены унесли от варианта (arrow) – место то же, просто стрелка длиннее
 export function plusPoints(L) {
   const all = L.gaps.map((g) => Object.assign({}, g)), between = all.filter((g) => g.kind === 'between' || g.kind === 'merge'), out = [];
   for (const g of all) {
     if (g.kind === 'branch') {
-      const twin = between.find((b) => b.from.length === 1 && b.from[0] === g.from[0] && Math.hypot(b.x - g.x, b.y - g.y) < 24);
+      const twin = between.find((b) => b.from.length === 1 && b.from[0] === g.from[0] && (b.near === undefined && b.arrow ? b.kind === 'between' : Math.hypot(b.x - g.x, b.y - g.y) < 24));
       if (twin) { twin.after = g.from[0]; continue; }
     }
     out.push(g);

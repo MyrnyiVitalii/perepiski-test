@@ -13,7 +13,7 @@ import { nameProblem, personLine, COLOR_NAMES, MAX_PEOPLE } from '../editor/shar
 import { pathOp, lostWith, nameInWords } from '../editor/shared/pathops.js';
 import { OPEN_END, NO_TITLE, isOpenEnd } from './info.js';
 import { freshLabel, isFresh, sceneEnd } from './model.js';
-import { settle, placeIn, dropGroup } from './rooms.js';
+import { settle, placeIn, dropGroup, moveGroup, keepsPaths } from './rooms.js';
 import { setTrust, shutChoices, trustOf } from './trust.js';
 import { withHidden, setStranger, insertLine, groupLine } from './heroops.js';
 import { stable } from '../editor/shared/verify.js';
@@ -62,12 +62,17 @@ export function makeEdit(text) {
     for (const o of op.list) {
       r = o.path ? pathOp(engine, r.text, o.path, OPEN_END) : o.trust ? setTrust(engine, r.text, o.trust)
         : o.op === 'people' ? withHidden(engine, r.text, (x) => runOps(engine, x, [o]), { from: o.act === 'set' ? o.who : '', to: o.name })
-          : o.stranger ? setStranger(engine, r.text, o.stranger, o.on) : o.line ? insertLine(engine, r.text, o.scene, o.after, o.line) : o.ungroup ? dropGroup(engine, r.text, o.scene, o.i)
+          : o.stranger ? setStranger(engine, r.text, o.stranger, o.on) : o.line ? insertLine(engine, r.text, o.scene, o.after, o.line) : o.ungroup ? dropGroup(engine, r.text, o.scene, o.i) : o.regroup ? moveGroup(engine, r.text, o.scene, o.i, o.to, o.after)
             : runOps(engine, r.text, [typeof o.make === 'string' ? build(r.text, o) : o]);
       if (!r.ok) return r;
     }
     // личка и общий чат: каждое старое сообщение – в том же чате, что и было
-    if (r.text !== t && (ROOMS.test(t) || ROOMS.test(r.text))) { r = settle(engine, r.text, t); if (!r.ok) return r; }
+    if (r.text !== t && (ROOMS.test(t) || ROOMS.test(r.text))) {
+      const raw = r, was = parseStory2(t).story, kept = (x) => keepsPaths(was, parseStory2(x.text).story, op.list);
+      if (!r.settled) { r = settle(engine, r.text, t); if (!r.ok) return r; }
+      // на одном из путей всё-таки уехало: может, без новых строк «[чат …]» все на местах, а нет – так не делаем
+      if (!kept(r)) { if (raw.text === r.text || !kept(raw)) return { ok: false, code: 'rooms' }; r = raw; }
+    }
     if (/^\s*нужно\s*:/im.test(r.text)) { const n = (x) => shutChoices(parseStory2(x).story).length; if (n(r.text) > n(t)) return { ok: false, code: 'allshut' }; }
     if (r.text.length > t.length && (r.text.length > MAX_LONG || (r.text.match(/\n==/g) || []).length > MAX_SCENES)) return { ok: false, code: 'long' };
     return r;
@@ -185,7 +190,8 @@ export function makeEdit(text) {
     move(row, to, mark) {
       const was = nodeAt(row);
       const place = sceneEnd(parsed().story, to.scene), after = Math.min(to.after, place ? place.after : to.after);
-      const r = go([{ op: 'moveItem', at: { scene: nameOf(row.scene), item: row.i }, expect: cur(row.scene, row.i), to: { scene: nameOf(to.scene), after }, toExpect: cur(to.scene, after) }], mark);
+      const x = was && innerNode(was), group = x && (x.t === 'removed' || x.t === 'returned');
+      const r = go([group ? { regroup: true, scene: row.scene, i: row.i, to: to.scene, after } : { op: 'moveItem', at: { scene: nameOf(row.scene), item: row.i }, expect: cur(row.scene, row.i), to: { scene: nameOf(to.scene), after }, toExpect: cur(to.scene, after) }], mark);
       return r.ok ? Object.assign(r, { at: near(to.scene, to.scene === row.scene && after > row.i ? after : after + 1, was) }) : r;
     },
 

@@ -1,6 +1,7 @@
 // Меню «…» и правой кнопки (K4, первая часть; правила экранов 3–4, макет 07A): группы с линиями между ними,
 // справа – клавиша или «›» (подменю). Стрелки, Enter, Esc; после меню фокус возвращается на строку.
 // Подменю и вопрос «Время» открываются в том же окошке, «‹ Назад» – обратно. Всё – через textContent.
+import { w as our } from './shared/words.js';
 import { h, clear } from './dom.js';
 
 let current = null;
@@ -67,7 +68,7 @@ export function openMenu(anchor, groups, run, at) {
     const err = h('span', { className: 'mn-err', role: 'status' });
     const ok = () => {
       const op = a.ask.make(field.value);
-      if (op && op.error) { err.textContent = op.error; field.focus(); return; }
+      if (op && op.error) { err.textContent = our(op.error); field.focus(); return; }
       const r = run({ act: a.act, op });
       if (r && r.ok === false) { err.textContent = r.msg || ''; field.focus(); return; }
       close();

@@ -9,6 +9,7 @@ import { T } from './texts.js';
 import { colorOf, lockEl } from './scene.js';
 import { openMenu, closeMenu, openGrid } from './menu.js';
 import { formCard } from './form.js';
+import { soundFrom } from './pop.js';
 import { rowActions, findAct, addOp, rowOps, placeOk, wrapLike, lastWriter } from './shared/rowacts.js';
 import { addKinds, addById, formOf, nodeFrom, valuesOf } from './shared/addkinds.js';
 import { condFields, condValues, condOf } from './optcard.js';
@@ -60,7 +61,7 @@ export function drawPage(host, p) {
     h('h2', { className: 'pg-name', text: info.name }),
     h('span', { className: 'pg-count', text: T.pgCount(info.index, info.total) }),
     h('span', { className: 'pg-gap' }),
-    h('button', { className: 'pg-text', type: 'button', 'data-act': 'pg-text', onClick: () => p.onText(), text: T.pgAsText }),
+    p.onText ? h('button', { className: 'pg-text', type: 'button', 'data-act': 'pg-text', onClick: () => p.onText(), text: T.pgAsText }) : null,
     p.onRead ? h('button', { className: 'pg-read', type: 'button', 'data-act': 'pg-read', onClick: () => p.onRead(), text: T.pgRead }) : null);
   host.append(head);
   let lockBox = null;
@@ -211,6 +212,12 @@ export function drawPage(host, p) {
     openGrid(btn, after < 0 ? T.pgAddFirst : prev ? T.pgAddAfter(prev) : T.pgAddHere, kinds, (e) => (e.id === 'own' ? p.onOwn({ after }) : openForm(e.id, { after })), () => sl.classList.remove('on'));
   }
 
+  // форма, в которой уже набрали слова, – «Не сохранено», как и у сообщения
+  function typedForm(o) {
+    const f = formCard(o);
+    f.el.addEventListener('input', (e) => { if (p.words && e.target.matches('textarea, input[type="text"]')) p.words(true); });
+    return f;
+  }
   // Карточка новой строки (at.after) или «Заменить на другое» (at.i): поля вида, «Готово» – одна правка ядра
   function openForm(id, at) {
     if (dead) return;
@@ -239,7 +246,7 @@ export function drawPage(host, p) {
       if (sl) sl.classList.remove('on');
       if (set) { clear(row).append(...kids); row.classList.remove('pg-forming'); } else row.remove();
     };
-    const f = formCard({
+    const f = typedForm({
       title: set ? T.pgReplaceTo(kind.label) : kind.label, values: was,
       fields: (v) => formOf(id, story, assets || {}, v),
       done: (v) => {
@@ -253,7 +260,7 @@ export function drawPage(host, p) {
       cancel: () => { close(); focusRow(set ? at.i : at.after); },
       play: (what, value, btn) => playUrl(what === 'sound' ? p.sound(value) : p.media(value), btn),
       // K8: звук, картинка, видео, голосовое – и свой файл с компьютера (то же место)
-      extra: p.onOwn && ['media', 'audio', 'sound'].includes(id) ? { label: MT.formOwn, act: 'pg-own', run: () => { close(); p.onOwn(set ? { i: at.i } : { after: at.after }); } } : null,
+      extra: p.onOwn && ['media', 'audio', 'sound'].includes(id) ? { label: MT.formOwn, act: 'pg-own', run: () => { close(); p.onOwn(set ? { i: at.i } : { after: at.after }, { media: 'picture', audio: 'voice', sound: 'sound' }[id]); } } : null,
     });
     if (set) { clear(row).append(f.el); row.classList.add('pg-forming'); } else row.append(f.el);
     open = { row, card: f.el, done: () => f.done(), close };
@@ -273,11 +280,11 @@ export function drawPage(host, p) {
       open = null;
       clear(row).append(...kids); row.classList.remove('pg-forming');
     };
-    const f = formCard({
+    const f = typedForm({
       title: OT.condTitle, values: start.values,
       fields: (v) => condFields(story, v),
       done: (v) => {
-        const x = condOf(story, v);
+        const x = condOf(story, v, c.cond);
         if (x.error) return { ok: false, msg: x.error };
         // единственный выход сцены: не выполнится – история провалится дальше по файлу; сказать до правки, «Готово» ещё раз – ставим
         const ft = c.jump && !c.cond ? fallThrough(story, key, c.i) : null, sig = JSON.stringify(x.cond);
@@ -308,7 +315,7 @@ export function drawPage(host, p) {
       btn.disabled = false;
       if (dead || !btn.isConnected) return;
       if (!url) { if (p.onNote) p.onNote(T.pgNoSound); return; }
-      const audio = new Audio(url);
+      const audio = soundFrom(url);
       player = { audio, btn };
       btn.classList.add('on');
       btn.textContent = '■';
@@ -504,6 +511,7 @@ export function drawPage(host, p) {
       case 'line': wrap.append(h('span', { className: 'pg-line' },
         row.sound && p.sound ? playBtn(() => p.sound(row.sound)) : h('span', { className: 'pg-ic', 'aria-hidden': 'true', text: ICON[row.icon] || '•' }), words('', row.text))); break;
       case 'dead': wrap.append(words('pg-dead', row.text)); break;
+      case 'group': wrap.append(words('pg-group' + (row.out ? '' : ' in'), row.text)); break;
       case 'jump': wrap.append(words('pg-jump', '→ ' + row.text)); break;
       case 'end': wrap.append(words('pg-end', row.text)); break;
       case 'vote': wrap.append(words('pg-vote-line', row.text)); break;
@@ -607,6 +615,7 @@ export function drawPage(host, p) {
       opt.append(h('span', { className: 'pg-opt-n', text: String(o.n) }), h('div', { className: 'pg-opt-body' },
         locked ? label : editable(label, { row, op: { at: Object.assign({ opt: o.n - 1, part: 'label' }, at) }, words: o.label, title: T.pgEditLabel(o.n), multi: false }),
         sentEl(row, o, at, locked),
+        o.lock ? h('span', { className: 'pg-opt-lock', text: T.pgLock(o.lock.text, o.lock.words) }) : null,
         h('span', { className: 'pg-opt-to', text: T.pgLeads(o.targetName) }),
         o.changes.length ? h('span', { className: 'pg-opt-ch', text: T.pgChanges(o.changes.join(', ')) }) : null,
         o.remember.length ? h('span', { className: 'pg-opt-ch', text: T.pgRemember(o.remember.join(', ')) }) : null));
@@ -630,7 +639,8 @@ export function drawPage(host, p) {
   return {
     editing: () => !!open,
     finish,
-    close() { dead = true; closeMenu(); endDrag(); stopPlayer(); },
+    cancel: () => { if (open) open.close(); },
+    close() { dead = true; if (open && p.words) p.words(false); closeMenu(); endDrag(); stopPlayer(); },
     // R13: «Заменить» (тот же вид – выбрать другое из списка) и «Убрать» с дерева – те же действия строки, что в меню «…»
     runAct(i, name) {
       const w = chat.querySelector(`.pg-row[data-item="${i}"]`);

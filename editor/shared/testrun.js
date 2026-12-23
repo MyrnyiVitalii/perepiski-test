@@ -15,6 +15,8 @@ export const ACTION_MS = 2000; // одно действие в окне (кно�
 export class TestTimeout extends Error {
   constructor() { super('слишком долго – похоже на круг'); this.name = 'TestTimeout'; }
 }
+// По дороге «Тест отсюда» – кнопка, закрытая замком
+class ShutButton extends Error {}
 // Срок одного действия – общий для всей цепочки (прошлые серии → «Тест отсюда»); check() – исключение, когда вышел
 export function deadline(ms = ACTION_MS) {
   const until = Date.now() + ms;
@@ -79,6 +81,9 @@ export function diffState(story, a, b) {
     const x = own(a.flags, f) && !!a.flags[f], y = own(b.flags, f) && !!b.flags[f];
     if (x !== y) out.push({ kind: 'flag', name: f, on: y });
   }
+  // план 16: удалили из общего чата или вернули; незнакомец написал – теперь знакомы
+  if ((a.removed || '') !== (b.removed || '')) out.push({ kind: 'group', who: b.removed || '', out: !!b.removed });
+  for (const n of Object.keys(b.met || {})) if (!own(a.met, n)) out.push({ kind: 'met', who: n });
   return out;
 }
 
@@ -106,6 +111,7 @@ export function createTest(api, story, carry = null, shared = null) {
   let meta = new WeakMap();  // строка ленты → { scene, effects, sounds, transition, after, time }
   let last = null;           // что изменил последний шаг (null – ещё не было)
   let scene = '';
+  let strict = false;        // «Тест отсюда»: закрытую кнопку не нажимаем – ищем дорогу, которой пройдёт и зритель
 
   // шаг движка с пометками: номер шага на снимке отката, сцены, эффекты и звуки
   function wrap(name) {
@@ -115,6 +121,7 @@ export function createTest(api, story, carry = null, shared = null) {
       const from = runner.state.scene, top = runner.snapshots[runner.snapshots.length - 1];
       let ctx;
       limit.check();
+      if (strict && name === 'choose' && runner.locks()[args[0]]) throw new ShutButton();
       try { ctx = base.apply(runner, args); }
       catch (e) {
         // шаг упал на середине – возвращаем место до него (снимок уже сделан), иначе ход остаётся поломанным
@@ -142,7 +149,7 @@ export function createTest(api, story, carry = null, shared = null) {
     wrap('step'); wrap('choose');
     enter(runner.state.scene, 0);
   }
-  const snap = () => ({ vars: copy(runner.state.vars), chars: copy(runner.state.chars), flags: copy(runner.state.flags) });
+  const snap = () => ({ vars: copy(runner.state.vars), chars: copy(runner.state.chars), flags: copy(runner.state.flags), removed: runner.state.removed || '', met: copy(runner.state.met || {}) });
   // действие: свой срок (если нет общего) и что оно изменило – и тогда, когда ход упал на полпути
   const change = (fn) => {
     limit = shared || deadline();
@@ -196,20 +203,24 @@ export function createTest(api, story, carry = null, shared = null) {
       });
       return r;
     },
-    choose(i) {
+    // закрытую замком кнопку зритель не нажмёт; force – автор открыл её в тесте сам
+    choose(i, force = false) {
       const ch = runner.currentChoice();
-      if (!ch || !ch.options[i]) return false;
-      return !!change(() => runner.choose(i));
+      if (!ch || !ch.options[i] || (!force && runner.locks(ch)[i])) return false;
+      return !!change(() => runner.choose(i, undefined, force));
     },
+    // причина на каждой кнопке, как у зрителя; '' – открыта
+    locks: () => runner.locks(),
     back: () => back(() => runner.backOne()),
     backChoice: () => back(() => runner.backChoice()),
     // «Тест отсюда»: → 'ok' | 'none' (на схеме нет пути) | 'blocked' (пути есть, но их закрывают условия «если …»)
-    // | 'crash' (на каждом пути ход упал). until – срок действия, начатого раньше (прошлые серии); срок вышел –
+    // | 'forced' (зрителю сюда не попасть: по дороге закрытая кнопка – тест её открыл) | 'crash' (на каждом пути ход упал). until – срок действия, начатого раньше (прошлые серии); срок вышел –
     // TestTimeout, прогон при этом с начала
     goTo(target, until = null) {
       limit = shared || until || deadline();
-      let tries = 0, crashed = 0;
+      let tries = 0, crashed = 0, shut = 0;
       try {
+        for (strict = true; ; strict = false) {
         for (const p of pathsTo(story, target, limit)) {
           if (tries++ >= MAX_TRIES) { tries--; break; }
           fresh();
@@ -220,12 +231,16 @@ export function createTest(api, story, carry = null, shared = null) {
             }
           } catch (e) {
             if (e instanceof TestTimeout) throw e;
+            if (e instanceof ShutButton) { shut++; continue; }
             crashed++; // этот путь упал – другой может дойти
             continue;
           }
-          if (visited.has(target)) { last = null; return 'ok'; }
+          if (visited.has(target)) { last = null; return strict ? 'ok' : 'forced'; }
         }
-      } catch (e) { fresh(); throw e; }
+        if (!strict || !shut) break;
+        tries = 0; crashed = 0;
+        }
+      } catch (e) { fresh(); throw e; } finally { strict = false; }
       fresh();
       return !tries ? 'none' : crashed === tries ? 'crash' : 'blocked';
     },
@@ -248,6 +263,23 @@ export function createTest(api, story, carry = null, shared = null) {
       if (!t.flags().includes(name)) return false;
       if (on) runner.state.flags[name] = true; else delete runner.state.flags[name];
       manual.push({ key: 'flag:' + name, no: clock + 0.5 });
+      return true;
+    },
+    // вне общего чата: who – кто удалил, '' – снова в чате
+    setRemoved(who) {
+      if (!story.isGroup || (runner.state.removed || '') === who || (who && !own(runner.state.chars, who) && !own(story.characters, who))) return false;
+      if (who) { runner.state.removed = who; runner.state.room = null; } else delete runner.state.removed;
+      manual.push({ key: 'group', no: clock + 0.5 });
+      return true;
+    },
+    // незнакомцы серии: [{ who, met }]; setMet – уже написал или ещё нет
+    strangers: () => Object.keys(story.characters || {}).filter((n) => story.characters[n].stranger).map((who) => ({ who, met: runner.knows(who) })),
+    setMet(who, on) {
+      if (!t.strangers().some((x) => x.who === who && x.met !== !!on)) return false;
+      const met = Object.assign(Object.create(null), runner.state.met || {});
+      if (on) met[who] = true; else delete met[who];
+      if (Object.keys(met).length) runner.state.met = met; else delete runner.state.met;
+      manual.push({ key: 'met:' + who, no: clock + 0.5 });
       return true;
     },
     // объявленные флаги серии и пришедшие из прошлой
@@ -280,9 +312,10 @@ export function defaultCarry(api, story, carry = null, limit = null) {
     if (r === 'end' || t.choice.vote || t.voteReached()) return t.carryOut();
     const ch = t.choice;
     const key = (k) => ch.line + ':' + k;
+    const shut = t.locks(); // закрытую кнопку зритель не нажмёт
     let pick = ch.options.findIndex((o) => o.vote && o.vote.canon);
-    if (pick < 0) pick = ch.options.findIndex((o, k) => !used.has(key(k)));
-    if (pick < 0) pick = 0;
+    if (pick < 0) pick = ch.options.findIndex((o, k) => !shut[k] && !used.has(key(k)));
+    if (pick < 0) pick = Math.max(0, shut.findIndex((x) => !x));
     used.add(key(pick));
     if (!t.choose(pick)) return null;
   }

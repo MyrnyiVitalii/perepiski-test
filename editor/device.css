@@ -1,0 +1,16 @@
+/* Своя история на компьютере (editor/device.js): левая колонка, название, полоса «открыта ещё раз». Остальное – общие стили дерева */
+.own-tree #engine, .own-tree #foot { display: none; }
+.series .own-list { margin: 6px 0 14px; }
+.own-act { min-height: 36px; }
+.own-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; min-width: 0; }
+.own-name h2 { overflow-wrap: anywhere; }
+.own-name .ns-in { width: min(420px, 60vw); font-size: 18px; }
+.top-state.bad { color: #b02a2a; }
+.own-bar-t { font-weight: 650; font-size: 16px; }
+.own-tree [data-act="map-kind"] { display: none; } /* прежняя схема – только в помощнике */
+/* ещё не дописано – спокойно, серым: это не ошибка */
+.pr-open h4 { color: #6a645c; }
+.pr-open .pr-item { border-left-color: #cfc8bb; }
+.own-tree .t-cards > .k-end.is-open { border: 1px dashed #b8b1a4; }
+.own-tree .is-open .c-nt { font-weight: 600; color: #6a645c; }
+.own-tree .is-open .c-nw { color: #6a645c; }

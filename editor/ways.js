@@ -1,11 +1,10 @@
-// J2б: переключатель «Переписка | Редактор | Рядом» вверху открытой серии. Выбор помнится на этом устройстве (одно слово
-// в localStorage); «Рядом» – только в широком окне: сузили – показываем «Редактор», снова широко – опять «Рядом».
+// J2б: переключатель «Переписка | Редактор | Рядом» вверху открытой серии. Выбор помнит помощник (keep.js);
+// «Рядом» – только в широком окне: сузили – показываем «Редактор», снова широко – опять «Рядом».
 // Что показать на самом деле (тест, экран «Звуки и картинки») решает окно – main.js, здесь только кнопки.
 import { h } from './dom.js';
 import { s } from './svg.js';
 import { T } from './texts.js';
 
-const KEY = 'editor-way';
 export const WAYS = ['chat', 'edit', 'both'];
 const WIDE = '(min-width: 1200px)';
 const ICONS = {
@@ -14,11 +13,9 @@ const ICONS = {
   both: 'M3,3 H13 Q14,3 14,4 V12 Q14,13 13,13 H3 Q2,13 2,12 V4 Q2,3 3,3 Z M9.4,3 V13',
 };
 
-const read = () => { try { const v = localStorage.getItem(KEY); return WAYS.includes(v) ? v : 'both'; } catch { return 'both'; } };
-
-// onPick(way) – нажали кнопку; onWidth() – окно стало широким или узким
-export function makeWays({ onPick, onWidth }) {
-  let want = read();
+// first – что было выбрано в прошлый раз; onSet(way) – запомнить; onPick(way) – нажали кнопку; onWidth() – окно стало широким или узким
+export function makeWays({ first, onSet, onPick, onWidth }) {
+  let want = WAYS.includes(first) ? first : 'both';
   const mq = window.matchMedia(WIDE);
   const btn = (w) => {
     const b = h('button', { className: 'way', type: 'button', role: 'radio', 'data-way': w, title: T.wayTip[w], 'aria-checked': 'false', onClick: () => onPick(w) },
@@ -45,7 +42,7 @@ export function makeWays({ onPick, onWidth }) {
     get wide() { return mq.matches; },
     // что выбрано, с поправкой на ширину окна
     get way() { return want === 'both' && !mq.matches ? 'edit' : want; },
-    set(w) { want = w; try { localStorage.setItem(KEY, w); } catch { /* запомним до закрытия окна */ } },
+    set(w) { want = w; onSet(w); },
     // on – серия открыта; now – что на экране
     paint(on, now) {
       el.hidden = !on;

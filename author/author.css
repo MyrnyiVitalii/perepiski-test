@@ -332,8 +332,6 @@
 /* чтение: настоящий чат под полосой «Переписка / Редактор» */
 .o-chat { flex: 1; min-height: 0; position: relative; }
 .o-chat:not(.solo) { --safe-top: 0px; }
-.o-chat.solo .top { height: auto; min-height: calc(56px + var(--safe-top)); padding-bottom: 3px; }
-.o-chat.solo .top-sub { white-space: normal; line-height: 1.2; } /* «вымышленная история, 3 участника» – целиком */
 .o-rec .o-warnline + .o-btn { margin-top: 14px; }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -343,6 +341,7 @@
   @keyframes o-pop { from { transform: translateY(10px) scale(.97); } }
 }
 @media (max-width: 350px) {
+  .o-chat.solo .heroes-btn { display: none; } /* «вымышленная история» – целиком; герои открываются нажатием на имя */
   .o-ways { padding: 0 9px; }
   .own .o-acts button { font-size: .8125rem; }
 }

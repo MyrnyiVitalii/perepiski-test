@@ -7,6 +7,8 @@ import { db } from './storage.js';
 import { isUiSound, SOUND_LIMITS, SOUND_MAX_BYTES } from './storysounds.js';
 
 let ac = null, master = null, noiseBuf = null;
+// Страница редактора лежит в папке editor/ – общие звуки на уровень выше; у остальных страниц адрес как был
+const UP = typeof document !== 'undefined' && /\/editor\/[^/?#]*([?#]|$)/.test(document.baseURI || '') ? '../' : '';
 // Поле объекта по имени звука – только своё: [звук constructor], «Звуки: __proto__» – как неизвестный звук (тишина)
 const own = (o, k) => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
 const customBuffers = new Map();
@@ -357,7 +359,7 @@ async function fileBuffer(name) {
     if (fewOwn) while (ownLoaded.size > FEW_SOUNDS) { const u = ownLoaded.values().next().value; ownLoaded.delete(u); fileBuffers.delete(u); }
     return own;
   }
-  const load = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+  const load = (u) => fetch(UP + u).then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .then((b) => new Promise((res, rej) => ac.decodeAudioData(b, res, rej)));
   // не загрузился телефонный вариант – берём оригинал; не загрузился и он – не запоминаем провал, попробуем в следующий раз
   const p = load(url).catch(() => (url !== fallback ? load(fallback) : Promise.reject()))

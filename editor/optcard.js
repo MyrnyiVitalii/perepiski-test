@@ -7,7 +7,12 @@ import { h, clear } from './dom.js';
 import { OT } from './opt-texts.js';
 import { colorOf, lockEl } from './scene.js';
 import { flagFromLabel } from './shared/optionops.js';
-import { PART_KINDS, HOW, condFromParts, partsOfCond, nameOf } from './shared/condwords.js';
+import { whyNot } from '../js/narrative/rules.js';
+import { CT } from './card-texts.js';
+import { lockWho } from './cards.js';
+import { lockAt } from './shared/treecards.js';
+import { autoWords, condOfLock, freshLock, lockScales, scaleOf } from './shared/locks.js';
+import { PART_KINDS, HOW, HOW_MOST, condFromParts, partsOfCond, nameOf } from './shared/condwords.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const plain = (s) => String(s == null ? '' : s).replace(/_/g, ' ');
@@ -159,6 +164,9 @@ export function drawChoice(host, p) {
     const why = () => (p.mode === 'words' ? h('p', { className: 'oc-small oc-why', 'data-act': 'oc-why', text: OT.releasedField }) : null);
     card.append(sec(OT.changes, ...rows, why()));
 
+    const lock = lockPart(v, i, more, w, base, err);
+    if (lock) card.append(sec(CT.lock, ...lock, v.need ? why() : null));
+
     // ---- только после этой кнопки ----
     const br = v.branch.map((b) => h('div', { className: 'oc-line' },
       h('span', { className: 'oc-bubble' }, h('span', { className: 'oc-who', text: b.who }), h('span', { text: b.text })),
@@ -185,6 +193,34 @@ export function drawChoice(host, p) {
     return card;
   }
 
+  // ---- замок (план 16): те же правки, что на карточке схемы ----
+  function lockPart(v, i, more, w, base, err) {
+    const ch = story.scenes[key].items[p.item], o = ch && ch.options ? ch.options[i] : null;
+    if (!o || o.vote || (!v.need && (!more || v.can.call))) return null;
+    const set = (part) => doOp(base('lock', { need: part ? condOfLock(part) : null }), err);
+    if (!v.need) return [addLink('oc-lock-add', CT.lockAdd, () => { const f = freshLock(story, key, p.item); if (f) set(f); else err.textContent = CT.lockNobody; })];
+    const l = lockAt(story, key, p.item, o), q = l.part, rows = [], drop = more ? xBtn('oc-lock-x', () => set(null)) : null;
+    if (q) {
+      const d = scaleOf(story, q.var), most = q.how === 'atMost', lo = d.min + (most ? 0 : 1), hi = d.max - (most ? 1 : 0), fit = (x) => Math.max(lo, Math.min(hi, x));
+      const who = h('select', { className: 'oc-pick', 'data-act': 'oc-lock-who', 'aria-label': CT.lockWho });
+      lockScales(story).forEach((x) => x.heroes.forEach((n) => { const y = h('option', { text: lockWho({ var: x.var, who: n }) }); y.value = JSON.stringify([x.var, n]); who.append(y); }));
+      who.value = JSON.stringify([q.var, q.who]); who.disabled = !more;
+      who.addEventListener('change', () => { const [name, n] = JSON.parse(who.value), e = scaleOf(story, name); set(Object.assign({}, q, { var: name, who: n, value: Math.max(e.min + (most ? 0 : 1), Math.min(e.max - (most ? 1 : 0), q.value)) })); });
+      const how = h('select', { className: 'oc-pick', 'data-act': 'oc-lock-how', 'aria-label': CT.lockHow });
+      for (const [x, t] of [['atLeast', CT.atLeast], ['atMost', CT.atMost]]) { const y = h('option', { text: t }); y.value = x; how.append(y); }
+      how.value = q.how; how.disabled = !more;
+      how.addEventListener('change', () => set(Object.assign({}, q, { how: how.value, value: how.value === 'atMost' ? Math.min(d.max - 1, q.value) : Math.max(d.min + 1, q.value) })));
+      rows.push(h('div', { className: 'oc-fx' }, who, how, h('span', { className: 'oc-step' },
+        stepBtn('−', OT.minus, more && q.value > lo, () => set(Object.assign({}, q, { value: fit(q.value - 1) })), 'oc-lock-minus'), h('span', { className: 'oc-step-v', 'data-act': 'oc-lock-v', text: String(q.value) }),
+        stepBtn('+', OT.plus, more && q.value < hi, () => set(Object.assign({}, q, { value: fit(q.value + 1) })), 'oc-lock-plus')), h('span', { className: 'pg-gap' }), drop));
+    } else rows.push(h('div', { className: 'oc-fx', title: CT.lockHard }, h('span', { text: l.text }), h('span', { className: 'pg-gap' }), drop));
+    rows.push(h('div', { className: 'oc-line' }, h('span', { className: 'oc-small', text: CT.lockSee + ' ' }),
+      field(h('span', { className: 'oc-desc', text: v.lock || autoWords(story, v.need, whyNot) || CT.phLock }), w, { title: CT.phLock, value: v.lock, make: (t) => base('why', { text: t }), err, act: 'oc-lock-words' })));
+    if (l.hint && l.hint.text) rows.push(h('p', { className: 'oc-small' + (l.hint.warn ? ' oc-lwarn' : ''), text: l.hint.text }));
+    if (l.shut) rows.push(h('p', { className: 'oc-small oc-lwarn', text: CT.lockShut }));
+    return rows;
+  }
+
   // ---- поле на месте: щелчок – поле, Enter / «Готово» – правка, Esc / «Как было» – ничего ----
   function field(el, can, o) {
     if (!can) return el;
@@ -207,7 +243,7 @@ export function drawChoice(host, p) {
     const box = h('span', { className: 'oc-field' }, input,
       h('button', { className: 'tb', type: 'button', 'data-act': 'oc-cancel', text: OT.cancel, onClick: () => close() }),
       h('button', { className: 'tb main', type: 'button', 'data-act': 'oc-done', text: OT.done, onClick: () => done() }));
-    const close = () => { if (!open || open.box !== box) return; box.replaceWith(el); open = null; if (!fresh) el.focus({ preventScroll: true }); };
+    const close = () => { if (!open || open.box !== box) return; box.replaceWith(el); open = null; if (p.words) p.words(false); if (!fresh) el.focus({ preventScroll: true }); };
     const done = () => {
       const t = input.value.replace(/\s+/g, ' ').trim();
       if (t === o.value.trim()) { close(); return true; }
@@ -224,7 +260,7 @@ export function drawChoice(host, p) {
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); done(); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     });
-    input.addEventListener('input', () => { if (o.err) o.err.textContent = ''; });
+    input.addEventListener('input', () => { if (o.err) o.err.textContent = ''; if (p.words) p.words(input.value !== o.value); });
     el.replaceWith(box);
     open = { box, done, close };
     input.focus();
@@ -297,7 +333,7 @@ export function drawChoice(host, p) {
     const box = h('div', { className: 'oc-field oc-branch-form' }, pick, input,
       h('button', { className: 'tb', type: 'button', 'data-act': 'oc-cancel', text: OT.cancel, onClick: () => close() }),
       h('button', { className: 'tb main', type: 'button', 'data-act': 'oc-done', text: OT.done, onClick: () => done() }));
-    const close = () => { if (!open || open.box !== box) return; box.replaceWith(btn); open = null; btn.focus({ preventScroll: true }); };
+    const close = () => { if (!open || open.box !== box) return; box.replaceWith(btn); open = null; if (p.words) p.words(false); btn.focus({ preventScroll: true }); };
     const done = () => {
       const t = input.value.replace(/\s+/g, ' ').trim();
       if (!t) { close(); return true; }
@@ -313,6 +349,7 @@ export function drawChoice(host, p) {
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); done(); }
       else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
     });
+    input.addEventListener('input', () => { if (p.words) p.words(!!input.value.trim()); });
     btn.replaceWith(box);
     open = { box, done, close };
     input.focus();
@@ -386,7 +423,7 @@ export function drawChoice(host, p) {
   return {
     editing: () => !!open,
     finish,
-    close() { dead = true; closeMenu(); },
+    close() { dead = true; if (open && p.words) p.words(false); closeMenu(); },
   };
 }
 
@@ -426,14 +463,14 @@ export function condFields(story, values) {
       out.push({ name: 'var' + k, type: 'pick', label: OT.condNum, options: vars.map((x) => [x, plain(x)]), value: name, reform: true });
       const hs = varHeroes(story, name);
       if (hs.length) out.push({ name: 'who' + k, type: 'pick', label: OT.condWho, options: hs.map((x) => [x, x]), value: hs.includes(values['who' + k]) ? values['who' + k] : hs[0] });
-      out.push({ name: 'how' + k, type: 'pick', label: OT.condHow, options: HOW.map(([a, b]) => [a, b]), value: values['how' + k] || 'atLeast' });
+      out.push({ name: 'how' + k, type: 'pick', label: OT.condHow, options: values['how' + k] === 'atMost' ? HOW.concat([HOW_MOST]) : HOW, value: values['how' + k] || 'atLeast' });
       out.push({ name: 'value' + k, type: 'line', label: OT.condValue, value: values['value' + k] || '3', hint: '3' });
     } else out.push({ name: 'name' + k, type: 'pick', label: OT.condName, options: flags.map((x) => [x, plain(x)]), value: values['name' + k] || flags[0] || '', empty: OT.condNoNames });
   }
   return out;
 }
-// значения формы → условие движка или { error }
-export function condOf(story, values) {
+// значения формы → условие движка или { error }; was – условие, которое меняют
+export function condOf(story, values, was = null) {
   const parts = [];
   for (let k = 0; k < 3; k++) {
     const kind = values['kind' + k] || (k ? '' : 'alive');
@@ -450,6 +487,6 @@ export function condOf(story, values) {
       parts.push({ kind, name: values['name' + k] });
     }
   }
-  const cond = condFromParts(parts);
+  const cond = condFromParts(parts, was);
   return cond ? { cond } : { error: OT.condEmpty };
 }

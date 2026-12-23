@@ -25,8 +25,8 @@ export async function handOver(f, always = true) {
 }
 export async function saveCopy(f) {
   if (!f) { toast(T.copyFail); return false; }
-  if (f.heavy) { toast(T.copyHeavy); return false; }
+  if (f.heavy) { toast(f.heavy === 'one' ? T.sendHeavy : T.copyHeavy); return false; }
   const r = await handOver(f, false), big = new Blob([f.text]).size > WARN_FILE;
-  if (r !== 'stop') toast(!r ? T.copyFail : big ? T.copyBig : r === 'shared' ? T.copyShared : T.copyDone);
+  if (r !== 'stop') toast(!r ? T.copyFail : f.lost ? T.copyLost(f.lost) : big ? T.copyBig : r === 'shared' ? T.copyShared : T.copyDone);
   return r === 'shared' || r === 'saved';
 }

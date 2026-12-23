@@ -7,6 +7,7 @@ import { sceneSpans, itemSpans } from '../editor/shared/markup.js';
 import { innerNode } from '../editor/shared/kinds.js';
 import { exitsOf } from '../editor/shared/mapmodel.js';
 import { stable } from '../editor/shared/verify.js';
+import { samePaths } from '../editor/shared/chatflow.js';
 
 const has = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
 const isRoom = (n) => !!n && n.t === 'room';
@@ -121,33 +122,64 @@ const roomLine = (r) => `[чат ${r || 'группа'}]`;
 // Каждая сцена – в том же чате, что и раньше. before – текст до правки. Сначала убираем лишние строки «[чат …]» (две
 // подряд, тот же чат ещё раз), потом там, где пути пришли из разных чатов, ставим «[чат …]» первой строкой
 export function settle(engine, text, before) {
+  const r = keepRooms(engine, text, before);
+  return r.ok ? tidy(engine, r.text) : r;
+}
+// То же, но лишние строки остаются. line – номер строки, за которым следим: перед ней могли встать новые
+function keepRooms(engine, text, before, line = 0) {
   const was = engine.parseStory2(before).story, starts0 = placeStarts(was), old = new Map([...starts0].map(([k, l]) => [k, roomsOf(l)])), rows0 = groupRows(was, starts0);
-  let t = text;
+  let t = text, at = 0, seat = line;
   for (let turn = 0; turn < 60; turn++) {
     const st = engine.parseStory2(t).story, places = placeStarts(st), now = new Map([...places].map(([k, l]) => [k, roomsOf(l)]));
     let k = null, want = '';
     for (const [key, list] of now) {
       const o = old.get(key), w = o && o.length === 1 ? o[0] : list[0];
       if (list.length === 1 && list[0] === w) continue;
-      if (o && o.length > 1) continue; // и раньше зависело от пути – не наше дело
+      if (!o || o.length > 1) continue; // и раньше зависело от пути (или это новая сцена под новым выбором) – не наше дело
       if (leads(st, key, places.get(key))) continue;
       k = key; want = w; break;
     }
     // «удалили» или «вернули» теперь срабатывает иначе – то, что под ней, остаётся в прежнем чате
-    const g = k ? null : shifted(rows0, groupRows(st, places)).find((x) => !isRoom(st.scenes[x.k].items[x.i + 1]));
+    const g = k ? null : shifted(was, rows0, st, groupRows(st, places)).find((x) => !isRoom(st.scenes[x.k].items[x.i + 1]));
     if (!k && !g) break;
-    const r = lineEdit(engine, t, (doc, story, items, E) => { if (k) E.put(items(k).headEnd - 1, roomLine(want)); else E.put(items(g.k).items[g.i].end - 1, roomLine(g.want)); });
+    const r = lineEdit(engine, t, (doc, story, items, E) => { at = (k ? items(k).headEnd : items(g.k).items[g.i].end) - 1; E.put(at, roomLine(k ? want : g.want)); });
     if (!r.ok) return r;
     t = r.text;
+    if (at < seat) seat++;
   }
-  return tidy(engine, t);
+  return { ok: true, text: t, line: seat };
 }
-// Строки о группе, после которых чат стал другим: пары ищем по порядку и по соседям – одна-две строки могли появиться или уйти
-function shifted(a, b) {
-  if (!a.length || !b.length || a.length > 300 || b.length > 300) return [];
-  const same = (x, y) => (x.t === y.t && x.who === y.who ? 10 + (x.up === y.up ? 4 : 0) + (x.down === y.down ? 5 : 0) : 0), n = a.length, m = b.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1)), out = [];
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) { const v = same(a[i], b[j]); L[i][j] = Math.max(L[i + 1][j], L[i][j + 1], v ? v + L[i + 1][j + 1] : 0); }
-  for (let i = 0, j = 0; i < n && j < m;) if (same(a[i], b[j]) && L[i][j] === same(a[i], b[j]) + L[i + 1][j + 1]) { if (a[i].room !== null && a[i].room !== b[j].room) out.push(Object.assign({}, b[j], { want: a[i].room })); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+// Строки о группе, после которых чат стал другим. Какая из них какая была, видно по всему порядку строк. Из
+// стоящих подряд важна последняя: сообщения – под ней
+const rowKeys = new WeakMap();
+function rowsKeys(story) {
+  let l = rowKeys.get(story);
+  if (l) return l;
+  l = [];
+  for (const k of story.sceneOrder) story.scenes[k].items.forEach((n, i) => { const x = innerNode(n) || n, p = l[l.length - 1]; if (isRoom(x)) return; if (p && p.k === k && p.own) p.last = !isGroupRow(x); l.push({ k, i, own: isGroupRow(x), last: true, key: stable(JSON.parse(JSON.stringify(n, (a, b) => (a === 'line' || a === 'voteLine' || a === 'ids' ? undefined : b)))) }); });
+  rowKeys.set(story, l);
+  return l;
+}
+function shifted(was, rows0, now, rows1) {
+  if (!rows0.length || !rows1.length) return [];
+  const a = rowsKeys(was), b = rowsKeys(now), out = [], find = (l, x) => l.find((r) => r.k === x.k && r.i === x.i);
+  const pairs = new Map(), taken = new Set(), pair = (x, y) => { if (x.own) { pairs.set(y, x); taken.add(x); } };
+  // последняя из стоящих подряд, если остальные под ней – без пары: их поставили или убрали
+  const low = (l, x, busy) => { for (let j = l.indexOf(x); !l[j].last && !busy(l[j + 1]); j++) x = l[j + 1]; return x; };
+  const check = (x0, y0) => { const x = low(a, x0, (r) => taken.has(r)), y = low(b, y0, (r) => pairs.has(r)); if (!x.last) return; const p = find(rows0, x), q = find(rows1, y); if (p && q && p.room !== null && p.room !== q.room) out.push(Object.assign({}, q, { want: p.room })); };
+  let i = 0, n = a.length, m = b.length;
+  while (i < n && i < m && a[i].key === b[i].key) { pair(a[i], b[i]); i++; }
+  const from = i, tail = [];
+  while (n > from && m > from && a[n - 1].key === b[m - 1].key) tail.push([a[--n], b[--m]]);
+  const h = n - from, w = m - from;
+  if (h && w && h * w <= 1e6) {
+    // самый длинный общий порядок; строки о группе важнее остальных
+    const L = Array.from({ length: h + 1 }, () => new Uint32Array(w + 1)), up = (y, x) => (a[from + y].key === b[from + x].key ? (a[from + y].own ? 3 : 2) : 0);
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) { const v = up(y, x); L[y][x] = Math.max(L[y + 1][x], L[y][x + 1], v ? v + L[y + 1][x + 1] : 0); }
+    for (let y = 0, x = 0; y < h && x < w;) { const v = up(y, x); if (v && L[y][x] === v + L[y + 1][x + 1]) { pair(a[from + y], b[from + x]); y++; x++; } else if (L[y + 1][x] >= L[y][x + 1]) y++; else x++; }
+  }
+  for (const [x, y] of tail.reverse()) pair(x, y);
+  for (const [y, x] of pairs) check(x, y);
   return out;
 }
 
@@ -161,6 +193,31 @@ export function dropGroup(engine, text, scene, i) {
   if (!r.ok || rows[at].t !== 'removed') return r;
   const left = rows.filter((x, j) => j !== at), orphans = groupRows(r.parsed.story).map((x, j) => Object.assign({}, x, { room: left[j].room, was: left[j].works })).filter((x) => x.t === 'returned' && x.was && x.idle);
   return orphans.length ? cut(r.text, orphans) : r;
+}
+// Перенести строку «удалили» или «вернули»: она открывает общий чат – то, что было под ней и что окажется под ней на новом
+// месте, остаётся в своих чатах
+export function moveGroup(engine, text, scene, i, to, after) {
+  const x = groupRows(engine.parseStory2(text).story).find((r) => r.k === scene && r.i === i);
+  if (!x) return { ok: false, code: 'stale' };
+  // сначала убираем – остальные строки о группе срабатывают по-своему, потом ставим на новое место
+  let rows = [], line = 0;
+  let r = lineEdit(engine, text, (doc, story, items, E) => {
+    const it = items(scene).items[i], t = items(to);
+    rows = doc.lines.slice(it.start, it.own).map((l) => l.text); line = (after < 0 ? t.headEnd : t.items[after].end) - 1;
+    for (let j = it.start; j < it.own; j++) E.del.add(j);
+    if (x.room !== null) E.put(it.start, roomLine(x.room));
+    if (line >= it.own) line += (x.room !== null) - rows.length;
+  });
+  if (r.ok) r = keepRooms(engine, r.text, text, line);
+  if (!r.ok) return r;
+  const was = r.text, seat = r.line;
+  r = lineEdit(engine, was, (doc, story, items, E) => {
+    const t = items(to), at = t.items.findIndex((q) => q.end - 1 === seat);
+    if (at < 0 && t.headEnd - 1 !== seat) return { ok: false, code: 'stale' };
+    const here = roomsOf((placeStarts(story).get(to) || []).map((s) => placeAfter(story, to, at, s)));
+    E.put(seat, ...rows, ...(here.length === 1 ? [roomLine(here[0])] : []));
+  });
+  return r.ok ? Object.assign(settle(engine, r.text, was), { settled: true }) : r;
 }
 // сцена сама называет чат раньше первого сообщения
 function leads(st, k, starts) { for (const n of st.scenes[k].items) { if (isRoom(n) || (isGroupRow(n) && starts.every((s) => s.out !== (n.t === 'removed')))) return true; if (['msg', 'typing', 'choice', 'jump', 'end', 'cond', 'react', 'edit', 'pin'].includes(n.t)) return false; } return false; }
@@ -209,6 +266,57 @@ export function roomsList(story) {
   return out;
 }
 const sameRooms = (engine, a, b) => JSON.stringify(roomsList(engine.parseStory2(a).story)) === JSON.stringify(roomsList(engine.parseStory2(b).story));
+
+// ---- Проверка: на каждом пути каждое старое сообщение – в своём чате ----
+// settle смотрит на чаты сцены все вместе; если пути пришли в неё из разных чатов (или в одну личку, но на одном из путей
+// героя удалили из общего), одной строкой «[чат …]» всех не удержать – такую правку не делаем. list – правки из edit.js
+const rowKey = (n) => stable(JSON.parse(JSON.stringify(n, (a, b) => (a === 'line' || a === 'voteLine' || a === 'ids' ? undefined : b))));
+export function keepsPaths(a, b, list) {
+  // имена и слова сразу во всей истории чатов не двигают, а названия личных чатов меняют
+  if (list.some((o) => o.op === 'people' || (o.path && ['head', 'words'].includes(o.path.act)))) return true;
+  const rows = new Map(a.sceneOrder.map((k) => [k, a.scenes[k].items.map((n, i) => ({ k, i, room: isRoom(n) }))])), K = (o) => o.scene || Object.keys(a.scenes).find((k) => a.scenes[k].name === o.at.scene);
+  const add = (k, after, room = false) => rows.get(k).splice(after + 1, 0, { room });
+  let paths = false, ways = false; // ways – в выборе прибавили или убрали кнопку: это тот же выбор
+  for (const o of list) {
+    if (o.path) { paths = true; ways = ways || ['way', 'dropWay'].includes(o.path.act); }
+    else if (o.make === 'insert') add(o.scene, o.after, isRoom(o.node));
+    else if (o.line) add(o.scene, o.after);
+    else if (o.ungroup || o.op === 'removeItem') rows.get(K(o)).splice(o.ungroup ? o.i : o.at.item, 1);
+    else if (o.op === 'setItem') rows.get(K(o))[o.at.item] = { room: false };
+    else if (o.regroup || o.op === 'moveItem') {
+      const from = K(o), i = o.regroup ? o.i : o.at.item, to = o.regroup ? o.to : K({ at: o.to }), after = o.regroup ? o.after : o.to.after;
+      rows.get(from).splice(i, 1);
+      add(to, from === to && after > i ? after - 1 : after);
+    }
+  }
+  // какая старая строка какой стала: «[чат …]» могли встать и уйти, остальные – по порядку
+  const solid = (st, k) => st.scenes[k].items.map((n, i) => ({ n, i })).filter((x) => !isRoom(x.n)), pairs = new Map(), put = (x, k, i) => pairs.set(x.k + '|' + x.i, [k, i]);
+  const rest = [];
+  for (const [k, l] of rows) {
+    const old = l.filter((x) => !x.room), now = b.scenes[k] ? solid(b, k) : [];
+    if (!paths && old.length === now.length) { old.forEach((x, j) => { if (x.k) put(x, k, now[j].i); }); continue; }
+    rest.push(...lcs(old, now, a, ways).filter(([x, y]) => (y ? (put(x, k, y.i), false) : true)).map(([x]) => x));
+  }
+  // новый выбор уносит то, что было под ним, в новую сцену
+  for (const k of b.sceneOrder) if (rest.length && !a.scenes[k]) lcs(rest.filter((x) => !pairs.has(x.k + '|' + x.i)), solid(b, k), a, ways).forEach(([x, y]) => { if (y) put(x, k, y.i); });
+  return samePaths(a, b, (i, k) => pairs.get(k + '|' + i) || null);
+}
+// Самый длинный общий порядок → [[старая, новая или null]]
+function lcs(old, now, a, ways) {
+  const key = (n) => (ways && n.t === 'choice' ? 'choice' : rowKey(n)), A = old.map((x) => (x.k ? key(a.scenes[x.k].items[x.i]) : null)), B = now.map((x) => key(x.n)), out = [];
+  let s = 0, n = A.length, m = B.length;
+  while (s < n && s < m && A[s] === B[s]) { out.push([old[s], now[s]]); s++; }
+  while (n > s && m > s && A[n - 1] === B[m - 1]) { n--; m--; out.push([old[n], now[m]]); }
+  const h = n - s, w = m - s;
+  if (h && w && h * w <= 1e6) {
+    const L = Array.from({ length: h + 1 }, () => new Uint32Array(w + 1));
+    for (let y = h - 1; y >= 0; y--) for (let x = w - 1; x >= 0; x--) L[y][x] = A[s + y] === B[s + x] ? L[y + 1][x + 1] + 1 : Math.max(L[y + 1][x], L[y][x + 1]);
+    for (let y = 0, x = 0; y < h && x < w;) { if (A[s + y] === B[s + x]) { out.push([old[s + y], now[s + x]]); y++; x++; } else if (L[y + 1][x] >= L[y][x + 1]) y++; else x++; }
+  }
+  const has = new Set(out.map(([x]) => x));
+  for (const x of old) if (x.k && !has.has(x)) out.push([x, null]);
+  return out.filter(([x]) => x.k);
+}
 
 // Куда и чем вставить новое в чат room на место mark → { after, pre: [строка перед], post: [строка после], shift }.
 // after – после какого пункта; shift – сколько строк «[чат …]» встанет перед новым

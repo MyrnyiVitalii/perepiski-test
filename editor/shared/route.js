@@ -2,12 +2,15 @@
 // с наименьшим числом поворотов, через карточки нельзя. Старт – низ плашки «Назад к …», конец – верх карточки,
 // сбоку от главной стрелки. Чистый модуль: только числа.
 const CLEAR = 6, TURN = 40;
+// Точек на все стрелки одного дерева: у серий канала их в тысячу раз меньше, дереву из 200 карточек хватает 1,2 млн; кончились (сотни сцен, где каждая ведёт в три) –
+// остальные стрелки идут по краю дерева, чтобы страница не стояла секундами
+export const WORK = 2e6;
 
 const lower = (a, v) => { let l = 0, h = a.length; while (l < h) { const m = (l + h) >> 1; if (a[m] < v) l = m + 1; else h = m; } return l; };
 const sorted = (l) => [...new Set(l.map((v) => Math.round(v)))].sort((a, b) => a - b);
 
 // nodes – карточки { id, x, y, w, h, cx }; far – [{ from, to (id карточки), start: { x, y } }]
-// → [{ from, to, pts, end, back, rough }]; дороги нет – стрелка всё равно есть: по краю дерева, пусть и поверх карточек (rough)
+// → [{ from, to, pts, end, back, rough, job – сама задача }]; дороги нет – стрелка всё равно есть: по краю дерева, пусть и поверх карточек (rough)
 export function route(nodes, far) {
   const at = new Map(nodes.map((n) => [n.id, n])), into = new Map(), jobs = [];
   for (const f of far) {
@@ -31,11 +34,12 @@ export function route(nodes, far) {
     for (let i = lower(X, x1 + 1); i < nx && X[i] < x2; i++) for (let j = Math.max(0, lower(Y, y1) - 1); j < ny - 1 && Y[j] < y2; j++) if (Y[j + 1] > y1) V[j * nx + i] = 1;
   }
   const out = [];
+  spent = 0;
   for (const { f, t, s, e } of jobs) {
     const path = shortest(X, Y, H, V, uH, uV, lower(Y, s.y + 10) * nx + lower(X, s.x), lower(Y, e.y - 15) * nx + lower(X, e.x));
     if (!path) { // обходной дороги нет: вбок к краю дерева, по краю и сверху в карточку
       const gx = s.x - L <= R - s.x ? L - 18 : R + 18, y1 = s.y + 10, y2 = e.y - 15;
-      out.push({ from: f.from, to: f.to, pts: [s, { x: s.x, y: y1 }, { x: gx, y: y1 }, { x: gx, y: y2 }, { x: e.x, y: y2 }, { x: e.x, y: e.y - 1 }], end: e, back: t.y < s.y, rough: true });
+      out.push({ from: f.from, to: f.to, pts: [s, { x: s.x, y: y1 }, { x: gx, y: y1 }, { x: gx, y: y2 }, { x: e.x, y: y2 }, { x: e.x, y: e.y - 1 }], end: e, back: t.y < s.y, rough: true, job: f });
       continue;
     }
     for (let k = 1; k < path.length; k++) { const a = Math.min(path[k], path[k - 1]); if (Math.abs(path[k] - path[k - 1]) === 1) uH[a] = 1; else uV[a] = 1; }
@@ -45,14 +49,15 @@ export function route(nodes, far) {
       if (a && ((a.x === b.x && b.x === p.x) || (a.y === b.y && b.y === p.y))) pts.pop();
       pts.push(p);
     }
-    out.push({ from: f.from, to: f.to, pts, end: e, back: t.y < s.y });
+    out.push({ from: f.from, to: f.to, pts, end: e, back: t.y < s.y, job: f });
   }
   return out;
 }
+export const routeWork = () => spent; // сколько ушло в последний раз – для проверки
 
 // Дейкстра с подсказкой (A*: к цене добавлено расстояние до конца по прямым): состояние – точка и направление
 // (0 – вбок, 1 – вверх-вниз); чужая линия – втрое дороже. Массивы общие на все стрелки: свежесть – по номеру задачи
-let mem = null, job = 0;
+let mem = null, job = 0, spent = 0;
 function shortest(X, Y, H, V, uH, uV, S, E) {
   const nx = X.length, n = nx * Y.length;
   if (!mem || mem.cost.length < n * 2) mem = { cost: new Float64Array(n * 2), prev: new Int32Array(n * 2), stamp: new Int32Array(n * 2) };
@@ -82,6 +87,7 @@ function shortest(X, Y, H, V, uH, uV, S, E) {
   stamp[S * 2 + 1] = now; cost[S * 2 + 1] = 0; prev[S * 2 + 1] = -1; // из плашки – вниз
   push(S * 2 + 1, Math.abs(X[S % nx] - ex) + Math.abs(Y[(S / nx) | 0] - ey));
   while (heap.length) {
+    if (++spent > WORK) return null;
     const f = price[0], st = pop(), c = cost[st];
     const p = st >> 1, dir = st & 1, x = p % nx, y = (p / nx) | 0;
     if (f > c + Math.abs(X[x] - ex) + Math.abs(Y[y] - ey)) continue;

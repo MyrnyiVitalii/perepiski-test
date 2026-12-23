@@ -216,6 +216,9 @@ const EXPECT = {
   // сообщение только после кнопки – новый пункт в начале сцены, куда она ведёт; условие перехода – сам переход
   option(exp, info, newStory) {
     if (info.flags) { exp.flagList = newStory.flagList; return; } // строка «Флаги:» – только объявления
+    // первый замок завёл доверие: в шапке – только это число
+    if (info.scale) { exp.vars = exp.vars || {}; if (newStory.vars && own(newStory.vars, info.scale)) exp.vars[info.scale] = newStory.vars[info.scale]; else delete exp.vars[info.scale]; }
+    if (info.head) return;
     if (info.replace) { exp.scenes[info.scene].items[info.item] = itemAt(newStory, info); return; }
     const n = exp.scenes[info.scene].items[info.item], now = itemAt(newStory, info);
     if (!n || n.t !== 'choice' || !now || now.t !== 'choice') return;

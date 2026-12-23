@@ -37,11 +37,22 @@ const OWN = SITE === 'perepiski-test' || ['127.0.0.1', 'localhost', '[::1]'].inc
 const AUTHOR = [
   'author/author.css',
   'author/backs.js', 'author/begins.js', 'author/check.js', 'author/copyfile.js', 'author/download.js', 'author/edit.js', 'author/feedview.js', 'author/file.js', 'author/heroops.js', 'author/holes.js', 'author/home.js', 'author/icons.js',
-  'author/info.js', 'author/insert.js', 'author/media.js', 'author/model.js', 'author/new.js', 'author/pathmap.js', 'author/paths.js', 'author/photo.js', 'author/player.js', 'author/read.js', 'author/readrun.js', 'author/record.js', 'author/rooms.js', 'author/send.js', 'author/shelf.js', 'author/soundlen.js', 'author/soundlist.js', 'author/store.js',
-  'author/tabs.js', 'author/texts.js', 'author/trust.js', 'author/ui.js', 'author/wav.js', 'author/write.js',
-  'editor/shared/bidi.js', 'editor/shared/chatview.js', 'editor/shared/diff.js', 'editor/shared/history.js', 'editor/shared/kinds.js', 'editor/shared/lines.js', 'editor/shared/mapmodel.js', 'editor/shared/markup.js',
-  'editor/shared/mediause.js', 'editor/shared/newstory.js', 'editor/shared/optionops.js', 'editor/shared/patch.js', 'editor/shared/pathops.js', 'editor/shared/peopleops.js', 'editor/shared/tree-intents.js', 'editor/shared/treeops.js',
+  'author/info.js', 'author/insert.js', 'author/media.js', 'author/model.js', 'author/new.js', 'author/oldvoice.js', 'author/pathmap.js', 'author/paths.js', 'author/photo.js', 'author/player.js', 'author/read.js', 'author/readrun.js', 'author/record.js', 'author/rooms.js', 'author/send.js', 'author/shelf.js', 'author/soundlen.js', 'author/soundlist.js', 'author/store.js',
+  'author/tabs.js', 'author/texts.js', 'author/trust.js', 'author/ui.js', 'author/wait.js', 'author/wav.js', 'author/write.js',
+  'editor/shared/bgflow.js', 'editor/shared/bidi.js', 'editor/shared/chatflow.js', 'editor/shared/chatview.js', 'editor/shared/condwords.js', 'editor/shared/diff.js', 'editor/shared/history.js', 'editor/shared/handplace.js', 'editor/shared/kinds.js', 'editor/shared/lines.js', 'editor/shared/mapmodel.js', 'editor/shared/markup.js',
+  'editor/shared/mediause.js', 'editor/shared/newstory.js', 'editor/shared/optionops.js', 'editor/shared/patch.js', 'editor/shared/pathops.js', 'editor/shared/peopleops.js', 'editor/shared/scales.js', 'editor/shared/tree-intents.js', 'editor/shared/treeops.js',
   'editor/shared/verify.js',
+  // дерево на компьютере (editor/index.html#own/…): тот же выключатель
+  'editor/index.html', 'editor/preview.html',
+  'editor/card.css', 'editor/media.css', 'editor/newstory.css', 'editor/optcard.css', 'editor/page.css', 'editor/style.css', 'editor/tree.css', 'editor/ways.css', 'editor/device.css',
+  'editor/api.js', 'editor/bgtrack.js', 'editor/card-texts.js', 'editor/cardedit.js', 'editor/cardmove.js', 'editor/cards.js', 'editor/check-worker.js', 'editor/device-words.js', 'editor/device.js',
+  'editor/dom.js', 'editor/edit.js', 'editor/form.js', 'editor/keep.js', 'editor/livechat.js', 'editor/main.js', 'editor/map.js', 'editor/media-texts.js', 'editor/mediascreen.js',
+  'editor/menu.js', 'editor/new-texts.js', 'editor/newstory.js', 'editor/opt-texts.js', 'editor/optcard.js', 'editor/outline.js', 'editor/owncheck.js', 'editor/page.js', 'editor/people.js',
+  'editor/pop.js', 'editor/preview.js', 'editor/previewrun.js', 'editor/problems.js', 'editor/scene.js', 'editor/series.js', 'editor/session.js', 'editor/split.js', 'editor/store-device.js',
+  'editor/store-helper.js', 'editor/svg.js', 'editor/test-mode.js', 'editor/texts.js', 'editor/tree-acts.js', 'editor/tree-edit.js', 'editor/tree-texts.js', 'editor/tree.js', 'editor/treeio.js',
+  'editor/ways.js',
+  'editor/shared/addkinds.js', 'editor/shared/backops.js', 'editor/shared/cardsize.js', 'editor/shared/layout-tree.js', 'editor/shared/layout.js', 'editor/shared/locks.js', 'editor/shared/problems.js', 'editor/shared/problemwords.js', 'editor/shared/released.js',
+  'editor/shared/route.js', 'editor/shared/rowacts.js', 'editor/shared/seriesmodel.js', 'editor/shared/testrun.js', 'editor/shared/textwidth.js', 'editor/shared/tidy.js', 'editor/shared/treecards.js', 'editor/shared/words.js',
 ];
 const SHELL = [
   './', 'index.html', 'manifest.json', 'css/app.css',

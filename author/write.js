@@ -15,24 +15,16 @@ import { makeInsert } from './insert.js';
 import { playSound, stopSound } from './player.js';
 import { trustOf, trusters, lockState, trustFrom, START } from './trust.js';
 import { strangerProblem } from './heroops.js';
+import { dropWait, keepWait, readWait, waitText } from './wait.js';
 
 const FALLBACK = 'own-draft'; // недописанное в миг закрытия: в базу уже не успеть, в localStorage – сразу
 const desktop = () => !!window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches;
-// Текст, который ещё не дошёл до базы: приложение могут убить в тот же миг. Записали – строка стирается
-const waitKey = (id) => 'own-wait|' + id;
-export const dropWait = (id) => { try { localStorage.removeItem(waitKey(id)); } catch (e) { /* нет памяти */ } };
-function readWait(id, rec) {
-  try {
-    const w = JSON.parse(localStorage.getItem(waitKey(id)) || 'null');
-    // только продолжение того, что лежит в базе: другая вкладка успела позже – её правда новее
-    if (w && typeof w.text === 'string' && w.text !== rec.text && (rec.by === w.tab || rec.rev === w.rev) && !parseStory2(w.text).errors.length) return w;
-  } catch (e) { /* испорчено – обойдёмся базой */ }
-  dropWait(id);
-  return null;
-}
+export { dropWait };
 // Откуда вернулись: из переписки или с карты – { row, picks } (место в истории и открытые кнопки)
 const jumps = new Map();
 export const jumpTo = (id, j) => { jumps.set(id, j); };
+// для редактора на компьютере: место забирает он (home.js)
+export const takeJump = (id) => { const j = jumps.get(id) || null; jumps.delete(id); return j; };
 
 export async function openWrite(root, store, id) {
   const rec = await store.open(id);
@@ -134,7 +126,7 @@ export async function openWrite(root, store, id) {
   let turn = 0, rev = rec.base;
   async function save() {
     const n = ++turn, text = E.text;
-    try { localStorage.setItem(waitKey(id), JSON.stringify({ text, rev, tab: store.tab, at: Date.now() })); } catch (e) { /* нет места – остаётся база */ }
+    keepWait(id, text, rev, store.tab);
     clearTimeout(busyTimer);
     busyTimer = setTimeout(() => { saved.busy = 1; showSaved(); }, 350); // обычно быстрее – слово «Сохраняю» не мелькает
     const r = await store.save(id, text, rec.base, storyInfo(text, E.parsed()));
@@ -160,8 +152,7 @@ export async function openWrite(root, store, id) {
   function tidy() {
     if (tidied || closed) return;
     tidied = true;
-    const waiting = () => { try { return (JSON.parse(localStorage.getItem(waitKey(id)) || 'null') || {}).text; } catch (e) { return null; } };
-    store.media.tidy(id, [], () => ({ names: S.rec ? [S.rec.name] : [], texts: [...past, E.text, waiting()] })).catch(() => {}).then(() => { past = null; });
+    store.media.tidy(id, [], () => ({ names: S.rec ? [S.rec.name] : [], texts: [...past, E.text, waitText(id)] })).catch(() => {}).then(() => { past = null; });
   }
 
   async function saveApart() {
@@ -487,10 +478,11 @@ export async function openWrite(root, store, id) {
   function moveTo(to) {
     const r = rowOf(S.move);
     S.move = null;
+    const hid = () => feed.rows.filter((x) => x.out && x.room === '' && x.look === 'msg').length, had = hid();
     const d = act(() => E.move(r, to, mark()));
     if (!d) { draw(); return; }
     draw(`i:${d.at.scene}:${d.at.i}`);
-    toast(T.moved, { label: T.giveBack, act: undo, keep: true });
+    toast(hid() > had ? T.outBelow : T.moved, { label: T.giveBack, act: undo, keep: true });
   }
 
   // ---------- Выбор и пути ----------

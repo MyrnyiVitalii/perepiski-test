@@ -8,7 +8,8 @@ import { replay } from '../js/narrative/saves.js';
 import { clampVar } from '../js/narrative/state.js';
 import { T } from './texts.js';
 import { h, clear, srcSpan } from './dom.js';
-import { takeToken, get, post, upload } from './api.js';
+import { takeToken } from './api.js';
+import { helperStore } from './store-helper.js';
 import { buildEpisodeMap, voteOf } from './shared/mapmodel.js';
 import { buildSeries } from './shared/seriesmodel.js';
 import { splitDoc } from './shared/lines.js';
@@ -27,7 +28,7 @@ import { chatRows, sceneInfo } from './shared/chatview.js';
 import { makeSession } from './session.js';
 import { drawPage } from './page.js';
 import { makeTreeActs } from './tree-acts.js';
-import { decisionsChanged, releasedMsg } from './shared/released.js';
+import { decisionsChanged, releasedMsg, releasedOp } from './shared/released.js';
 import { runOps } from './shared/verify.js';
 import { treeOp } from './shared/treeops.js';
 import { targetsFor, intent } from './shared/tree-intents.js';
@@ -39,16 +40,27 @@ import { MT } from './media-texts.js';
 import { usesOf, heroOf } from './shared/mediause.js';
 import { rowOps, wrapLike, lastWriter, placeOk } from './shared/rowacts.js';
 import { innerNode } from './shared/kinds.js';
+import { makeTreeIo } from './treeio.js';
+import { tidyMove, eventOp } from './shared/tidy.js';
+import { hiddenRows } from './shared/chatflow.js';
+import { CT } from './card-texts.js';
 import { drawNewStory, drawNewEpisode, createStory, uploadPhoto } from './newstory.js';
 import { drawPeople } from './people.js';
 import { nameLeft } from './shared/peopleops.js';
 import { NT } from './new-texts.js';
 import { makeWays } from './ways.js';
 import { makeLive } from './livechat.js';
+import { makeSplit } from './split.js';
 import { targetOf } from './previewrun.js';
+import { makePrefs, makePlaces } from './keep.js';
+import { w as our } from './shared/words.js';
 
 const $ = (id) => document.getElementById(id);
-const token = takeToken();
+// Где лежат серии: всё чтение и запись – через store. Вариант один на всё время окна: помощник (ярлык «Редактор сюжетов»)
+// или этот браузер – свои истории (dev, editor/device.js)
+let store = null, prefs = null, places = null; // prefs, places – что окно помнит между запусками
+let dev = null;
+const useStore = (s) => { store = s; prefs = makePrefs(s); places = makePlaces(s); };
 let groups = [];
 let view = null;       // { kind: 'series', name } | { kind: 'episode', id, tab, scene }
 let mapApi = null;
@@ -66,9 +78,9 @@ let draftSeq = 0;
 let sceneApi = null;    // { box, chat } панели сцены
 let writing = false, polling = false;
 const unlocked = new Map(); // серии, с которых сняли замок, → статус, для которого сняли; до закрытия окна. Статус другой – замок снова закрыт
+let typed = false;      // в открытом поле уже набрали новые слова
 let ses = null;         // K1: несохранённые правки открытой серии (editor/session.js)
 let pageApi = null;     // K1: страница сцены «как в чате»
-let inlineApi = null;   // R13: строки сцены поверх карточки дерева (те же правки, что на странице)
 let mediaApi = null;    // K8: экран «Звуки и картинки»
 let ways = null;        // J2б: переключатель «Переписка | Редактор | Рядом»
 let live = null;        // J2б: живая переписка (editor/livechat.js)
@@ -78,10 +90,14 @@ let newApi = null;      // R14: экраны «Новая история», «Н
 start();
 
 async function start() {
+  const here = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname), own = /^#own(?:\/([a-z0-9]{0,40}))?$/.exec(location.hash);
+  if (own || !here) { await startOwn(own ? own[1] || '' : ''); return; }
+  const token = takeToken();
   if (!token) { message(T.noToken, 'warn'); return; }
+  useStore(helperStore(token));
   message(T.loading);
   try {
-    const ping = await get('/api/ping?dirty=0', token);
+    const ping = await store.ping(false);
     if (ping.updated || ping.outdated) editorUpdated();
     footer(ping);
     if (ping.engine && /^[0-9a-f]{40}$/.test(ping.engine.sha)) $('foot').append(h('span', { className: 'foot-engine', text: T.engine(ping.engine.ref, ping.engine.sha) })); // окно не широкое – вверху места нет
@@ -90,8 +106,9 @@ async function start() {
       engineSha = ping.engine.sha;
     } else $('engine').textContent = T.engineNone;
     writable = ping.readOnly === false && !!engineSha;
+    const [, list1] = await Promise.all([prefs.load(), store.stories()]);
     topBar();
-    groups = await get('/api/stories', token);
+    groups = list1;
     list();
   } catch (e) {
     message(e.status === 401 ? T.noToken : T.error(e.message), 'warn');
@@ -103,8 +120,8 @@ async function start() {
   // связь проверяем каждые 20 с и сразу, когда окно снова видно: пропал помощник – «Нет связи» не позже чем через минуту,
   // без щелчка (QA K4; спрятанную вкладку браузер будит не чаще раза в минуту)
   const pingNow = () => {
-    const dirty = !!((draft && draft.ed.dirty()) || (ses && ses.dirty));
-    get('/api/ping?dirty=' + (dirty ? 1 : 0), token).then((p) => {
+    const dirty = unsavedNow();
+    store.ping(dirty).then((p) => {
       if (p && (p.updated || p.outdated)) editorUpdated();
       if (p && p.engine && p.engine.sha !== engineSha && p.engine.sha !== mediaSha) { mediaSha = p.engine.sha; dropMedia(''); live.refresh(); }
     }, () => linkLost());
@@ -113,11 +130,16 @@ async function start() {
   window.addEventListener('focus', pingNow);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pingNow(); });
   window.addEventListener('editor-updated', editorUpdated);
+  listen();
+}
+// Что окно слушает и у серий, и у своих историй
+function listen() {
   // файл поменяли в VS Code или другой чат – показываем новый текст без перезапуска
   setInterval(poll, 10000);
   window.addEventListener('focus', poll);
-  window.addEventListener('pagehide', () => { if (draftTimer) flushDraft(ses, true); });
-  window.addEventListener('beforeunload', (e) => { if ((draft && draft.ed.dirty()) || (ses && ses.dirty)) e.preventDefault(); });
+  // закрывают с открытым полем: набранное – сначала правкой, потом в черновик – в следующий раз слова на месте
+  window.addEventListener('pagehide', () => { if (dev) dev.finish(); if (typedNow()) fieldDone(); if (draftTimer) flushDraft(ses, true); });
+  window.addEventListener('beforeunload', (e) => { if (dev ? dev.failed : unsavedNow()) e.preventDefault(); }); // своя история уже записана
   document.addEventListener('keydown', keys);
   // перерисовка – только если поменялась ширина окна (схемы зависят только от неё); лишний resize при загрузке
   // перерисовывал схему прямо под щелчком
@@ -158,6 +180,41 @@ async function start() {
     if (card) card.focus();
   });
 }
+
+// ---- Свои истории: дерево без помощника. Выключатель тот же, что у экранов телефона (js/own.js): где он выключен, здесь
+// только «Пока закрыто» – ни память браузера, ни папка author/ не трогаются ----
+async function startOwn(id) {
+  const closed = () => {
+    const a = document.createElement('a');
+    a.href = '../'; a.className = 'tb main own-home'; a.textContent = T.toHome;
+    document.title = T.closed;
+    $('app').classList.add('own-closed');
+    message(T.closed);
+    $('main').append(a);
+  };
+  let sw = null;
+  try { sw = await import('../js/own.js'); } catch { message(T.liveFail, 'warn'); return; }
+  if (!sw.OWN_STORIES) { closed(); return; }
+  if (!id || !sw.wideTree()) { location.replace('../index.html#own' + (id ? '/w/' + id : '')); return; }
+  message(T.loading);
+  let m = null;
+  try { m = await import('./device.js'); } catch (e) { console.error(e); message(T.liveFail, 'warn'); return; }
+  dev = m.makeDevice({ engine: engineApi, win: {
+    note: (text, warn) => note(text ? { text, warn: !!warn } : null), ses: () => ses, paint: () => updateTop(), done: () => fieldsDone(),
+    side: () => drawSide(),
+    take: () => reopen(view && view.id, null, true),
+    open: async (next) => { groups = await store.stories(); drawSide(); const e = epOf(next); if (e) await openEpisode(e); },
+  } });
+  useStore(dev.store);
+  writable = true;
+  try { [, groups] = await Promise.all([prefs.load(), store.stories()]); } catch (e) { console.error(e); message(dev.D.dbDown, 'warn'); return; }
+  topBar();
+  drawSide();
+  listen();
+  const e = epOf(id);
+  if (e) await openEpisode(e); else message(dev.D.gone, 'warn');
+}
+const epOf = (id) => groups.flatMap((g) => g.episodes).find((x) => x.id === id) || null;
 
 function message(text, kind) {
   closePanel();
@@ -203,20 +260,21 @@ function list() {
   $('main').prepend(h('section', { className: 'drafts-left', role: 'status' },
     h('h3', { text: T.draftsLeft }),
     h('ul', null, left.map(({ g, e }) => h('li', null,
-      h('button', { className: 'tb', type: 'button', 'data-act': 'open-draft', 'data-id': e.id, text: T.draftsOpen(g.series, e.n, shortTitle(e)), onClick: () => { if (leaveDraft()) { note(null); openEpisode(e); } } }),
+      h('button', { className: 'tb', type: 'button', 'data-act': 'open-draft', 'data-id': e.id, text: T.draftsOpen(g.series, e.n, shortTitle(e)), onClick: () => { if (fieldsDone()) { note(null); openEpisode(e); } } }),
       h('span', { className: 'drafts-at', text: T.draftsAt(e.draft.savedAt) }))))));
 }
 
 function drawSide() {
+  if (dev) { dev.side($('side'), groups, { pick: (e) => { if (fieldsDone()) { note(null); openEpisode(e); } }, people: () => openPeople(), check: () => { if (!fieldsDone()) return; toMap(); const p = document.querySelector('.problems'); if (p) p.scrollIntoView({ block: 'start', behavior: 'smooth' }); } }); if (view && view.id) mark({ id: view.id }); return; }
   const side = clear($('side'));
   side.append(h('h2', { className: 'side-title', text: T.series }));
   if (!groups.length) side.append(h('p', { className: 'empty', text: writable ? NT.empty : T.noStories })); // R14: и кнопка «Новая история» внизу
   for (const g of groups) {
     side.append(h('section', { className: 'series' },
-      h('button', { className: 'series-btn', type: 'button', 'data-series': g.series, onClick: () => { if (leaveDraft()) openSeries(g); } },
+      h('button', { className: 'series-btn', type: 'button', 'data-series': g.series, onClick: () => { if (fieldsDone()) openSeries(g); } },
         h('span', { className: 'sn', text: g.series }), h('span', { className: 'sw', text: T.wholeSeries })),
       h('ul', null, g.episodes.map((e) => h('li', null,
-        h('button', { className: 'ep', type: 'button', 'data-id': e.id, onClick: () => { if (leaveDraft()) { note(null); openEpisode(e); } } },
+        h('button', { className: 'ep', type: 'button', 'data-id': e.id, onClick: () => { if (fieldsDone()) { note(null); openEpisode(e); } } },
           h('span', { className: 'n', text: e.n ? String(e.n) : '–' }),
           h('span', { className: 't', text: shortTitle(e) }),
           e.published && e.published.state === 'yes' ? h('span', { className: 'pub', text: T.published }) : null,
@@ -242,7 +300,7 @@ function mark(sel) {
 async function load(e) {
   const c = cache.get(e.id);
   if (c && c.e.sha === e.sha) { c.e = e; return c; }
-  const data = await get('/api/file?id=' + encodeURIComponent(e.id), token);
+  const [data] = await Promise.all([store.file(e.id), places.load(e.id)]);
   const lines = data.text.replace(/^\uFEFF/, '').split(/\r?\n/);
   e.sha = data.sha; // файл успели изменить после списка – правим и проверяем то, что показываем
   const item = { e, text: data.text, lines, parsed: null, model: null, spans: [], readOnly: data.readOnly !== false, undo: data.undo === true, undoNo: typeof data.undoNo === 'string' ? data.undoNo : '', vscode: data.vscode || '' };
@@ -259,7 +317,7 @@ async function load(e) {
 
 // ---- Проверка сериала (E5): ответ помощника (analyzeSeries движка в отдельном потоке, там же кэш) ----
 const seriesOf = (e) => groups.find((g) => g.episodes.some((x) => x.id === e.id)) || null;
-const shaKey = (g) => g.episodes.map((x) => x.id + ':' + x.sha).join('|');
+const shaKey = (g) => g.episodes.map((x) => x.id + ':' + x.sha + (dev && ses && ses.id === x.id ? ':' + ses.text : '')).join('|'); // своя история: проверяем текст окна
 const cachedCheck = (g) => { const c = checks.get(String(g.series).toLowerCase()); return c && c.key === shaKey(g) ? c.result : null; };
 const pending = new Map(); // сериал → { key, promise } – запрос уже ушёл, второй такой же не шлём
 async function checkSeries(g) {
@@ -274,7 +332,7 @@ async function checkSeries(g) {
   const ask = async () => {
     for (let i = 0; ; i++) {
       try {
-        const r = await post('/api/check', token, { series: g.series });
+        const r = await store.check(dev ? { id: g.episodes[0].id } : { series: g.series });
         if (same(r)) return r;
         poll(); // файл на диске уже другой – окно обновит серию и спросит проверку заново
         throw Object.assign(new Error(T.checkStale), { status: 409 });
@@ -345,8 +403,10 @@ async function openSeries(g) {
 }
 
 async function openEpisode(e, tab) {
+  if (dev && ses && ses.id !== e.id && !(await dev.written())) return; // прежняя история не записалась – остаёмся с ней
   if (test && test.id !== e.id) closeTest();
   setTimeout(poll, 0); // список мог устареть
+  if (dev) { history.replaceState(null, '', '#own/' + e.id); lastPlaced = null; }
   dropMedia(e.id); // картинки другой серии больше не нужны
   view = { kind: 'episode', id: e.id, tab: tab || 'map', scene: null, hl: null, page: null, mark: null };
   updateTop();
@@ -356,7 +416,16 @@ async function openEpisode(e, tab) {
   let it;
   try { it = await load(e); } catch (err) { message(T.error(err.message), 'warn'); if (view && view.id === e.id) live.show({ id: e.id, why: T.error(err.message) }); return; }
   if (!view || view.id !== e.id) return;
+  if (dev) dev.opened(e.id, e.sha);
   renderEpisode(it);
+  if (dev) { dev.at(e.id); const n = it.parsed ? await dev.placeOf(e.id, it.parsed.story) : 0; if (n && view && view.id === e.id && !view.at) { openAt(n); live.go(n); } }
+}
+// Своя история: со страницы сцены или «Героев» – обратно на дерево
+function toMap() {
+  if (!view || !(view.page || view.people)) return;
+  view.page = null; view.choice = null; view.people = false; view.mark = null; view.tab = 'map';
+  const it = cache.get(view.id);
+  if (it) renderEpisode(it);
 }
 
 // keep – не прокручивать наверх (перерисовка после проверки, «Показать»)
@@ -364,13 +433,17 @@ async function openEpisode(e, tab) {
 function placedOf(it) {
   const g = seriesOf(it.e);
   const checked = g && it.parsed ? cachedCheck(g) : null;
-  if (!checked) return null;
+  // своя история проверяется после каждой правки: пока идёт счёт, на карточках – прошлые значки
+  if (!checked) return dev && it.parsed && lastPlaced && lastPlaced.id === it.e.id ? Object.assign({ old: true }, lastPlaced.pc) : null;
   const at = { story: it.parsed.story, spans: it.spans, model: it.model };
   const skip = skipOf(it.e, checked);
   // серию проверка пропустила: вместо её итога – ошибки разбора текста (их страница нашла сама)
   const own = skip ? it.parsed.errors.map((x) => ({ code: x.code || 'S1', sev: 'E', file: it.e.id, line: x.line, msg: x.msg })) : [];
-  return { checked, skip, placed: placeProblems(checked.problems.concat(own), it.e.id, at) };
+  const pc = { checked, skip, placed: placeProblems(checked.problems.concat(own), it.e.id, at) };
+  if (dev) lastPlaced = { id: it.e.id, pc };
+  return pc;
 }
+let lastPlaced = null;
 
 function episodeMeta(it, pc) {
   const e = it.e;
@@ -392,13 +465,16 @@ function renderEpisode(it, keep) {
   it = shown(it); // K1: несохранённые правки окна – их и показываем
   applyWay();
   liveShow(it);
-  if (inlineApi) { inlineApi.close(!!view.inline); inlineApi = null; }
   if (mediaApi) { mediaApi.close(); mediaApi = null; }
   if (newApi) { newApi.close(); newApi = null; }
   const sm = document.querySelector('.side-media');
   if (sm) sm.classList.toggle('on', !!view.media);
   const sp = document.querySelector('.side-people');
   if (sp) sp.classList.toggle('on', !!view.people && !view.media);
+  // схема этой серии уже на экране – та же остаётся, меняются только карточки
+  const stay = keep && !view.media && !view.people && !view.page && view.tab === 'map' && it.model && mapOn() && mapApi.id === it.e.id && mapApi.update;
+  if (!stay) mapOff();
+  if (dev && it.parsed && it.e.title !== it.parsed.story.title) { it.e.title = it.parsed.story.title; drawSide(); }
   if (view.media) { renderMedia(it); return; }
   if (view.people) { renderPeople(it); return; }
   if (view.page) { renderPage(it, keep); return; }
@@ -407,34 +483,36 @@ function renderEpisode(it, keep) {
   const pc = placedOf(it);
   const placed = pc ? pc.placed : null;
   const tab = it.model ? view.tab : 'text';
-  const tabs = it.model ? h('div', { className: 'tabs', role: 'tablist' },
-    h('button', { className: 'tab' + (tab === 'map' ? ' on' : ''), type: 'button', role: 'tab', onClick: () => { view.tab = 'map'; renderEpisode(it); }, text: T.tabMap }),
-    h('button', { className: 'tab' + (tab === 'text' ? ' on' : ''), type: 'button', role: 'tab', onClick: () => { if (!leaveDraft()) return; view.tab = 'text'; closePanel(); renderEpisode(it); }, text: T.tabText }),
+  const tabs = it.model && !dev ? h('div', { className: 'tabs', role: 'tablist' },
+    h('button', { className: 'tab' + (tab === 'map' ? ' on' : ''), type: 'button', role: 'tab', onClick: () => { if (!fieldsDone()) return; view.tab = 'map'; renderEpisode(cache.get(e.id) || it); }, text: T.tabMap }),
+    h('button', { className: 'tab' + (tab === 'text' ? ' on' : ''), type: 'button', role: 'tab', onClick: () => { if (!fieldsDone()) return; view.tab = 'text'; closePanel(); renderEpisode(cache.get(e.id) || it); }, text: T.tabText }),
     canTest(it) ? h('button', { className: 'run-btn', type: 'button', 'data-act': 'test-start', onClick: () => startTest(it, null), text: T.testStart }) : null,
     writable && it.undo && !it.draftView ? h('button', { className: 'tb undo', type: 'button', 'data-act': 'undo', onClick: () => undoLast(it), text: T.undo }) : null) : null;
   const prevTop = $('main').scrollTop;
-  const main = clear($('main'));
-  const metaEl = h('p', { className: 'meta', text: episodeMeta(it, pc) });
-  main.append(h('div', { className: 'head' }, h('h2', { text: T.episode(e.n, shortTitle(e)) }), metaEl, tabs));
+  const main = stay ? $('main') : clear($('main'));
+  const metaEl = h('p', { className: 'meta', text: episodeMeta(it, pc) }), head = dev ? dev.head(it, (op) => { const r = pageOp(op); if (!r.ok) note({ text: r.msg || T.pgRefused, warn: true }); }) : h('div', { className: 'head' }, h('h2', { text: T.episode(e.n, shortTitle(e)) }), metaEl, tabs);
+  if (stay) { main.querySelector('.head').replaceWith(head); const p = main.querySelector('.problems'); if (p) p.remove(); } else main.append(head);
   if (!it.parsed && e.bad) main.append(h('p', { className: 'msg warn', text: skipLine(e, skipOf(e)) }));
   if (!it.model && e.bad !== 'parse' && format) main.append(h('p', { className: 'msg warn', text: T.noMap }));
   if (tab === 'map') {
-    const host = h('div', { className: 'mapwrap' });
     const editable = writable && !it.readOnly && !e.bad;
-    main.append(host, mapLegend(() => renderEpisode(it, true), editable));
-    mapApi = drawMap(host, it.model, it.parsed.story, { id: e.id, onScene: (key, line, n) => { if (draft && draft.key === key) return; if (!leaveDraft()) return; if (n && !(test && test.id === e.id && test.ui)) { pageFromTree(it, key, line, n); return; } /* идёт тест – сцена панелью поверх него */ view.hl = line || null; openScene(it, key); }, onEmpty: () => { if (!view.scene || !leaveDraft()) return; view.scene = null; view.hl = null; closePanel(); }, selected: view.scene, counts: placed ? placed.byScene : null,
-      onRow: editable ? (n, item) => { if (!leaveDraft()) return true; view.inline = { node: n.id, item }; return openInline(it); } : null,
-      // R13: картинки и ▶ у строк; «Заменить», «Убрать» – те же действия строки, что на странице сцены
-      media: { url: (f) => mediaOf(e.id)(f), play: (name, el) => playTree(name, e.id, el),
-        pick: editable ? (n, item, act) => { if (!leaveDraft()) return; view.inline = { node: n.id, item: null, act: { item, act } }; openInline(it); } : null,
-        moveRow: editable ? (from, to) => { if (leaveDraft()) moveRowTo(it, from.key, from.item, to); } : null },
-      at: atNow(it),
-      acts: editable ? makeTreeActs({ released: lockOf(e) !== 'no', onNote: (text, warn) => note({ text, warn }), engine: engineApi, text: () => (ses && ses.id === e.id ? ses.text : null), apply: (op, f) => treeApply(op, f), refuse: (st) => (ses && ses.id === e.id ? releasedNo(e, ses.base, st) : null) }) : null });
+    const now = { model: it.model, story: it.parsed.story, hand: places.of(e.id, it.parsed.story), fresh: freshCards, counts: placed ? placed.byScene : null, at: atNow(it), edit: treeIo(it), acts: editable ? makeTreeActs({ released: lockOf(e) !== 'no', onNote: (text, warn) => note({ text, warn }), engine: engineApi, text: () => (ses && ses.id === e.id ? ses.text : null), apply: (op, f) => treeApply(op, f), refuse: (st) => (ses && ses.id === e.id ? releasedNo(e, ses.base, st) : null) }) : null };
+    if (stay) mapApi.update(now);
+    else {
+      const host = h('div', { className: 'mapwrap' });
+      main.append(host, mapLegend(() => renderEpisode(cache.get(e.id) || it), editable, fieldsDone));
+      mapApi = Object.assign(drawMap(host, it.model, it.parsed.story, Object.assign(now, { id: e.id, selected: view.scene,
+        // щелчок по карточке: переписка идёт туда же; страница сцены – только «⋯» → «Открыть подробно»
+        onSelect: (key) => selectAt(null, key), onHand: (before, after, key) => handMoved(e.id, before, after, key), zoom: prefs.get('zoom'), onZoom: (z) => prefs.set('zoom', z), testing: () => !!(test && test.id === e.id && test.ui),
+        // идёт тест – сцена панелью поверх него; прежняя схема – всегда панелью
+        onScene: (key, line) => { if (draft && draft.key === key) return; if (!leaveDraft()) return; view.hl = line || null; openScene(cache.get(e.id) || it, key); },
+        onEmpty: () => { if (!view.scene || !leaveDraft()) return; view.scene = null; view.hl = null; closePanel(); },
+        media: { url: (f) => mediaOf(e.id)(f), moveRow: editable ? (from, to) => { if (leaveDraft()) moveRowTo(shown(cache.get(e.id)), from.key, from.item, to); } : null },
+      })), { id: e.id, host });
+    }
     if (test && test.id === e.id && test.ui) test.ui.highlight();
     if (view.scene) openScene(it, view.scene);
-    if (view.inline) openInline(it);
   } else {
-    mapApi = null;
     main.append(h('ol', { className: 'src' }, it.lines.map((l, i) => {
       const t = l.trim();
       const cls = /^==.*==$/.test(t) ? 'scene' : t.startsWith('//') ? 'comment' : t.startsWith('?') ? 'option' : t.startsWith('[') ? 'cmd' : '';
@@ -443,7 +521,8 @@ function renderEpisode(it, keep) {
   }
   // список сцен слева: на схеме – перейти к сцене (открыта панель – показать сцену и в ней), в тексте – к строке сцены
   drawOutline(it, (key) => {
-    selectAt(it, key);
+    if (tab === 'map' && !mapDone()) return;
+    selectAt(null, key);
     if (tab === 'map') { if (view.scene && view.scene !== key) { if (!leaveDraft()) return; view.hl = null; openScene(it, key); } mapApi.show(key); return; }
     const sp = it.spans.find((x) => x.key === key), li = sp ? main.querySelectorAll('.src li')[sp.header] : null;
     if (li) li.scrollIntoView({ block: 'start' });
@@ -458,13 +537,13 @@ function renderEpisode(it, keep) {
       const st = (x.checked.stats.episodes || []).find((s) => s && s.file === e.id);
       drawProblems(pr, {
         placed: x.placed, skipped: x.skip ? skipLine(e, x.skip) : '', stopped: !!(st && st.stopped),
-        stats: x.skip ? '' : statsLine(x.checked.stats, e.id, e.n, x.checked.ms),
+        stats: x.skip || dev ? '' : statsLine(x.checked.stats, e.id, e.n, x.checked.ms),
         notes: g.episodes.filter((o) => o.id !== e.id && skipOf(o, x.checked)).map((o) => skipLine(o, skipOf(o, x.checked))),
-      }, show);
+      }, show, dev ? (p) => { if (!fieldsDone()) return; const r = pageOp({ op: 'own-end', at: {}, scene: p.end }); if (!r.ok) note({ text: r.msg || T.pgRefused, warn: true }); } : null);
     };
     if (pc) fill(pc);
-    else {
-      drawProblems(pr, { loading: true }, show);
+    if (!pc || pc.old) {
+      if (!pc) drawProblems(pr, { loading: true }, show);
       checkLater(g, () => view && view.kind === 'episode' && view.id === e.id && pr.isConnected, () => {
         const x = placedOf(it);
         if (!x) return;
@@ -481,9 +560,11 @@ function renderEpisode(it, keep) {
 
 // «Показать»: проблема в сцене – карточка выбрана и обведена, панель сцены со строкой; иначе – строка во «Весь текст»
 function showProblem(it, p) {
-  if (!leaveDraft()) return;
+  if (!fieldsDone()) return;
+  it = cache.get(it.e.id) || it; // набранное в поле только что стало правкой
   view.hl = p.line;
   if (!following && p.line) live.go(p.line);
+  if (dev && it.model) { view.tab = 'map'; view.page = null; renderEpisode(it, true); if (p.scene && mapApi) mapApi.mark(p.scene, { chip: p.place === 'chip', line: p.optLine, rowKey: p.rowKey }); if (p.line) openAt(p.line); return; }
   if ((p.place === 'card' || p.place === 'chip') && it.model) {
     view.tab = 'map';
     view.scene = p.scene;
@@ -498,6 +579,7 @@ function showProblem(it, p) {
 }
 
 function openScene(it, key) {
+  if (dev) { view.scene = null; openPage(it, key); return; } // правка сцены текстом – только у серий
   view.scene = key;
   if (mapApi) mapApi.select(key);
   if (draft && draft.id === it.e.id && draft.key === key && $('panel')) return; // идёт правка – панель не трогаем
@@ -529,8 +611,8 @@ function openScene(it, key) {
 const lockOf = (e) => (e.published && ['yes', 'no'].includes(e.published.state) ? e.published.state : 'unknown'); // не узнали – как вышедшая
 const isOpen = (e) => unlocked.get(e.id) === lockOf(e);
 // запрос с замком: unlock – статус, для которого его сняли. Статус у помощника уже другой (серия вышла) – спросить и повторить
-async function sendLocked(path, e, body, askText) {
-  const go = () => post(path, token, Object.assign({ id: e.id, baseSha: e.sha, engineSha }, body, isOpen(e) && lockOf(e) !== 'no' ? { unlock: lockOf(e) } : {}));
+async function sendLocked(act, e, body, askText) {
+  const go = () => store[act](Object.assign({ id: e.id, baseSha: e.sha, engineSha }, body, isOpen(e) && lockOf(e) !== 'no' ? { unlock: lockOf(e) } : {}));
   try { return await go(); } catch (err) {
     if (err.status !== 423) throw err;
     e.published = Object.assign({}, e.published, { state: err.body.state === 'yes' ? 'yes' : 'unknown' });
@@ -554,18 +636,18 @@ function startEdit(it, key, sp, again) {
   if (!sceneApi || !sp || draft) return;
   if (ses && ses.id === it.e.id && ses.dirty) { note({ text: T.saveFirst, warn: true }); return; }
   const e = it.e, g = seriesOf(e), api = { parseStory2: format.parseStory2, decisionIds: format.decisionIds, detectFormat: format.detectFormat, sceneKey: parser.sceneKey };
-  const send = (path, o, more) => sendLocked(path, e, Object.assign({ ops: [o] }, more), T.unlockAsk);
+  const send = (act, o, more) => sendLocked(act, e, Object.assign({ ops: [o] }, more), T.unlockAsk);
   const ed = openEditor({
     text: it.text, body: it.lines.slice(sp.start, sp.end), key, name: sp.name, api,
     check: (text) => checkDraft(g, e, text),
-    preview: (o) => send('/api/preview', o),
+    preview: (o) => send('preview', o),
     refuse: (st) => releasedNo(e, it.text, st),
     save: async (o, more) => {
       writing = true;
       const before = cachedCheck(g);
       // writing – до конца перечитывания: иначе ответ poll, ушедший до записи, примет свою запись за чужую правку
       let done = false;
-      try { await send('/api/save', o, more); done = true; } finally { if (!done) writing = false; }
+      try { await send('save', o, more); done = true; } finally { if (!done) writing = false; }
       await afterWrite(e.id, key, before, false);
     },
     onStory: (story) => { if (sceneApi) sceneApi.chat(story || it.parsed.story); },
@@ -586,7 +668,7 @@ async function checkDraft(g, e, text) {
   const me = ++draftSeq, p = pending.get(String(g.series).toLowerCase());
   if (p) await p.promise.catch(() => {}); // идёт проверка записанного текста – не отменяем её
   if (me !== draftSeq) throw Object.assign(new Error('old'), { status: 409 });
-  const r = await post('/api/check', token, { series: g.series, override: { id: e.id, text } });
+  const r = await store.check({ series: g.series, override: { id: e.id, text } });
   const c = countSev(r.problems.filter((x) => x.file === e.id)), was = cachedCheck(g);
   const old = was ? new Set(was.problems.map(probKey)) : null;
   return Object.assign(c, { fresh: old ? r.problems.filter((x) => !old.has(probKey(x))).map((x) => x.msg) : [] });
@@ -613,13 +695,15 @@ async function afterWrite(id, key, before, undone) {
 
 // fresh – из «Шаг назад» далеко за сохранения: после отмены окно начинает с нового текста файла (шаги назад сбрасываются)
 async function undoLast(it, fresh) {
-  if (writing || saving || !leaveDraft()) return;
+  const had = typedNow();
+  if (writing || saving || !fieldsDone()) return;
+  if (had) { note({ text: T.saveFirst, warn: true }); return; } // набранное в поле – теперь правка: сначала решить с ней
   const e = it.e, key = view && view.scene;
   // серия вышла, и откат вернул бы прежние названия сцен или кнопки – отказ сразу, без вопроса
   if (it.undoNo) { note({ text: it.undoNo, warn: true }); return; }
   if (lockOf(e) !== 'no' && !isOpen(e)) { if (!window.confirm(T.undoLocked[lockOf(e)])) return; unlocked.set(e.id, lockOf(e)); }
   writing = true;
-  try { await sendLocked('/api/undo', e, {}, T.undoLocked); }
+  try { await sendLocked('undo', e, {}, T.undoLocked); }
   catch (err) { writing = false; updateTop(); stepsNow(); note({ text: T.error(err.message), warn: true }); return; }
   if (fresh && ses && ses.id === e.id) {
     if (ses.drafted) sendDraft({ id: e.id, drop: true });
@@ -632,8 +716,10 @@ async function undoLast(it, fresh) {
 // outside – файл изменили снаружи: сказать об этом; начали печатать, пока читался список, – поле остаётся с пояснением
 async function reopen(id, key, outside) {
   let next;
-  try { next = await get('/api/stories', token); } catch (err) { note({ text: T.error(err.message), warn: true }); return null; }
+  try { next = await store.stories(); } catch (err) { note({ text: T.error(err.message), warn: true }); return null; }
   if (outside && draft && draft.ed.dirty()) { draft.ed.stale(); return null; }
+  if (dev && outside) { store.forget(id); cache.delete(id); ses = null; dev.opened(id, ''); next = await store.stories(); }
+  else if (outside && !fieldDone()) return null; // набранное – правка, она перенесётся на новый текст; не прошло – подождём, спросим снова
   dropDraft();
   closeTest();
   groups = next;
@@ -648,11 +734,15 @@ async function reopen(id, key, outside) {
   let it;
   try { it = await load(e); } catch (err) { message(T.error(err.message), 'warn'); return null; }
   if (!view || view.id !== id) return null;
+  if (dev) { dev.opened(id, e.sha); lastPlaced = null; }
   const scene = key && it.parsed && it.parsed.story.scenes[key] ? key : null;
   view.scene = scene;
   view.hl = null;
   if (!scene) closePanel();
+  // пока читали файл, на странице сцены набрали ещё – правкой: страница рисуется заново (карточка дерева своё поле держит сама)
+  if (typedNow() && pageApi && pageApi.editing()) { writing = false; pageApi.finish(); }
   renderEpisode(it, true);
+  if (places.any(id)) placesSoon(id); // карточки – уже для нового текста файла
   return it;
 }
 
@@ -667,13 +757,15 @@ async function poll() {
       if (e.bad === 'encoding') continue;
       const was = e.sha;
       let sha = '';
-      try { sha = (await get('/api/file?shaOnly=1&id=' + encodeURIComponent(e.id), token)).sha; } catch (err) {
+      try { sha = (await store.sha(e.id)).sha; } catch (err) {
+        if (dev) { if (err.status === 404 && !dev.failed) dev.trouble('gone'); return; }
         if (!err.status) linkLost(); // помощник не отвечает – сказать сразу, а не через минуту (Q3)
         if (err.status !== 404) return;
       }
       if (sha === was) continue;
       const now = groups.flatMap((g) => g.episodes).find((x) => x.id === e.id);
       if (writing || view !== v || !now || now.sha !== was) return; // пока спрашивали, уже обновилось (своё сохранение)
+      if (dev && (dev.failed || typedNow())) return; // слова ещё не записаны: запись сама скажет, что история открыта ещё раз
       if (draft && draft.ed.dirty()) { draft.ed.stale(); return; } // своё набранное не трогаем: что делать – под полем
       await reopen(e.id, v.scene, true);
       return;
@@ -688,7 +780,7 @@ function note(n) {
   const old = $('note');
   if (old) old.remove();
   if (!n) return;
-  const el = h('div', { className: 'note' + (n.warn ? ' warn' : ''), role: 'status' }, h('span', { text: n.text }),
+  const el = h('div', { className: 'note' + (n.warn ? ' warn' : ''), role: 'status' }, h('span', { text: our(n.text) }),
     n.act ? h('button', { className: 'tb note-act', type: 'button', 'data-act': 'note-act', onClick: () => { note(null); n.act.run(); }, text: n.act.label }) : null,
     h('button', { className: 'panel-close', type: 'button', 'aria-label': T.close, title: T.close, text: '×', onClick: () => note(null) }));
   el.id = 'note';
@@ -729,7 +821,8 @@ function prevEnd(api, chain, limit) {
 
 // scene – «Тест отсюда» или null – с начала
 async function startTest(it, scene) {
-  if (!leaveDraft()) return;
+  if (!fieldsDone()) return;
+  it = shown(cache.get(it.e.id)) || it; // и то, что было в открытом поле
   const e = it.e;
   view.scene = null; view.hl = null;
   closePanel();
@@ -801,25 +894,30 @@ function syncSession(it) {
   if (it.draftView) return; // текст с правками окна, а не с диска – сравнивать не с чем
   if (ses && ses.id === it.e.id) {
     if (ses.base === it.text) return;
-    if (!ses.dirty) { ses = makeSession({ id: it.e.id, text: it.text, engine: engineApi() }); updateTop(); return; }
+    if (dev || !ses.dirty) { ses = newSession(it); updateTop(); return; }
     const n = ses.count, r = ses.rebase(it.text);
     note(r.ok ? { text: T.rebased(n), stale: true } : { text: T.rebaseLost, warn: true, stale: true });
     updateTop(); saveDraftSoon();
     return;
   }
   if (ses && ses.dirty) flushDraft(ses);
-  ses = makeSession({ id: it.e.id, text: it.text, engine: engineApi() });
+  if (dev && ses) cache.delete(ses.id); // вернёмся – это новое открытие: «Отменить» вернёт к нему
+  ses = newSession(it);
   updateTop();
   restoreDraft(ses, it.e);
 }
 
+const newSession = (it) => makeSession({ id: it.e.id, text: it.text, engine: engineApi(), own: dev ? dev.run : null });
+
 // Черновик прошлого раза (окно закрылось, компьютер выключился) – правки снова в окне
 async function restoreDraft(s, e) {
+  if (dev) return; // своя история записана вся
   let d;
-  try { d = await get('/api/draft?id=' + encodeURIComponent(e.id), token); } catch { return; }
+  try { d = await store.draft(e.id); } catch { return; }
   if (ses !== s || s.dirty || !d || !d.draft || !Array.isArray(d.draft.ops) || !d.draft.ops.length) return;
   const r = s.restore(d.draft.ops);
   s.drafted = true; // черновик лежит у помощника: «Шаг назад» до конца или «Сохранить» его уберут
+  if (r.ok) places.drafted(e.id, s.parsed().story);
   if (r.ok) note({ text: T.draftBack(s.count) });
   else { note({ text: T.draftLost, warn: true }); sendDraft({ id: e.id, drop: true }); }
   updateTop();
@@ -828,9 +926,10 @@ async function restoreDraft(s, e) {
 }
 
 // Черновик на диске помощника – через секунду после правки; правок нет – убрать
-function saveDraftSoon() { clearTimeout(draftTimer); const s = ses; draftTimer = setTimeout(() => flushDraft(s), 700); }
+function saveDraftSoon() { if (dev) { if (ses) dev.write(ses.id, ses.text); return; } clearTimeout(draftTimer); const s = ses; draftTimer = setTimeout(() => flushDraft(s), 700); }
 // Окно закрывают (hide) – сразу: иначе правки, убранные «Шагом назад» за миг до этого, вернулись бы в следующий раз
 function flushDraft(s, hide) {
+  if (dev) return;
   clearTimeout(draftTimer); draftTimer = 0;
   if (!s) return;
   const e = groups.flatMap((g) => g.episodes).find((x) => x.id === s.id);
@@ -841,41 +940,49 @@ function flushDraft(s, hide) {
 }
 // по одному, в том порядке, в каком правили; keepalive браузер разрешает до 64 КБ
 function sendDraft(body, hide) {
-  const go = () => post('/api/draft', token, body, { keepalive: JSON.stringify(body).length < 20000 }).catch(() => {});
+  const go = () => store.setDraft(body, JSON.stringify(body).length < 20000).catch(() => {});
   draftChain = hide ? go() : draftChain.then(go);
 }
 
 // mark – пункт сцены, к которому прокрутить; opt – номер кнопки в нём (с 0)
 function openPage(it, key, mark, opt) {
-  if (!leaveDraft()) return;
-  if (!view.page) view.backTop = $('main').scrollTop; // вернуться к схеме – на то же место страницы
+  if (!fieldsDone()) return;
+  if (!view.page) { view.backTop = $('main').scrollTop; view.backKey = key; } // вернуться к схеме – на то же место страницы
   view.page = key; view.mark = Number.isInteger(mark) ? mark : null; view.markOpt = Number.isInteger(opt) ? opt : null; view.scene = null; view.hl = null;
-  view.choice = null; view.inline = null;
+  view.choice = null;
   closePanel();
   selectAt(it, key, mark, opt);
   renderEpisode(cache.get(it.e.id) || it);
 }
 
-// K1 + K2: щелчок по дереву – сразу страница сцены. Карточка голосования – сцена, где голосуют; вариант или «если» –
-// та же страница, прокрученная к своей кнопке или строке (n – карточка дерева, line – её строка в тексте)
-function pageFromTree(it, key, line, n) {
-  const story = it.parsed.story;
-  let scene = key;
-  if (n.kind === 'vote') { const v = it.model.votes.get(key); if (v && story.scenes[v.scene]) scene = v.scene; }
-  else if ((n.kind === 'voteask' || n.kind === 'voteopt') && story.scenes[n.vote]) scene = n.vote;
-  let mark = null, opt = null;
-  const find = (k) => {
-    if (!line || !story.scenes[k]) return false;
-    story.scenes[k].items.forEach((x, i) => {
-      if (mark !== null) return;
-      const j = x.options ? x.options.findIndex((o) => o.line === line) : -1;
-      if (j >= 0) { mark = i; opt = j; } else if (x.line === line || (x.node && x.node.line === line)) mark = i;
-    });
-    return mark !== null;
-  };
-  if (!find(scene)) for (const k of story.sceneOrder) if (find(k)) { scene = k; break; }
-  if (n.kind === 'vote' && mark === null) story.scenes[scene].items.forEach((x, i) => { if (mark === null && x.t === 'choice') mark = i; });
-  openPage(it, scene, mark, opt);
+// Схема на экране; открытое поле на карточке – «Готово» (false – не прошло); уходим со схемы – убрать её
+const mapOn = () => !!mapApi && !!mapApi.host && mapApi.host.isConnected;
+const mapDone = () => !mapOn() || !mapApi.finish || mapApi.finish();
+function mapOff() { if (mapApi && mapApi.close) mapApi.close(); mapApi = null; }
+
+// Чем правятся карточки дерева (editor/treeio.js): те же правки и замки, что у страницы сцены
+function treeIo(it) {
+  const e = it.e, lock = lockOf(e), disk = () => cache.get(e.id) || it;
+  return makeTreeIo(it, {
+    engine: engineApi(), lock, locked: lock !== 'no' && !isOpen(e), on: writable && !it.readOnly && !e.bad && !!ses && ses.id === e.id,
+    unlock: () => { unlocked.set(e.id, lock); renderEpisode(disk(), true); },
+    op: (op, mark, key) => { const r = pageOp(op, mark); if (r.ok && key && Number.isInteger(mark)) selectAt(null, key, mark); return r; },
+    typing: (op, key, item) => liveType(op, key, item), words: setTyped, select: (key, item, opt) => selectAt(null, key, item, opt),
+    note: (text, warn) => note({ text, warn: !!warn }), assets: () => assetsOf(e.id), sound: (n) => soundOf(n, e.id), media: (f) => mediaOf(e.id)(f),
+    own: (key, at, kind) => { if (!mapDone()) return; if (dev) { ownInto(e.id, { key, at }, true, kind); return; } view.media = { target: { key, at }, fromMap: true }; view.backTop = $('main').scrollTop; renderEpisode(disk()); },
+    // свой фон с компьютера: у своих историй – сразу
+    ownPic: dev ? (then) => dev.ownFile(e.id, null, (x) => { freshAssets(e.id); then(x.name); return true; }, 'picture') : null,
+    open: (key, item, opt) => {
+      if (!mapDone() || !leaveDraft()) return;
+      if (test && test.id === e.id && test.ui) { // идёт тест – сцена панелью поверх него, тест не закрываем
+        const x = Number.isInteger(item) && it.parsed.story.scenes[key] ? it.parsed.story.scenes[key].items[item] : null, o = x && x.options && Number.isInteger(opt) ? x.options[opt] : null;
+        view.hl = (o && o.line) || (x && x.line) || null; openScene(disk(), key); return;
+      }
+      openPage(disk(), key, item, opt);
+      if (Number.isInteger(opt)) { view.choice = { key, item, opt }; renderEpisode(disk()); }
+    },
+    move: (key, i, t) => moveRowTo(shown(disk()), key, i, t), save: () => saveAll(),
+  });
 }
 
 // Карточка варианта (K5): все кнопки выбора рядом; правки – те же, что у страницы сцены (pageOp)
@@ -895,7 +1002,7 @@ function renderChoice(it, host, c) {
     story, key, item, focus: opt, views, mode,
     lock: locked ? { state: lock === 'yes' ? 'yes' : 'unknown', onUnlock: () => { unlocked.set(it.e.id, lock); renderEpisode(disk, true); } } : null,
     scenes: story.sceneOrder.map((k) => ({ key: k, name: story.scenes[k].name })),
-    onOp: (op, mark) => pageOp(op, mark),
+    onOp: (op, mark) => pageOp(op, mark), words: setTyped,
     onNote: (text, warn) => note({ text, warn: !!warn }),
     assets: () => assetsOf(it.e.id),
     readers: (flag) => readersOf(it, flag),
@@ -957,18 +1064,18 @@ function renderPage(it, keep) {
     edit: on ? { on: true, locked: locked ? (lock === 'yes' ? 'yes' : 'unknown') : '', open: lock !== 'no' && !locked ? lock : '',
       onUnlock: () => { unlocked.set(it.e.id, lock); renderEpisode(disk, true); } } : { on: false },
     onOp: (op, mark) => pageOp(op, mark), L, onNote: (text, warn) => note({ text, warn: !!warn }),
-    onSelect: (i, opt) => selectAt(it, key, i, opt), onTyping: (op, i) => liveType(op, key, i),
+    onSelect: (i, opt) => selectAt(it, key, i, opt), onTyping: (op, i) => { setTyped(!!op); liveType(op, key, i); }, words: setTyped,
     // K4, вторая часть: другие сцены (для «Передвинуть»), файлы и звуки серии, название сцены
     itemsOf,
     onChoice: (item, opt) => { view.choice = { key, item, opt }; view.choiceTop = main.scrollTop; renderEpisode(disk, false); },
     lineOf: (n) => { const d = splitDoc(it.text); return d.lines[n - 1] ? d.lines[n - 1].text : ''; },
     assets: () => assetsOf(it.e.id), sound: (n) => soundOf(n, it.e.id),
     // K8: свой файл с компьютера – экран «Звуки и картинки» с местом вставки (at: { after } или { i } – заменить)
-    onOwn: (at) => { if (pageApi && pageApi.editing() && !pageApi.finish()) return; view.media = { target: { key, at } }; view.backTop = main.scrollTop; renderEpisode(disk); },
+    onOwn: (at, kind) => { if (pageApi && pageApi.editing() && !pageApi.finish()) return; if (dev) { ownInto(it.e.id, { key, at }, false, kind); return; } view.media = { target: { key, at } }; view.backTop = main.scrollTop; renderEpisode(disk); },
     rename: { why: lock === 'yes' ? T.pgRenameReleased : lock !== 'no' ? T.pgRenameUnknown : renameBlock(story, key) },
-    onBack: () => { view.page = null; view.mark = null; renderEpisode(disk); $('main').scrollTop = view.backTop || 0; if (mapApi) mapApi.select(key); const g = document.querySelector(`svg.tree .card[data-key="${CSS.escape(key)}"]`); if (g) g.focus({ preventScroll: true }); },
-    onText: () => { view.page = null; view.mark = null; view.tab = 'map'; renderEpisode(disk); openScene(shown(disk), key); },
-    onRead: canTest(it) ? () => { view.page = null; view.mark = null; renderEpisode(disk); startTest(shown(disk), key); } : null,
+    onBack: () => { if (!fieldsDone()) return; view.page = null; view.mark = null; renderEpisode(disk); $('main').scrollTop = view.backTop || 0; if (mapApi) mapApi.select(key); if (mapApi && mapApi.show && view.backKey !== key) mapApi.show(key); /* на странице перешли к другой сцене – показать её; иначе схема стоит, где была */ const g = document.querySelector(`.tree .card[data-key="${CSS.escape(key)}"]`); if (g) g.focus({ preventScroll: true }); },
+    onText: dev ? null : () => { if (!fieldsDone()) return; view.page = null; view.mark = null; view.tab = 'map'; renderEpisode(disk); openScene(shown(disk), key); },
+    onRead: canTest(it) ? () => { if (!fieldsDone()) return; view.page = null; view.mark = null; renderEpisode(disk); startTest(shown(disk), key); } : null,
   });
   view.mark = null; view.markOpt = null;
   // список сцен слева – и здесь: текущая выделена, щелчок – другая сцена (несохранённые правки остаются в окне)
@@ -983,64 +1090,6 @@ function renderPage(it, keep) {
   main.scrollTop = keep ? top : 0;
   // пришли со схемы к кнопке или строке – она посередине экрана
   if (keep || main.querySelector('.pg-mark-opt')) { const r = main.querySelector('.pg-mark-opt') || main.querySelector('.pg-mark'); if (r) r.scrollIntoView({ block: 'center' }); }
-}
-
-// R13: щелчок по словам на карточке дерева – строки этой сцены страницей поверх карточки, щёлкнутая строка – сразу в правке.
-// view.inline: { node – карточка, item – строка (null – только показать) }; после правки дерево рисуется заново – строки снова поверх
-function openInline(it) {
-  const at = view.inline, map = mapApi, story = it.parsed ? it.parsed.story : null;
-  if (!at || !map || !map.overlay || !story) { view.inline = null; return false; }
-  const n = map.layout && map.layout.byId.get(at.node);
-  let key = n ? n.key : null;
-  if (n && n.kind === 'vote') { const v = it.model.votes.get(n.key); key = v ? v.scene : null; }
-  if (!key || !story.scenes[key]) { view.inline = null; return false; }
-  const name = story.scenes[key].name;
-  let L = null;
-  try { L = sceneItems(engineApi(), splitDoc(it.text), it.parsed, name); } catch { L = null; }
-  const items = L ? L.items : null;
-  const lock = lockOf(it.e), locked = lock !== 'no' && !isOpen(it.e);
-  const on = writable && !it.readOnly && !it.e.bad && !!ses && ses.id === it.e.id && !!items;
-  const disk = cache.get(it.e.id) || it;
-  // нажали мимо: открытое поле – «Готово»; не прошло – строки остаются с причиной
-  const out = () => {
-    const was = view.inline;
-    view.inline = null;
-    if (inlineApi && inlineApi.editing() && !inlineApi.finish()) { view.inline = was; return; }
-    if (inlineApi) { inlineApi.close(); inlineApi = null; }
-    map.closeOverlay();
-  };
-  const host = map.overlay(at.node, out, Number.isInteger(at.item) ? at.item : null);
-  if (!host) { view.inline = null; return false; }
-  host.classList.add('pg');
-  const api = drawPage(host, {
-    story, key, rows: chatRows(story, key, items), info: sceneInfo(story, key), mark: at.item === null && Number.isInteger(view.mark) ? view.mark : null, markOpt: null,
-    inline: true, media: mediaOf(it.e.id),
-    edit: on ? { on: true, locked: locked ? (lock === 'yes' ? 'yes' : 'unknown') : '', open: lock !== 'no' && !locked ? lock : '',
-      onUnlock: () => { unlocked.set(it.e.id, lock); renderEpisode(disk, true); } } : { on: false },
-    onOp: (op, mark) => pageOp(op, mark), L, onNote: (text, warn) => note({ text, warn: !!warn }),
-    onSelect: (i, opt) => selectAt(it, key, i, opt), onTyping: (op, i) => liveType(op, key, i),
-    itemsOf: (k) => { try { return sceneItems(engineApi(), splitDoc(it.text), it.parsed, k); } catch { return null; } },
-    onChoice: (item, opt) => { view.inline = null; view.page = key; view.choice = { key, item, opt }; view.choiceTop = 0; renderEpisode(disk, false); },
-    lineOf: (k) => { const d = splitDoc(it.text); return d.lines[k - 1] ? d.lines[k - 1].text : ''; },
-    assets: () => assetsOf(it.e.id), sound: (k) => soundOf(k, it.e.id),
-    onOwn: (to) => { if (api.editing() && !api.finish()) return; view.inline = null; view.media = { target: { key, at: to } }; view.backTop = $('main').scrollTop; renderEpisode(disk); },
-    rename: { why: '' },
-    // R13 г: строку тянут на другую карточку схемы
-    away: map.rowTarget ? { at: (x, y) => map.rowTarget(x, y, at.node), hint: (t) => map.dropHint(t), drop: (i, t) => moveRowTo(it, key, i, t) } : null,
-    onBack: out,
-    onOpen: () => { if (api.editing() && !api.finish()) return; openPage(it, key); },
-    onText: () => {},
-    onRead: null,
-  });
-  inlineApi = Object.assign({}, api, { close: (keep) => { api.close(); map.closeOverlay(keep); } });
-  host.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented && !api.editing()) { e.preventDefault(); out(); } });
-  view.mark = null;
-  if (map.settle) map.settle(); // щёлкнутая строка – там же на экране, где были её слова
-  // фон и звук: щелчок по словам – выбрать другой из списка серии
-  const pickKind = (i) => { let y = story.scenes[key].items[i]; while (y && y.t === 'cond') y = y.node; return !!y && (y.t === 'bg' || y.t === 'sound'); };
-  if (Number.isInteger(at.item)) { const i = at.item; at.item = null; if (pickKind(i)) api.runAct(i, 'replace'); else api.openRow(i); }
-  else if (at.act) { const a = at.act; at.act = null; api.runAct(a.item, a.act); }
-  return true;
 }
 
 // R13 г: строку i сцены fromKey перетащили на карточку схемы: t – { key, after, end } из rowTarget. Та же правка, что
@@ -1061,37 +1110,20 @@ function moveRowTo(it, fromKey, i, t) {
   while (after >= -1 && !placeOk(L2, after)) after--;
   if (after < -1) { note({ text: T.pgMoveNoPlace, warn: true }); return { ok: false }; }
   if (same && (after === i || after === i - 1)) return null; // то же место
-  const r = treeApply(rowOps.move(L, from, i, after, same ? undefined : to, L2));
-  const said = r && r.ok ? [same ? '' : T.pgMovedInto(to), lockOf(it.e) !== 'no' ? T.pgMoveReleased : ''].filter(Boolean).join(' ') : '';
+  const op = rowOps.move(L, from, i, after, same ? undefined : to, L2), r = treeApply(op, null, ['room', 'bg']);
+  const said = r && r.ok ? [same ? '' : T.pgMovedInto(to), op.gone && op.gone.length ? T.pgBgGone(op.gone[0]) : '', lockOf(it.e) !== 'no' ? T.pgMoveReleased : ''].filter(Boolean).join(' ') : '';
   if (r && !r.ok) note({ text: r.msg || T.pgRefused, warn: true });
   else if (said) note({ text: said, warn: lockOf(it.e) !== 'no' });
   return r;
 }
 
-// ▶ у звука на дереве: ещё раз – стоп. Нет файла – звук собирает телефон
-let treePlayer = null;
-function playTree(name, id, el) {
-  const was = treePlayer;
-  if (was) { was.audio.pause(); was.el.classList.remove('on'); treePlayer = null; if (was.name === name && was.el === el) return; }
-  soundOf(name, id).then((url) => {
-    if (!url) { note({ text: T.pgNoSound }); return; }
-    const audio = new Audio(url);
-    treePlayer = { audio, el, name };
-    el.classList.add('on');
-    audio.addEventListener('ended', () => { if (treePlayer && treePlayer.audio === audio) { el.classList.remove('on'); treePlayer = null; } });
-    audio.play().catch(() => { el.classList.remove('on'); if (treePlayer && treePlayer.audio === audio) treePlayer = null; });
-  });
-}
-
 // Картинка серии с помощника (git сайта) → адрес blob: или null – тогда подпись
-// ответ без картинки (204) тоже читаем до конца: иначе браузер считает его оборванным
 // «файла нет» помним минуту: файл могли добавить на сайт
 function mediaOf(id) {
   return (name) => {
     const k = id + '|' + name;
     if (!media.has(k)) {
-      const p = fetch('/api/media?id=' + encodeURIComponent(id) + '&name=' + encodeURIComponent(name), { headers: { 'X-Editor-Token': token }, cache: 'no-store', credentials: 'same-origin' })
-        .then((r) => (r.status === 200 ? r.blob() : r.arrayBuffer().then(() => null))).then((b) => (b && b.size ? URL.createObjectURL(b) : null)).catch(() => null);
+      const p = store.media(id, name).then((b) => (b && b.size ? URL.createObjectURL(b) : null)).catch(() => null);
       media.set(k, p);
       p.then((url) => { if (!url) setTimeout(() => { if (media.get(k) === p) media.delete(k); }, 60000); });
     }
@@ -1102,7 +1134,7 @@ function mediaOf(id) {
 const assetsCache = new Map();
 function assetsOf(id) {
   if (!assetsCache.has(id)) {
-    const p = get('/api/assets?id=' + encodeURIComponent(id), token).catch(() => ({ pictures: [], videos: [], audio: [], sounds: [] }));
+    const p = store.assets(id).catch(() => ({ pictures: [], videos: [], audio: [], sounds: [] }));
     assetsCache.set(id, p);
   }
   return assetsCache.get(id);
@@ -1111,8 +1143,7 @@ function assetsOf(id) {
 function soundOf(name, id) {
   const k = (id ? id + '|♪' : '♪|') + name;
   if (!media.has(k)) {
-    const p = fetch('/api/sound?name=' + encodeURIComponent(name) + (id ? '&id=' + encodeURIComponent(id) : ''), { headers: { 'X-Editor-Token': token }, cache: 'no-store', credentials: 'same-origin' })
-      .then((r) => (r.status === 200 ? r.blob() : r.arrayBuffer().then(() => null))).then((b) => (b && b.size ? URL.createObjectURL(b) : null)).catch(() => null);
+    const p = (store.soundUrl ? store.soundUrl(name, id) : store.sound(name, id).then((b) => (b && b.size ? URL.createObjectURL(b) : ''))).then((u) => u || null).catch(() => null);
     media.set(k, p);
   }
   return media.get(k);
@@ -1132,7 +1163,7 @@ function dropMedia(keep) {
 // ---- K8: экран «Звуки и картинки» (editor/mediascreen.js) ----
 // Открыть: из полосы слева (target – null) или со страницы сцены («+» → «Свой файл», «Заменить» → «Свой файл с компьютера»)
 async function openMedia(target) {
-  if (!leaveDraft()) return;
+  if (!fieldsDone()) return;
   let e = view && view.kind === 'episode' ? groups.flatMap((g) => g.episodes).find((x) => x.id === view.id) : null;
   if (!e) { const g = (view && view.kind === 'series' && groups.find((x) => x.series === view.name)) || groups[0]; e = g ? g.episodes.find((x) => !x.bad) : null; }
   if (!e) return;
@@ -1146,7 +1177,7 @@ async function openMedia(target) {
 function closeNew() { if (newApi) { newApi.close(); newApi = null; } }
 // Пустой экран под форму: поле правки, тест, панель, страница сцены закрыты
 function newScreen() {
-  if (!leaveDraft()) return null;
+  if (!fieldsDone()) return null;
   closeTest(); closePanel(); closeNew();
   if (pageApi) { pageApi.close(); pageApi = null; }
   if (mediaApi) { mediaApi.close(); mediaApi = null; }
@@ -1167,7 +1198,7 @@ function openNew() {
   newApi = drawNewStory(host, {
     onCancel: () => { closeNew(); view = null; list(); },
     onCreate: async (form, pics) => {
-      const r = await createStory({ get, post, upload, token, engineSha }, form, pics);
+      const r = await createStory({ store, engineSha }, form, pics);
       await afterCreate(r.id, r.warn ? { text: r.warn, warn: true } : { text: NT.created(form.title) });
     },
   });
@@ -1188,7 +1219,7 @@ async function openNewEpisode(g) {
     series: g.series, n, prev: last.n || n - 1, people,
     onCancel: () => { closeNew(); openSeries(g); },
     onCreate: async (title) => {
-      const r = await post('/api/new-episode', token, { engineSha, from: last.id, title });
+      const r = await store.newEpisode({ engineSha, from: last.id, title });
       await afterCreate(r.id, { text: NT.epCreated(r.n || n) });
     },
   });
@@ -1196,7 +1227,7 @@ async function openNewEpisode(g) {
 // Создали файл: список заново, новая серия – на дереве
 async function afterCreate(id, n) {
   closeNew();
-  groups = await get('/api/stories', token);
+  groups = await store.stories();
   drawSide();
   const e = groups.flatMap((g) => g.episodes).find((x) => x.id === id);
   if (e) await openEpisode(e); else list();
@@ -1204,7 +1235,7 @@ async function afterCreate(id, n) {
 }
 // «Герои»: открытой серии (или первой серии сериала на экране)
 async function openPeople() {
-  if (!leaveDraft()) return;
+  if (!fieldsDone()) return;
   let e = view && view.kind === 'episode' ? groups.flatMap((g) => g.episodes).find((x) => x.id === view.id) : null;
   if (!e) { const g = (view && view.kind === 'series' && groups.find((x) => x.series === view.name)) || groups[0]; e = g ? g.episodes.find((x) => !x.bad) : null; }
   if (!e) return;
@@ -1230,7 +1261,7 @@ function renderPeople(it) {
   const op = (x) => { const r = pageOp(x); if (r && r.ok && x.act === 'set' && x.name && x.name !== x.who) afterRename(e, x.who); return r; };
   newApi = drawPeople(host, {
     story, write: on, fixed: lockOf(e) !== 'no' ? NT.fixed(lockOf(e)) : '', op, photo: mediaOf(e.id), onBack: back,
-    upload: async (name, pic) => { const key = await uploadPhoto({ upload, token }, e.id, name, pic); freshAssets(e.id); return key; },
+    upload: async (name, pic) => { const key = await uploadPhoto({ store }, e.id, name, pic); freshAssets(e.id); return key; },
   });
 }
 async function afterRename(e, old) {
@@ -1280,20 +1311,17 @@ function renderMedia(it) {
     const words = (i) => { const r = rows.find((x) => x.item === i); return r ? String(r.text || r.mediaWords || r.label || '').replace(/\s+/g, ' ').slice(0, 40) : ''; };
     target = Number.isInteger(at.i) ? { scene: sc.name, words: words(at.i), replace: true } : { scene: sc.name, words: at.after >= 0 ? words(at.after) : '', first: at.after < 0 };
   }
-  const back = () => { const k = m.target && m.target.key; view.media = null; if (k && story && story.scenes[k]) view.page = k; renderEpisode(cache.get(e.id) || it); };
+  const back = () => { const k = m.target && m.target.key; view.media = null; if (k && story && story.scenes[k] && !m.fromMap) view.page = k; renderEpisode(cache.get(e.id) || it); if (k && mapOn() && mapApi.show) mapApi.show(k); };
   // список сцен слева: щелчок – страница сцены
-  drawOutline(it, (k) => { view.media = null; view.page = k; view.mark = null; renderEpisode(cache.get(e.id) || it); });
+  drawOutline(it, (k) => { view.media = null; view.mark = null; view.tab = 'map'; renderEpisode(cache.get(e.id) || it); if (mapOn() && mapApi.show) mapApi.show(k); });
   outlineAt(null);
   mediaApi = drawMedia(host, {
     title: g ? g.series : '', target, onNoTarget: back,
     assets: () => assetsOf(e.id).then((a) => { m.upload = a.upload || {}; return a; }), uses: () => usesFor(it), heroOf: (n) => (story ? heroOf(story, n) : ''),
     sound: (n) => soundOf(n, e.id), media: mediaOf(e.id),
     write: on || (writable && !it.readOnly && !e.bad), ffmpeg: true, fresh: m.fresh || '',
-    upload: async (kind, name, source, blob) => {
-      const q = new URLSearchParams(Object.assign({ id: e.id, kind, name }, source));
-      return upload('/api/upload?' + q, token, blob);
-    },
-    remove: (key) => post('/api/media-remove', token, { id: e.id, key }),
+    upload: (kind, name, source, blob) => store.upload(Object.assign({ id: e.id, kind, name }, source), blob),
+    remove: (key) => store.removeMedia({ id: e.id, key }),
     reload: (fresh) => { freshAssets(e.id); m.fresh = fresh || ''; renderEpisode(cache.get(e.id) || it); },
     freshen: (fresh) => { freshAssets(e.id); m.fresh = fresh || ''; }, // список на месте, экран не перерисовывается
     onInsert: (x) => insertOwn(it, m.target, x),
@@ -1303,6 +1331,20 @@ function renderMedia(it) {
   assetsOf(e.id).then((a) => { if (mediaApi && a && a.upload && a.upload.ffmpeg === false) { const b = host.querySelector('[data-act="md-sound-file"]'); if (b) { b.disabled = true; b.title = MT.noFfmpeg; } } });
 }
 // «Вставить» на экране «Звуки и картинки»: строка в место, откуда пришли (или замена строки) – одна правка
+// Свои истории: файл выбирают прямо у места вставки, экрана «Звуки и картинки» нет
+function ownInto(id, t, fromMap, only = '') {
+  const m = view.media = { target: t, fromMap }, el = document.activeElement, r = el && el !== document.body ? el.getBoundingClientRect() : null;
+  view.media = null;
+  dev.ownFile(id, r && r.width ? { x: r.left, y: r.bottom } : null, (x) => {
+    if (!view || view.id !== id) return false;
+    freshAssets(id);
+    view.media = m;
+    const d = insertOwn(cache.get(id), t, x);
+    view.media = null;
+    if (!d.ok) note({ text: d.msg || MT.noTarget, warn: true });
+    return d.ok;
+  }, only);
+}
 function insertOwn(it, t, x) {
   if (!t || !ses) return { ok: false, msg: MT.noTarget };
   const s = shown(it), story = s.parsed.story, sc = story.scenes[t.key];
@@ -1321,9 +1363,10 @@ function insertOwn(it, t, x) {
   }
   const op = set ? rowOps.set(L, sc.name, t.at.i, wrapLike(old, node)) : rowOps.insert(L, sc.name, t.at.after, node);
   const m = view.media;
-  view.media = null; view.page = t.key;
-  const r = pageOp(op, set ? t.at.i : t.at.after + 1);
+  view.media = null; view.page = m.fromMap ? null : t.key;
+  const at = set ? t.at.i : t.at.after + 1, r = pageOp(op, at);
   if (!r.ok) { view.media = m; return r; }
+  if (m.fromMap && mapOn() && mapApi.pickRow) mapApi.pickRow({ key: t.key, item: at });
   return r;
 }
 
@@ -1332,38 +1375,74 @@ function insertOwn(it, t, x) {
 function releasedNo(e, baseText, story) {
   if (!e || lockOf(e) === 'no' || typeof baseText !== 'string' || !story) return null;
   const d = decisionsChanged(engineApi().parseStory2(baseText).story, story);
-  return d ? releasedMsg(lockOf(e), d.scene, d.people) : null;
+  return d ? releasedMsg(lockOf(e), d.scene, d.people, d.why) : null;
 }
-function pageOp(op, mark) {
+// сколько в серии строк «удалили» и «вернули» и чьи они
+const groupEvents = (s) => Object.values(s.scenes).flatMap((x) => x.items.map(innerNode).filter((n) => n && (n.t === 'removed' || n.t === 'returned')).map((n) => n.t + n.who)).sort().join('|');
+// tidy – что прибрать после переноса строки: 'room' – пустая личка (всегда), 'bg' – фон, которого никто не увидит (только у
+// перетаскивания: клавишами строку ведут мимо соседней по шагу)
+function pageOp(op, mark, tidy = ['room']) {
   if (saving || writing) return { ok: false, msg: T.saving };
   if (!ses) return { ok: false, msg: T.pgRefused };
   // вышедшая серия: отказ до правки, а не только при сохранении
   const ep = view && cache.get(view.id) ? cache.get(view.id).e : null;
   if (ep && lockOf(ep) !== 'no') {
+    const op0 = releasedOp(lockOf(ep), op);
+    if (op0) return { ok: false, code: 'released', msg: op0 };
     const t = runOps(engineApi(), ses.text, [op]), no = t.ok ? releasedNo(ep, ses.base, t.parsed.story) : null;
     if (no) return { ok: false, code: 'released', msg: no };
   }
-  const r = ses.do(op);
-  if (!r.ok) return r;
+  // «удалили» и «вернули»: соседние сообщения остаются в своих чатах – или отказ
+  const ev = eventOp(engineApi(), ses.text, op);
+  if (!ev) return { ok: false, msg: CT.chatsMoved };
+  op = ev;
+  // сообщение общего чата туда, где главного героя в чате нет, не ставим: зритель его не увидит
+  if (['insertItem', 'moveItem', 'sceneText', 'setItem'].includes(op.op) && /удалил/i.test(ses.text)) {
+    const t = runOps(engineApi(), ses.text, [op]), a = ses.parsed().story;
+    if (t.ok && hiddenRows(t.parsed.story).length > hiddenRows(a).length && groupEvents(a) === groupEvents(t.parsed.story)) return { ok: false, msg: CT.hiddenMsg(a.me || 'Ира') };
+  }
+  if (op.op === 'moveItem') {
+    const x = tidyMove(engineApi(), ses.text, op, tidy);
+    if (x) { Object.assign(op, x); mark = x.land; } // прибранное – часть того же шага
+  }
+  const st0 = ses.parsed().story, hand0 = places.of(ses.id, st0), r = ses.do(op);
+  if (!r.ok) return dev ? Object.assign(r, { msg: our(r.msg) }) : r;
+  typed = false; // набранное стало правкой – второй раз не считаем
   ses.seal(); // одно «Готово» – один шаг
   if (noteNow && noteNow.stale) note(null); // «Серию изменили в другом месте…» – уже не о том, что на экране (Q3)
   if (op.op === 'renameScene' && view && view.page) view.page = engineApi().sceneKey(op.name); // та же сцена, новое название
   view.mark = Number.isInteger(mark) ? mark : op.at.item;
+  // карточки, расставленные руками, – на своих местах и с новым текстом; шаг помнит, как стояли
+  if (hand0) { ses.tag({ before: hand0, after: places.of(ses.id, ses.parsed().story) }); placesSoon(ses.id); }
   const at = placeAfter(op, false, view.mark);
-  afterStep();
+  freshCards = true;
+  try { afterStep(); } finally { freshCards = false; }
   if (at) selectAt(null, at.key, at.item, at.opt);
+  if (op.more) r.land = op.land;
   return r;
 }
 // Правка мышью на дереве (место – новая или изменённая сцена): тот же шаг, потом схема показывает новое – раскрывает ветку, доводит до видного места, подсвечивает
 const treeViews = new WeakMap(); // правка мышью → вид схемы до неё
-function treeApply(op, focus) {
+function treeApply(op, focus, tidy) {
   const id = view ? view.id : null, before = id ? viewOf(id) : null;
-  const r = pageOp(op);
+  const r = pageOp(op, undefined, tidy);
   if (r && r.ok && before) treeViews.set(op, before);
   if (r && r.ok && focus && mapApi && mapApi.focus) mapApi.focus(focus);
   if (r && r.ok && focus) { const k = (focus.fresh || [])[0] || (focus.keys || [])[0]; if (k) selectAt(null, k); }
   return r;
 }
+// Карточки дерева переставили или растянули (cardmove.js): текст тот же, но это шаг – «Шаг назад» вернёт и его.
+// key null – дерево само поставило новую карточку рядом с её «родителем»: это часть последней правки
+let freshCards = false;
+function handMoved(id, before, after, key) {
+  const mine = ses && ses.id === id, it = cache.get(id), story = mine ? ses.parsed().story : it && it.parsed ? it.parsed.story : null;
+  if (!story) return;
+  places.set(id, story, after);
+  if (mine) { if (key === null) ses.tag({ before, after }); else ses.place({ before, after }, key); }
+  placesSoon(id);
+  updateTop();
+}
+const placesSoon = (id) => places.save(id, () => { const it = cache.get(id); return it && it.parsed ? it.parsed.story : null; });
 function afterStep() {
   updateTop();
   saveDraftSoon();
@@ -1382,9 +1461,12 @@ function stepsNow() {
 function step(back) {
   if (ses && (saving || writing)) { if (stepsLater.length < 50) stepsLater.push(back); return; }
   if (!ses) return;
-  if (pageApi && pageApi.editing() && !pageApi.finish()) return;
-  const s = back ? ses.undo() : ses.redo();
+  if ((pageApi && pageApi.editing() && !pageApi.finish()) || !mapDone()) return;
+  if (noteNow && noteNow.stale) note(null);
+  const was = ses.parsed().story, hand = places.of(ses.id, was), s = back ? ses.undo() : ses.redo();
   if (!s) return;
+  if (s.hand !== undefined || hand) { places.set(ses.id, s.hand !== undefined ? ses.parsed().story : was, s.hand !== undefined ? s.hand : hand); placesSoon(ses.id); }
+  if (s.op.op === 'place') { const it = cache.get(ses.id); updateTop(); if (it && view && view.id === ses.id && mapOn()) renderEpisode(it, true); return; }
   const at = s.op && s.op.at ? s.op.at : {}, name = s.op.op === 'moveItem' && !back ? s.op.to.scene : s.op.op === 'renameScene' && !back ? s.op.name : at.scene;
   if (view && view.page && name && parser.sceneKey(name) !== view.page) {
     const k = parser.sceneKey(name), st = ses.parsed().story;
@@ -1397,11 +1479,27 @@ function step(back) {
   if (to) selectAt(null, to.key, to.item, to.opt);
 }
 
+// «Отменить»: все несохранённые правки сразу, без вопроса – одно «Вернуть» ставит их обратно (и то, что набрали в открытом поле).
+// Карточки, расставленные руками, остаются где стояли: речь только о тексте
+function dropAll() {
+  if (!ses || saving || writing) return;
+  if (pageApi && pageApi.editing() && !pageApi.finish()) pageApi.cancel();
+  if (!mapDone() && mapApi.cancel) mapApi.cancel();
+  const n = ses.count, hand = places.of(ses.id, ses.parsed().story);
+  if (!ses.drop()) { updateTop(); return; }
+  if (hand) { ses.tag({ before: hand, after: places.of(ses.id, ses.parsed().story) }); placesSoon(ses.id); }
+  view.mark = null;
+  note({ text: T.dropped(n), stale: true, act: { label: T.stepFwd, run: () => step(false) } });
+  afterStep();
+}
+const setTyped = (yes) => { if (typed !== yes) { typed = yes; updateTop(); } };
+
 // «Сохранить»: что изменится – у помощника; новые ошибки, пустая сцена, заметки для Claude – с вопросом.
 // Кнопки вышедшей серии не меняются вовсе – окно не даёт такую правку (releasedNo), помощник отказывает (422 released)
 async function saveAll() {
-  if (!ses || !ses.dirty || saving || writing) return;
-  if (pageApi && pageApi.editing() && !pageApi.finish()) return;
+  if (dev) { fieldsDone(); return; } // своя история пишется сама; Ctrl + S – закрыть поле
+  if (!ses || saving || writing) return;
+  if ((pageApi && pageApi.editing() && !pageApi.finish()) || !mapDone() || !ses.dirty) return;
   const s = ses, ops = s.pending(), text = s.text;
   if (!ops) { await stepBackSave(s); return; }
   const e = groups.flatMap((g) => g.episodes).find((x) => x.id === s.id);
@@ -1409,7 +1507,7 @@ async function saveAll() {
   const g = seriesOf(e), before = g ? cachedCheck(g) : null;
   saving = true; updateTop();
   try {
-    const p = await sendLocked('/api/preview', e, { ops }, T.unlockAsk);
+    const p = await sendLocked('preview', e, { ops }, T.unlockAsk);
     let more = {};
     const notes = p.comments && p.comments.length > 0; // уходят заметки для Claude – тоже с вопросом
     if (p.newErrors.length || p.emptied || notes) {
@@ -1421,7 +1519,7 @@ async function saveAll() {
     // черновик, который ещё ждёт отправки или в пути, пришёл бы уже после записи и остался бы у помощника: отменили
     // сохранение – и старая правка вернулась бы сама. Поэтому таймер гасим и ждём очередь; запись не вышла – черновик снова нужен
     clearTimeout(draftTimer); draftTimer = 0;
-    try { await draftChain; await sendLocked('/api/save', e, Object.assign({ ops }, more), T.unlockAsk); done = true; } finally { if (!done) { writing = false; saveDraftSoon(); } }
+    try { await draftChain; await sendLocked('save', e, Object.assign({ ops }, more), T.unlockAsk); done = true; } finally { if (!done) { writing = false; saveDraftSoon(); } }
     s.saved(text);
     s.drafted = false;
     saving = false;
@@ -1443,7 +1541,7 @@ async function stepBackSave(s) {
   try {
     const want = await sha256hex(text);
     writing = true;
-    try { await sendLocked('/api/undo', e, { wantSha: want }, T.undoLocked); }
+    try { await sendLocked('undo', e, { wantSha: want }, T.undoLocked); }
     catch (err) {
       writing = false;
       if (err.status === 409 && err.body && err.body.code === 'far') { note({ text: T.backFar, warn: true, act: { label: T.undo, run: () => undoLast(it, true) } }); return; }
@@ -1480,19 +1578,21 @@ function askSave(p) {
   });
 }
 
-// Верхняя полоса: «Шаг назад», «Вернуть», «Не сохранено: N правок» + «Сохранить»
+// Верхняя полоса: «Шаг назад», «Вернуть»; справа, всегда на одном месте – «Не сохранено: N правок», «Отменить», «Сохранить»
 function topBar() {
   const back = h('button', { className: 'top-btn', type: 'button', 'data-act': 'step-back', title: T.stepBackTip, onClick: () => step(true) }, h('span', { className: 'top-ic', 'aria-hidden': 'true', text: '↶' }), T.stepBack);
   const fwd = h('button', { className: 'top-btn', type: 'button', 'data-act': 'step-fwd', title: T.stepFwdTip, onClick: () => step(false) }, h('span', { className: 'top-ic', 'aria-hidden': 'true', text: '↷' }), T.stepFwd);
   const state = h('span', { className: 'top-state', role: 'status' });
   const save = h('button', { className: 'top-save', type: 'button', 'data-act': 'save-all', title: T.saveTip, onClick: () => saveAll(), text: T.saveAll });
-  const box = h('div', { className: 'top-edit' }, h('div', { className: 'top-steps' }, back, fwd), h('div', { className: 'top-saveBox' }, state, save));
+  const drop = h('button', { className: 'top-drop', type: 'button', 'data-act': 'drop-all', title: T.dropTip, onClick: () => dropAll(), text: T.dropAll });
+  const box = h('div', { className: 'top-edit' }, h('div', { className: 'top-steps' }, back, fwd), h('div', { className: 'top-saveBox' }, state, drop, dev ? null : save));
   box.id = 'topEdit';
-  box.hidden = true;
+  box.hidden = !writable;
   $('engine').before(box);
-  ways = makeWays({ onPick: pickWay, onWidth: applyWay });
+  ways = makeWays({ first: prefs.get('way'), onSet: (w) => prefs.set('way', w), onPick: pickWay, onWidth: applyWay });
   $('engine').before(ways.el);
   live = makeLive($('app'), { onPick: fromChat, onKeys: keys });
+  makeSplit({ app: $('app'), live: live.el, first: prefs.get('chatW'), onSet: (w) => prefs.set('chatW', w), onDone: () => redraw() });
   applyWay();
 }
 
@@ -1532,19 +1632,24 @@ function firstLineOf() {
   const it = shown(cache.get(view.id)), s = it && it.parsed && it.parsed.story, sc = s && s.scenes[s.sceneOrder[0]];
   return sc && sc.items.length ? sc.items[0].line : 0;
 }
-// Открытое поле правки закрыть, как «Готово»; false – не прошло или человек остался в правке текста
+// Открытое поле на странице сцены или на карточке – «Готово»; false – не прошло: поле остаётся с причиной
+const fieldDone = () => !(pageApi && pageApi.editing() && !pageApi.finish()) && mapDone();
+// Уйти с экрана – то же «Готово» (каждый уход зовёт её); false – не прошло или человек остался в правке текста
 function fieldsDone() {
   if (draft && !leaveDraft()) return false;
-  for (const a of [pageApi, inlineApi]) if (a && a.editing() && !a.finish()) return false;
-  return true;
+  if (dev) dev.finish();
+  return fieldDone();
 }
+// В открытом поле уже новые слова; есть ли что терять, если окно закроют
+const typedNow = () => typed && !!((pageApi && pageApi.editing()) || (mapOn() && mapApi.editing && mapApi.editing()));
+const unsavedNow = () => !!((draft && draft.ed.dirty()) || (ses && ses.dirty) || typedNow());
 
 // Что показывать в переписке: текст окна (it – из shown()), файлы и звуки серии, начало – после прошлых серий
 function liveShow(it) {
   const e = it.e;
   if (!it.parsed || !it.parsed.story.sceneOrder.length) { live.show({ id: e.id, why: T.liveNo(e.bad ? T.bad[e.bad] : T.liveNoScenes) }); return; }
-  live.show({ id: e.id, text: it.text, story: it.parsed.story, media: mediaOf(e.id), sound: (n) => soundOf(n, e.id),
-    own: () => assetsOf(e.id).then((a) => (a.sounds || []).filter((x) => x && x.own).map((x) => x.name)), carry: () => carryOf(e) });
+  live.show({ id: e.id, text: it.text, story: it.parsed.story, quiet: !!dev, media: mediaOf(e.id), sound: (n) => soundOf(n, e.id),
+    own: () => assetsOf(e.id).then((a) => (a.sounds || []).filter((x) => x && (dev || x.own)).map((x) => x.name)), carry: () => carryOf(e) });
 }
 // Перенос из прошлых серий («кнопками по умолчанию», как в тесте): без него часть строк «если …» не увидеть
 const carries = new Map(); // серия → { key, p }
@@ -1587,6 +1692,7 @@ function selectAt(it, key, item, opt) {
   const was = atNow(x);
   if (was && was.key === key && was.item === item && (Number.isInteger(was.opt) ? was.opt : null) === (Number.isInteger(opt) ? opt : null)) return void live.go(was.line);
   view.at = Number.isInteger(item) ? { key, item, opt: Number.isInteger(opt) ? opt : null, line, text: x.text } : null;
+  if (dev) dev.placeAt(view.id, x.parsed.story, { key, item });
   if (!view.page && mapApi && mapApi.at) mapApi.at(atNow(x));
   live.go(line);
 }
@@ -1598,7 +1704,7 @@ function placeAfter(op, back, mark) {
   if (!s || !op || !op.at) return null;
   if ((op.op === 'removeItem' && !back) || (op.op === 'insertItem' && back)) return null;
   const away = op.op === 'moveItem' && !back && op.to.scene !== op.at.scene;
-  const k = key(op.op === 'moveItem' && !back ? op.to.scene : op.at.scene), item = away ? op.to.after + 1 : mark;
+  const k = key(op.op === 'moveItem' && !back ? op.to.scene : op.at.scene), item = op.more && !back ? op.land : away ? op.to.after + 1 : mark;
   if (!['setText', 'insertItem', 'removeItem', 'moveItem', 'setItem', 'option'].includes(op.op) || !s.scenes[k] || !Number.isInteger(item) || !s.scenes[k].items[item]) return null;
   return { key: k, item, opt: Number.isInteger(op.at.opt) ? op.at.opt : null };
 }
@@ -1613,6 +1719,7 @@ function openAt(line) {
   following = true;
   try {
     view.at = { key: t.scene, item, opt, line, text: it.text };
+    if (dev) dev.placeAt(view.id, story, { key: t.scene, item });
     if (!view.page && (view.tab === 'text' || !it.model)) {
       view.hl = line;
       const list = [...document.querySelectorAll('.src li')];
@@ -1624,8 +1731,6 @@ function openAt(line) {
       if (view.page !== t.scene || view.choice || !pageApi || !pageApi.mark || !pageApi.mark(item, opt)) { openPage(it, t.scene, item, opt); if (pageApi && pageApi.mark) pageApi.mark(item, opt); }
       return;
     }
-    if (inlineApi) { inlineApi.close(); inlineApi = null; }
-    view.inline = null;
     if (mapApi && mapApi.pickRow) mapApi.pickRow(atNow(it));
     else if (mapApi) mapApi.show(t.scene);
   } finally { following = false; }
@@ -1657,14 +1762,12 @@ function updateTop() {
   const box = $('topEdit');
   if (!box) return;
   const on = !!ses && !!view && view.kind === 'episode' && view.id === ses.id;
-  box.hidden = !on;
-  if (!on) return;
-  const busy = saving || writing;
-  box.querySelector('[data-act="step-back"]').disabled = busy || !ses.canUndo;
-  box.querySelector('[data-act="step-fwd"]').disabled = busy || !ses.canRedo;
-  box.querySelector('.top-state').textContent = busy ? T.saving : ses.dirty ? T.unsaved(ses.count) : T.allSaved;
-  box.querySelector('.top-save').hidden = !ses.dirty;
-  box.querySelector('.top-save').disabled = busy;
+  const busy = saving || writing, open = typedNow(), much = on ? ses.count + (open ? 1 : 0) : 0;
+  box.querySelector('[data-act="step-back"]').disabled = busy || !on || !ses.canUndo;
+  box.querySelector('[data-act="step-fwd"]').disabled = busy || !on || !ses.canRedo;
+  box.querySelector('.top-state').classList.toggle('bad', !!dev && dev.failed);
+  box.querySelector('.top-state').textContent = dev ? (on ? dev.words() : '') : busy ? T.saving : !on ? '' : ses.dirty || open ? T.unsaved(much || 1) : T.allSaved;
+  for (const b of box.querySelectorAll('.top-save, .top-drop')) b.disabled = busy || !on || !(ses.dirty || open);
 }
 
 // Ctrl + Z, Ctrl + Y (и Ctrl + Shift + Z), Ctrl + S; пока набирают текст – Z и Y принадлежат полю

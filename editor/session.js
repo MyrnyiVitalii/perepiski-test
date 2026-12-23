@@ -1,22 +1,24 @@
 // Несохранённые правки одной серии (K1): «Шаг назад», «Вернуть», что отправить при «Сохранить», черновик.
 // Шаги – editor/shared/history.js; назад за сохранение – правки текста сцен (sceneDiff), проверенные тем же runOps.
 // Без страницы: окно только зовёт и рисует.
-import { makeHistory } from './shared/history.js';
+import { makeHistory, MAX_STEPS } from './shared/history.js';
 import { runOps } from './shared/verify.js';
 import { sceneDiff, sceneDiffWhy } from './shared/patch.js';
 import { backOps } from './shared/backops.js';
+import { flatOps } from './shared/tidy.js';
 
-// engine – { parseStory2, decisionIds, detectFormat, sceneKey } движка
-export function makeSession({ id, text, engine }) {
-  const run = (t, ops) => runOps(engine, t, ops);
-  let hist = makeHistory({ text, run });
+// engine – { parseStory2, decisionIds, detectFormat, sceneKey } движка; own – правка своей истории (editor/device.js): там
+// каждая правка записана сразу, шагам нет предела
+export function makeSession({ id, text, engine, own = null }) {
+  const run = (t, ops) => (own || runOps.bind(null, engine))(t, flatOps(ops)); // перенос с уборкой (op.more) – один шаг, а правок в нём несколько
+  let hist = makeHistory({ text, run, free: !!own });
   let parsedFor = '', parsed = null;
 
   // Что записать, чтобы на диске стал текст окна: правки вперёд или правки текста сцен; null – не собрать
   function pending() {
     if (!hist.dirty) return [];
     const ops = hist.ops();
-    if (ops) return ops;
+    if (ops) return flatOps(ops);
     const d = backOps(engine, hist.base, hist.text, run);
     if (!d || !d.length) return null;
     const r = run(hist.base, d);
@@ -47,10 +49,18 @@ export function makeSession({ id, text, engine }) {
       return parsed;
     },
     pending,
-    do: (op) => hist.do(op),
+    do(op) {
+      // вместе с уборкой правок больше, чем шагов: одно сохранение принимает их не больше MAX_STEPS
+      const l = hist.ops(), n = l ? flatOps(l).length : 0, add = flatOps([op]).length;
+      if (!own && l && (n > l.length || add > 1) && n + add > MAX_STEPS) return { ok: false, code: 'full', msg: 'Несохранённых правок уже очень много – сначала нажмите «Сохранить»' };
+      return hist.do(op);
+    },
     seal: () => hist.seal(),
     undo: () => hist.undo(),
     redo: () => hist.redo(),
+    place: (hand, key) => hist.place(hand, key),
+    tag: (hand) => hist.tag(hand),
+    drop: () => hist.drop(),
     // записано: text – то, что теперь на диске (шаги остаются); false – это не наш текст
     saved: (t) => hist.saved(t),
     // Файл на диске стал другим (VS Code, Claude): правки окна – поверх нового текста; не подошли – { ok: false, lost }

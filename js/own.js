@@ -7,6 +7,9 @@ import { testMode } from './testpanel.js';
 // Выключатель. Сейчас – только тестовый сайт и компьютер; на основном сайте – когда Виталик скажет «да»
 export const OWN_STORIES = testMode();
 
+// Компьютер: широкое окно и мышь – своя история открывается деревом (editor/index.html); уже или пальцем – экран телефона
+export const wideTree = () => !!window.matchMedia && matchMedia('(min-width: 1100px) and (hover: hover) and (pointer: fine)').matches;
+
 const load = () => import('../author/home.js');
 export const isOwnHash = () => OWN_STORIES && /^#own(\/|$)/.test(location.hash);
 

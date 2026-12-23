@@ -18,6 +18,7 @@ export function drawPeople(host, p) {
   const run = (op) => say(p.op(Object.assign({ op: 'people', at: {} }, op)));
 
   clear(host);
+  const me = (st.characters || {})[st.me];
   const cards = h('div', { className: 'pp-list' });
   for (const c of list) {
     const isMe = c.name === st.me;
@@ -31,7 +32,12 @@ export function drawPeople(host, p) {
     const renameBtn = h('button', { className: 'md-link', type: 'button', 'data-act': 'pp-rename', text: NT.rename, onClick: rename });
     renameBtn.disabled = !named;
     if (p.fixed) { nameIn.title = p.fixed; renameBtn.title = p.fixed; }
-    const tags = h('div', { className: 'pp-tags' }, isMe ? h('span', { className: 'ns-chip', text: NT.phone }) : null, c.outside ? h('span', { className: 'ns-chip', text: NT.outside }) : null);
+    const tags = h('div', { className: 'pp-tags' }, isMe ? h('span', { className: 'ns-chip', text: NT.phone }) : null, c.stranger || c.outside ? h('span', { className: 'ns-chip', text: c.stranger ? NT.unknown : NT.outside }) : null);
+    // «Незнакомец» (план 16): главный герой не пишет ему, пока тот не написал сам
+    const strangeIn = h('input', { type: 'checkbox', 'data-act': 'pp-stranger' });
+    strangeIn.checked = !!c.stranger; strangeIn.disabled = !named;
+    strangeIn.addEventListener('change', () => { if (!run({ act: 'set', who: c.name, stranger: strangeIn.checked })) strangeIn.checked = !!c.stranger; });
+    const strange = isMe || st.format !== 2 || (!p.write && !c.stranger) ? null : h('label', { className: 'pp-strange', title: p.fixed || null }, strangeIn, h('span', null, NT.stranger(st.me || 'Главный герой', me && me.gender), h('small', { text: NT.strangerSub })));
     const pd = { pic: null };
     const photoBox = h('div', { className: 'ns-photo' });
     const drawPhoto = () => {
@@ -54,6 +60,7 @@ export function drawPeople(host, p) {
         h('div', { className: 'pp-row' }, nameIn, renameBtn, tags),
         p.write ? swatches(c.color, (col) => { if (col !== c.color) run({ act: 'set', who: c.name, color: col }); }, NT.color(c.name)) : null,
         p.write ? photoBox : null,
+        strange,
         named && !isMe ? h('button', { className: 'md-link danger', type: 'button', 'data-act': 'pp-remove', text: NT.removeHero, onClick: () => run({ act: 'remove', who: c.name }) }) : null)));
   }
   // новый герой: имя, цвет – следующий свободный

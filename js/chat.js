@@ -338,7 +338,8 @@ export async function openChat(root, rec, { onExit, onNext, preview = null }) {
   }
   // Формат 2: главного героя удалили из группы, и на экране – она
   const groupClosed = () => v2 && engine.groupClosed();
-  const idleSub = () => [(preview && preview.mark) || '', roomNow() ? (roomNow().sub || '') : groupClosed() ? t('outOfGroupSub') : story.isGroup ? plural('members', membersNow().length) : ''].filter(Boolean).join(', ');
+  // история друга: на узком экране в строку входит только пометка, остальное – в окне «Герои»
+  const idleSub = () => preview && preview.back && preview.mark ? preview.mark : [(preview && preview.mark) || '', roomNow() ? (roomNow().sub || '') : groupClosed() ? t('outOfGroupSub') : story.isGroup ? plural('members', membersNow().length) : ''].filter(Boolean).join(', ');
   const setSub = (text, typing = false) => { subEl.textContent = text; subEl.classList.toggle('typing', typing); };
   setSub(idleSub());
 

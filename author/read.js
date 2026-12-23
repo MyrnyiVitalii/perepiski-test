@@ -2,14 +2,13 @@
 // Прогресс – только под ключом own|<id>, с сериями, голосами и доверием зрителя не смешивается.
 import { openChat } from '../js/chat.js';
 import { parseStory2 } from '../js/narrative/format.js';
-import { calm, runTo, runAt, placeOf, whereNow } from './readrun.js';
+import { calm, hush, runTo, runAt, placeOf, whereNow } from './readrun.js';
 import { screen, pageHead, onLeave, alive, h, iconBtn, go, back, sheet, btn, note, toast, toastNext, showNext } from './ui.js';
 import { jumpTo } from './write.js';
 import { T } from './texts.js';
 import { namesIn, ownSounds, usedMedia } from './media.js';
 import { soundUrls } from './soundlist.js';
 import { soundName } from '../js/storysounds.js';
-import { innerNode } from '../editor/shared/kinds.js';
 
 const starts = new Map(); // id → место из редактора { row, picks }
 export const readFrom = (id, x) => { starts.set(id, x); };
@@ -22,13 +21,12 @@ export async function openRead(root, store, id) {
   // не читается: своя – обратно в редактор, чужая – страница со словами (на главной подсказок нет)
   const stuck = (words) => { if (friend) { screen(root, pageHead(T.friendStory, () => back('#')), h('main', { class: 'o-body' }, note(words))); return; } toastNext(words); go('#own/w/' + id, true); };
   if (errors.length) { stuck(T.readErr); return; }
-  story.series = ''; story.episode = 0; // ни переноса между сериями, ни голосований зрителей
 
   // фото и звуки – только из этой истории; чего нет – табличка, в сеть за чужим адресом не ходим
   const urls = new Map(), mine = {}, media = await store.media.list(id).catch(() => []), ownS = new Set(ownSounds(media));
   for (const m of media) { const u = URL.createObjectURL(new Blob([m.bytes], { type: m.type })); urls.set(m.name, u); if (ownS.has(m)) mine[m.name.replace(/\.[^.]+$/, '')] = u; }
   const sounds = soundUrls(namesIn(story).sounds, mine); // те же файлы, что и в редакторе: только разрешённые и свои
-  for (const k of story.sceneOrder) for (const x of story.scenes[k].items) { const n = innerNode(x); if (n && n.t === 'sound' && !sounds[soundName(n.name)]) n.name = ''; if (n && n.t === 'choice') for (const o of n.options) o.sounds = (o.sounds || []).filter((q) => sounds[soundName(q)]); } // чужого имени нет в списке – тишина
+  hush(story, (n) => sounds[soundName(n)]); // чужого имени нет в списке – тишина
   onLeave(() => urls.forEach((u) => URL.revokeObjectURL(u)));
 
   const place = h('div', { class: 'o-chat' + (friend ? ' solo' : '') }), again = iconBtn('again', T.again, () => fromStart(), 'o-again');

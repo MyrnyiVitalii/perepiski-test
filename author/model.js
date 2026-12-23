@@ -38,8 +38,8 @@ export function lookOf(node) {
     case 'call': return strip('call', 'Звонок: ' + n.name, null, { fixed: true });
     case 'voice': return strip('door', `${n.label}: ${t}`);
     case 'bg': return strip('bg', n.file ? 'Фон чата' : 'Без фона', null, { media: 'bg', file: n.file || '' });
-    case 'removed': return strip('exit', 'Удалили из общего чата. Кто: ' + n.who, null, { fixed: true });
-    case 'returned': return strip('group', 'Вернули в общий чат. Кто: ' + n.who, null, { fixed: true });
+    case 'removed': return strip('exit', 'Удалили из общего чата. Кто: ' + n.who);
+    case 'returned': return strip('group', 'Вернули в общий чат. Кто: ' + n.who);
     default: { const k = kindOf(n); return strip('text', k ? k.label : 'Команда'); }
   }
 }
@@ -154,15 +154,19 @@ export function slotsFor(feed, id, story) {
   const out = [], from = feed.rows.findIndex((r) => r.id === id), me = feed.rows[from];
   if (!me || me.t !== 'item') return out;
   const fits = (room) => me.look !== 'msg' || (room ? me.me || me.who === room : !(story && story.isGroup && (story.characters[me.who] || {}).outside));
+  // «удалили» и «вернули» до надписи «Личка» и сразу после неё – одно и то же место
+  const event = ['removed', 'returned'].includes((innerNode(me.node) || me.node).t), isRoom = (j) => !!feed.rows[j] && feed.rows[j].t === 'room';
+  const idle = (j) => event && (j === from || j === from + 1 || (j === from - 1 && isRoom(j)));
   const put = (j, scene, after, fin) => {
-    if (scene === me.scene && (after === me.i || after === me.i - 1)) return;
+    if (scene === me.scene && (after === me.i || after === me.i - 1 || idle(j))) return;
+    if (event && isRoom(j - 1)) return;
     const last = fin ? Math.max(-1, ...[...feed.at.keys()].filter((k) => k.startsWith(scene + ':')).map((k) => +k.slice(scene.length + 1))) : after;
     if (fits(placeAt(feed, { scene, after: last }).room)) out.push({ before: j, to: { scene, after } });
   };
   feed.rows.forEach((r, j) => {
     const p = feed.rows[j - 1];
     // личка кончилась: место в самом её конце – отдельно от места сразу за ней
-    if (p && p.t === 'item' && p.room && p.room !== r.room && r.scene === p.scene && r.i > p.i + 1) put(j, p.scene, p.i);
+    if (!event && p && p.t === 'item' && p.room && p.room !== r.room && r.scene === p.scene && r.i > p.i + 1) put(j, p.scene, p.i);
     if (r.t === 'fin') { if (me.scene !== r.scene || feed.rows.some((q) => q.t === 'item' && q.scene === r.scene && q.i > me.i)) put(j, r.scene, 1e9 - 1, true); } else if (['item', 'room', 'pick', 'end'].includes(r.t)) put(j, r.scene, r.i - 1);
   });
   return out;

@@ -37,8 +37,18 @@
 .live-say.only { top: 50%; left: 24px; right: 24px; transform: translateY(-50%); background: var(--warn-bg); color: var(--warn-ink); border-color: #ecd08c; font-size: 14px; text-align: center; box-shadow: none; padding: 16px 20px; }
 
 /* «Рядом»: переписка справа, шириной с телефон, во всю высоту; дереву и сцене – остальное */
-.app[data-way="both"] { grid-template-columns: 250px minmax(0, 1fr) var(--live); grid-template-areas: "top top top" "bar bar bar" "side main live" "foot foot foot"; }
+.app[data-way="both"] { --live: var(--liveW, 412px); grid-template-columns: 250px minmax(0, 1fr) var(--live); grid-template-areas: "top top top" "bar bar bar" "side main live" "foot foot foot"; }
 .app[data-way="both"] .live { border-left: 1px solid var(--line); }
+/* граница: за неё тянут. Ловит мышь полосой 10 точек, ручка посередине видна всегда */
+.live-grip { display: none; position: absolute; z-index: 5; left: -5px; top: 0; bottom: 0; width: 10px; cursor: col-resize; touch-action: none; outline: none; }
+.app[data-way="both"] .live-grip { display: grid; place-items: center; }
+.live-grip::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 2px; background: transparent; }
+.live-grip-i { position: relative; width: 6px; height: 44px; border: 1px solid #b9b1a3; border-radius: 4px; background: #fff; }
+.live-grip:hover::before, .live-grip:focus-visible::before, .app.splitting .live-grip::before { background: var(--accent); }
+.live-grip:hover .live-grip-i, .live-grip:focus-visible .live-grip-i, .app.splitting .live-grip-i { background: var(--accent); border-color: var(--accent); }
+.live-grip:focus-visible .live-grip-i { outline: 2px solid var(--accent); outline-offset: 2px; }
+.app.splitting, .app.splitting * { cursor: col-resize !important; user-select: none; }
+.app.splitting .live-frame { pointer-events: none; }
 /* старая панель текста сцены встаёт на место переписки, схема остаётся как есть */
 #app[data-way="both"]:has(> .panel) { --side: 10px; }
 .app[data-way="both"] > .panel { width: var(--live); box-shadow: none; }
@@ -51,33 +61,23 @@
 .app[data-way="chat"] .live-box { width: var(--live); max-width: 100%; margin: 0 auto; border-radius: 18px; box-shadow: 0 0 0 1px #cfc8bb, 0 10px 30px rgba(35, 33, 29, .12); }
 .app[data-way="chat"] .note { max-width: max(230px, calc((100vw - 250px - var(--live)) / 2 - 44px)); }
 
-/* места в редакторе мало: сцена – одной колонкой, «О сцене» ниже строк, от обзора – только масштаб */
-@media (max-width: 1799px) {
-  .app[data-way="both"] .pg-body { grid-template-columns: minmax(0, 1fr); }
-  .app[data-way="both"] .pg-info { position: static; max-height: none; }
-  .app[data-way="both"] .pg-chat { padding-right: 14px; }
-  .app[data-way="both"] .pg-head { gap: 8px; }
-  .app[data-way="both"] .pg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .app[data-way="both"] .pg-head > button { flex: none; }
-  .app[data-way="both"] .mini, .app[data-way="both"] [data-act="zoom-mini"] { display: none; }
-  .app[data-way="both"] .z-row { border-top: 0; }
-  .app[data-way="both"] .treehost { height: calc(100vh - 280px); } /* строка о серии – в два ряда */
-  .app[data-way="both"] .treenav { width: 150px; }
-  .app[data-way="both"] .oc-grid, .app[data-way="both"] .md-cards { grid-template-columns: minmax(0, 1fr); }
-}
-@media (max-width: 1499px) {
-  .app[data-way="both"] .pg-head { gap: 6px; }
-  .app[data-way="both"] .pg-count { display: none; }
-  .app[data-way="both"] .treehost { height: calc(100vh - 300px); }
-  .app[data-way="both"] .pg-name { font-size: 18px; }
-  .app[data-way="both"] .pg-text, .app[data-way="both"] .pg-read { padding: 0 10px; font-size: 13px; }
-  .app[data-way="both"] .oc-grid[data-n] { grid-template-columns: minmax(0, 1fr); }
-}
-
-/* строка переписки на карточке дерева */
-.tree .row-at { fill: #e6dfff; }
-.tree .card.at .card-bg, .tree .ocard.at .card-bg { stroke: var(--accent); stroke-width: 2.4; }
-.tree.far .card > .row-at { display: none; }
+/* места в редакторе мало (split.js: slim – уже 1138, slimmer – уже 838): сцена – одной колонкой, «О сцене» ниже строк, от обзора – только масштаб */
+.app.slim[data-way="both"] .pg-body { grid-template-columns: minmax(0, 1fr); }
+.app.slim[data-way="both"] .pg-info { position: static; max-height: none; }
+.app.slim[data-way="both"] .pg-chat { padding-right: 14px; }
+.app.slim[data-way="both"] .pg-head { gap: 8px; }
+.app.slim[data-way="both"] .pg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app.slim[data-way="both"] .pg-head > button { flex: none; }
+.app.slim[data-way="both"] .mini, .app.slim[data-way="both"] [data-act="zoom-mini"] { display: none; }
+.app.slim[data-way="both"] .treehost { height: calc(100vh - 280px); } /* строка о серии – в два ряда */
+.app.slim[data-way="both"] .treenav { width: 150px; }
+.app.slim[data-way="both"] .oc-grid, .app.slim[data-way="both"] .md-cards { grid-template-columns: minmax(0, 1fr); }
+.app.slimmer[data-way="both"] .pg-head { gap: 6px; }
+.app.slimmer[data-way="both"] .pg-count { display: none; }
+.app.slimmer[data-way="both"] .treehost { height: calc(100vh - 300px); }
+.app.slimmer[data-way="both"] .pg-name { font-size: 18px; }
+.app.slimmer[data-way="both"] .pg-text, .app.slimmer[data-way="both"] .pg-read { padding: 0 10px; font-size: 13px; }
+.app.slimmer[data-way="both"] .oc-grid[data-n] { grid-template-columns: minmax(0, 1fr); }
 
 /* ---- окно уже 1200: «Рядом» нет, переключатель – в ряд после «Вернуть»; на телефоне – своей строкой ---- */
 @media (max-width: 1199px) {

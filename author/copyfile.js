@@ -90,8 +90,9 @@ export async function packCopy(stories, at) {
 const fail = (code) => ({ ok: false, code });
 class Bad extends Error {}
 // Разобрать файл → { ok, stories: [{ title: '', icon, text, media: [{ name, type, bytes, hash }] }] } или { ok: false, code }:
-// 'big' – слишком большой, 'other' – не наш файл, 'newer' – версия новее, 'broken' – испорчен в дороге
-export async function unpackCopy(src) {
+// 'big' – слишком большой, 'other' – не наш файл, 'newer' – версия новее, 'broken' – испорчен в дороге, 'voice' – голосовые
+// прежнего вида (mp4). mine – своя копия: такие голосовые отдаём с пометкой old, раскрывать их – только author/oldvoice.js
+export async function unpackCopy(src, { mine = false } = {}) {
   if (typeof src !== 'string') return fail('other');
   if (src.length > MAX_FILE) return fail('big');
   // строк – до того, как резать на строки: из 60 миллионов пустых телефон не выберется
@@ -136,9 +137,11 @@ export async function unpackCopy(src) {
         if (!bytes || !type || !name || names.has(name) || !(await sameHash(h, bytes))) throw new Bad();
         names.add(name);
         if (/^audio/.test(type)) {
-          const sec = ownSoundSec(bytes); // только такой звук, какой пишет само приложение
-          if (!sec) throw new Bad();
+          const old = type === 'audio/mp4', sec = ownSoundSec(bytes); // только такой звук, какой пишет само приложение
+          if (old && !mine) return fail('voice');
+          if (!sec && !old) throw new Bad();
           if (size > MAX_SOUND || sec > SOUND_SEC) return fail('big');
+          if (old) { media.push({ name, type, bytes, hash: '', old }); continue; }
         } else { const p = imageHead(new Uint8Array(bytes)); dots += p.w * p.h; if (dots > MAX_ALL_PIXELS) return fail('big'); }
         media.push({ name, type, bytes, hash: await hashOf(bytes) });
       }

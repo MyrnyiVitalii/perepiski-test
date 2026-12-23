@@ -1,6 +1,8 @@
 // Открыть файл с историей: от друга или свою копию. До нажатия кнопки в телефон ничего не кладём.
 import { unpackCopy, checkText, MAX_FILE } from './copyfile.js';
-import { hasHidden } from './media.js';
+import { hasHidden, SOUND_SEC } from './media.js';
+import { safeVoice } from './oldvoice.js';
+import { decode } from './player.js';
 import { redraw } from './photo.js';
 import { storyInfo } from './info.js';
 import { h, ic, screen, pageHead, btn, note, go, back, toast, toastNext } from './ui.js';
@@ -20,12 +22,16 @@ export function pickFile(mine, then) {
 async function readFile(file, mine) {
   if (file.size > MAX_FILE) return { code: 'big' };
   let r;
-  try { r = await unpackCopy(await file.text()); } catch (e) { return { code: 'broken' }; }
+  try { r = await unpackCopy(await file.text(), { mine }); } catch (e) { return { code: 'broken' }; }
   if (!r.ok) return r;
   const list = [];
+  let lost = 0;
   for (const s of r.stories) {
     const c = checkText(s.text);
     if (!c.ok) return c;
+    // голосовые из своей прежней копии – в wav; не получилось – история открывается без них, и об этом говорим
+    for (const m of s.media) if (m.old) { const v = await safeVoice(m.bytes, decode, SOUND_SEC); if (v.ok) { m.bytes = v.bytes; m.type = 'audio/wav'; } else { m.bytes = null; lost++; } }
+    s.media = s.media.filter((m) => m.bytes);
     // чужие фото рисуем заново: что спрятано внутри файла картинки – место съёмки, лишние данные – сюда не попадёт.
     // В своей копии – только если там и правда что-то есть: иначе вернулась бы не точка в точку
     for (const m of s.media) {
@@ -34,7 +40,7 @@ async function readFile(file, mine) {
     }
     list.push(Object.assign({}, s, { info: storyInfo(s.text, c.parsed) }));
   }
-  return { ok: true, list };
+  return { ok: true, list, lost };
 }
 
 export const pic = (icon, title, big) => h('span', { class: 'o-pic' + (big ? ' big' : '') }, icon && icon !== 'mine' && hasIcon(icon) ? ic(icon, big ? 42 : 32) : [...String(title)][0] || '?');
@@ -47,7 +53,7 @@ export async function openFile(root, store) {
   const r = g.ready || (g.ready = await readFile(g.file, g.mine));
   if (!me.isConnected) return;
   if (!r.ok) {
-    screen(root, head(T.openTitle), h('main', { class: 'o-body' }, h('div', { class: 'o-empty' }, h('h2', {}, T.badTitle), note(r.code === 'big' ? T.bigText : r.code === 'newer' ? T.newerText : r.code === 'long' ? T.longText : r.code === 'gaps' ? T.gapsText : g.mine ? T.badMine : T.badText),
+    screen(root, head(T.openTitle), h('main', { class: 'o-body' }, h('div', { class: 'o-empty' }, h('h2', {}, T.badTitle), note(r.code === 'big' ? T.bigText : r.code === 'newer' ? T.newerText : r.code === 'long' ? T.longText : r.code === 'gaps' ? T.gapsText : r.code === 'voice' ? T.voiceOld : g.mine ? T.badMine : T.badText),
       btn(T.other, 'blue', () => pickFile(g.mine, () => openFile(root, store))), btn(T.toHome, 'txt', () => back('#')))));
     return;
   }
@@ -66,6 +72,6 @@ export async function openFile(root, store) {
   const news = [], rows = [];
   for (const x of r.list) { const old = await have(x, 'own'); if (!old) news.push(x); rows.push(h('div', { class: 'o-li' }, pic(x.icon, x.info.title), h('span', { class: 'm' }, h('b', {}, x.info.title), h('small', {}, countLine(x.info) + (old ? ' – ' + T.has : ''))))); }
   if (!me.isConnected) return;
-  screen(root, head(T.copyTitle), h('main', { class: 'o-body' }, rows, news.length ? null : note(T.already)),
+  screen(root, head(T.copyTitle), h('main', { class: 'o-body' }, rows, news.length ? null : note(T.already), news.length && r.lost ? h('p', { class: 'o-warnline', role: 'status' }, T.voiceLost(r.lost)) : null),
     h('div', { class: 'o-foot pad' }, news.length ? btn(T.addMine, 'pri', once(async () => { if (await put(news, 'own')) { toastNext(T.added(news.length)); go('#own', true); } })) : null, btn(news.length ? T.noNeed : T.back, news.length ? 'txt' : '', () => back(home))));
 }

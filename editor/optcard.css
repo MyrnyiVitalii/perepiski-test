@@ -79,3 +79,4 @@
 .pg-card[data-act="pg-cond"] > .pg-card-top, .pg-card[data-act="pg-cond"] > .pg-card-foot, .pg-card[data-act="pg-cond"] > .pg-note { grid-column: 1 / -1; }
 .pg-card[data-act="pg-cond"] > .pg-f:has(select[data-field^="kind"]) { grid-column: 1 / -1; }
 .oc-why { color: #8a5a00; }
+.oc-lwarn { color: #98251a; font-weight: 600; }
