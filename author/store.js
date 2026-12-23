@@ -3,13 +3,16 @@
 //   stories  own|<id>            – история { id, text, rev, by, at, made, … }
 //   stories  own|<id>|v|<время>  – прошлые сохранения: без срока, раньше суток – одно за день. Кончилось место – уходят
 //                                  самые старые из них; саму историю, её фото и звуки здесь никто не стирает
+// Файл стираем, только когда он точно никому не нужен: ни истории, ни оставшимся сохранениям, ни другой вкладке, ни словам,
+// которые ждут записи, ни «Шагу назад» (tidyUp). Сомневаемся – не стираем: лучше честно сказать «нет места».
 //   assets   own|<id>|<хеш>      – фото и звуки { name, type, size, hash, bytes }
 //   progress own|<id>            – где остановились, когда читали
 //   settings own|copy|<id>, own|draft|<id>, own|misc – копии, недописанные слова, напоминания
 // Чужие ключи не пишем и не стираем. Сохранилось – это когда база закончила запись, не раньше.
 import { storyInfo } from './info.js';
 import { packCopy, unpackCopy, checkText, hashOf, MAX_FILE, MAX_STORY, MAX_STORIES, MAX_MEDIA } from './copyfile.js';
-import { usedMedia, isSound, MAX_BYTES } from './media.js';
+import { usedMedia, isSound } from './media.js';
+import { holdStory, openElsewhere, waitTexts } from './wait.js';
 import { ownSoundSec } from './soundlen.js';
 import { parseStory2 } from '../js/narrative/format.js';
 import { soundName } from '../js/storysounds.js';
@@ -20,7 +23,6 @@ const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 export const STEP = 10 * MIN;   // одно прошлое сохранение на 10 минут работы
 export const TRASH = 30 * MIN;  // удалённую можно вернуть, потом она стирается насовсем
 export const MAX_TEXT = 2000000;
-export const OLD_BYTES = MAX_BYTES; // фото и звуки, которые из истории убрали, а прошлым сохранениям они нужны: сверх этого уходят самые старые
 
 export const keyOf = (id) => PRE + id;
 export const okId = (id) => typeof id === 'string' && ID_RE.test(id);
@@ -73,19 +75,25 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   async function putVersion(id, text, info, at) {
     await roomy(text.length * 2, () => db.set('stories', versionKey(id, at), { text, at, title: info.title, msgs: info.msgs, choices: info.choices }));
     const all = await times(id), keep = keepVersions(all, now());
-    for (const t of all) if (!keep.has(t)) await db.del('stories', versionKey(id, t));
+    for (const t of all) if (!keep.has(t) && !kept(id, t)) await db.del('stories', versionKey(id, t));
   }
 
   // Кончилось место: убираем самые старые прошлые сохранения (последнее у каждой истории не трогаем) и пробуем ещё раз –
   // сначала одно, потом два, четыре… Предел браузер считает с запасом (журнал базы – до пары мегабайт).
+  // Браузер замечает освобождённое не сразу: перед отказом ждём и пробуем ещё раз.
   // Освободили три мегабайта, а места всё нет – дело не в них: остальные бережём и десять минут ничего больше не убираем
   let vain = 0;
   async function roomy(need, fn) {
-    let freed = 0;
+    let freed = 0, waited = false;
     for (let n = 1; ; n *= 2) {
       try { return await fn(); } catch (e) {
         if (codeOf(e) !== 'space' || now() - vain < STEP) throw e;
-        if (freed > Math.max(2 * need, 3e6)) { vain = now(); throw e; }
+        if (freed > Math.max(2 * need, 3e6)) {
+          if (waited) { vain = now(); throw e; }
+          waited = true;
+          await new Promise((r) => setTimeout(r, 700));
+          continue;
+        }
         const f = await squeeze(n).catch(() => 0);
         if (!f) throw e;
         freed += f;
@@ -95,10 +103,16 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   // id → что на экране и в «Шаге назад» (media.tidy). Не знаем этого – файлы открытой истории не трогаем: экран, забыв
   // свои тексты, отвечает на вопрос ошибкой, и tidyUp останавливается до первого удаления
   const opened = new Map();
+  const held = new Set(); // истории, которые открывали в этой вкладке: пусть другие вкладки знают
+  function hold(id) { if (okId(id) && !held.has(id)) { held.add(id); holdStory(id, tab); } }
+  // Не умеет браузер ответить, открыта ли она ещё где-то, – не трогаем ту, что правили за последние сутки
+  const elsewhere = async (id, r) => { const x = await openElsewhere(id, tab); return x === null ? now() - (r.at || 0) < DAY : x; };
+  // Сохранения, которые прямо сейчас возвращают ({ id, at, text }): ни их, ни их файлы не убираем
+  const back = new Set(), kept = (id, at) => [...back].some((x) => x.id === id && x.at === at);
   async function squeeze(n) {
     const by = new Map(), old = [];
     for (const key of await keysOf('stories', PRE)) { const m = /^own\|([a-z0-9]+)\|v\|(\d+)$/.exec(key); if (m) by.set(m[1], [...(by.get(m[1]) || []), +m[2]]); }
-    for (const [id, l] of by) old.push(...l.sort((a, b) => b - a).slice(1).map((t) => ({ id, t })));
+    for (const [id, l] of by) old.push(...l.sort((a, b) => b - a).slice(1).filter((t) => !kept(id, t)).map((t) => ({ id, t })));
     let freed = 0;
     const ids = new Set();
     for (const { id, t } of old.sort((a, b) => a.t - b.t).slice(0, n)) {
@@ -107,7 +121,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
       freed += v && typeof v.text === 'string' ? v.text.length * 2 : 1;
       ids.add(id);
     }
-    for (const id of ids) if (opened.has(id) || !writes.has(id)) freed += (await tidyUp(id, [], opened.get(id)).catch(() => ({}))).bytes || 0; // и файлы, которые были нужны только им
+    for (const id of ids) if (opened.has(id) || !held.has(id)) freed += (await tidyUp(id, [], opened.get(id)).catch(() => ({}))).bytes || 0; // и файлы, которые были нужны только им
     return freed;
   }
 
@@ -115,8 +129,8 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   async function list() {
     const out = [];
     for (const value of await heads()) {
-      if (value.gone) { if (now() - value.gone > TRASH) await wipe(value.id).catch(() => {}); continue; }
-      out.push({ id: value.id, kind: value.kind || 'own', title: value.title, about: value.about || '', msgs: value.msgs, choices: value.choices, at: value.at, made: value.made, icon: value.icon || '' });
+      if (value.gone) { if (now() - value.gone > TRASH && !(await elsewhere(value.id, value))) await wipe(value.id).catch(() => {}); continue; }
+      out.push({ id: value.id, kind: value.kind || 'own', title: value.title, about: value.about || '', msgs: value.msgs, choices: value.choices, at: value.at, made: value.made, icon: value.icon || '', ready: !!value.ready });
     }
     return out.sort((a, b) => b.at - a.at);
   }
@@ -126,7 +140,9 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
       .map((v) => ({ id: v.id, title: v.title, left: v.gone + TRASH - now() })).sort((a, b) => b.left - a.left);
   }
 
-  async function open(id) {
+  async function open(id) { hold(id); return peek(id); }
+  // то же, но история остаётся закрытой: копия всех, отметки
+  async function peek(id) {
     if (!okId(id)) return null;
     const r = await read(id);
     return r && !r.gone ? Object.assign({}, r, { base: r.rev }) : null;
@@ -152,6 +168,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   const writes = new Map(); // id → последняя запись { p }
   function save(id, text, base, info = null) {
     const w = { p: null };
+    hold(id);
     writes.set(id, w);
     w.p = saveOne(id, text, base, info, () => (writes.get(id) === w ? null : writes.get(id).p));
     return w.p;
@@ -195,9 +212,13 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   async function restore(id, at, base) {
     const r = await open(id), v = await version(id, at);
     if (!r || !v) return { ok: false, code: 'gone' };
-    try { await putVersion(id, r.text, r, r.at === at ? now() : r.at); } catch (e) { return { ok: false, code: codeOf(e) }; }
-    const s = await save(id, v.text, base === undefined ? r.rev : base);
-    return s.ok ? Object.assign(s, { text: v.text }) : s;
+    const t = r.at === at ? now() : r.at, mine = [{ id, at, text: v.text }, { id, at: t, text: r.text }];
+    mine.forEach((x) => back.add(x)); // места может не хватить: освобождать его за счёт того, что возвращаем, нельзя
+    try {
+      try { await putVersion(id, r.text, r, t); } catch (e) { return { ok: false, code: codeOf(e) }; }
+      const s = await save(id, v.text, base === undefined ? r.rev : base);
+      return s.ok ? Object.assign(s, { text: v.text }) : s;
+    } finally { mine.forEach((x) => back.delete(x)); }
   }
 
   // Удалить: полчаса можно вернуть (undo). Стереть насовсем – wipe
@@ -223,35 +244,39 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     forget(id);
   }
 
-  // Убрать то, чего нет ни в истории, ни в прошлых сохранениях, ни в черновике: старше суток. То, что нужно только прошлым
-  // сохранениям, – не больше OLD_BYTES: лишнее уходит с самых старых, слова в них остаются. keep – имена, которые нужны;
-  // open() → { names, texts } – то, чего в базе ещё нет: текст на экране, всё, к чему вернёт «Шаг назад», ждущее записи.
-  // Спрашиваем перед каждым удалением: пока база думала, человек мог вставить старый звук снова
+  // Убрать то, чего нет ни в истории, ни в прошлых сохранениях, ни в черновике, ни в словах, которые ждут записи (wait.js):
+  // старше суток и только если история не открыта в другой вкладке. keep – имена, которые нужны;
+  // open() → { names, texts } – то, чего в базе ещё нет: текст на экране и всё, к чему вернёт «Шаг назад».
+  // Спрашиваем обо всём перед каждым удалением: пока база думала, человек мог вставить старый звук снова
   async function tidyUp(id, keep = [], open = () => ({ names: [], texts: [] })) {
     if (!okId(id)) return { n: 0, bytes: 0 };
     const all = await db.all('assets', keyOf(id) + '|'), old = all.filter(({ value: m }) => m && now() - (m.at || 0) > DAY && !keep.includes(m.name));
     const r = old.length ? await read(id) : null;
-    if (!r) return { n: 0, bytes: 0 };
+    if (!r || await elsewhere(id, r)) return { n: 0, bytes: 0 };
     const need = new Set(), seen = new Set(), look = (t) => { if (typeof t !== 'string' || seen.has(t)) return; seen.add(t); for (const m of usedMedia(parseStory2(t).story, old.map((x) => x.value))) need.add(m); };
+    const d = await db.get('settings', 'own|draft|' + id), drafts = [d && d.rec && d.rec.name, ...keep]; // запись, которую ещё не вставили
     look(r.text);
     // разбираем только те сохранения, где имя файла есть в словах
     const free = () => old.map((x) => x.value).filter((m) => !need.has(m)), said = (t, l) => { const s = String(t).normalize('NFC').toLowerCase(); return l.some((m) => s.includes(soundName(isSound(m) ? m.name.replace(/\.[^.]+$/, '') : m.name))); };
-    let room = OLD_BYTES;
     for (const at of await times(id)) {
       const l = free();
-      if (!l.length || room < 0) break;
+      if (!l.length) break;
       const v = await version(id, at);
-      if (v && said(v.text, l)) for (const m of usedMedia(parseStory2(v.text).story, l)) { room -= m.size || 0; if (room >= 0) need.add(m); }
+      if (v && said(v.text, l)) for (const m of usedMedia(parseStory2(v.text).story, l)) need.add(m);
     }
     let n = 0, bytes = 0;
     for (const { key, value } of old) {
+      if (need.has(value)) continue;
+      const r = await read(id);
+      if (!r || await elsewhere(id, r)) break;
       const o = open();
-      o.texts.forEach(look);
-      if (need.has(value) || o.names.includes(value.name)) continue;
+      [r.text, ...o.texts, ...waitTexts(id), ...[...back].filter((x) => x.id === id).map((x) => x.text)].forEach(look);
+      if (need.has(value) || now() - (fresh.get(key) || 0) < DAY || drafts.includes(value.name) || o.names.includes(value.name)) continue;
       await db.del('assets', key); n++; bytes += value.size || 0;
     }
     return { n, bytes };
   }
+  const fresh = new Map(); // ключ → когда эта вкладка его положила: уборка могла прочитать список раньше
   // Фото и звуки истории
   const media = {
     // exact – имя менять нельзя (из файла). Иначе такое же фото второй раз не кладём: ответ name – под каким именем оно уже есть
@@ -264,15 +289,16 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
         const old = await db.get('assets', key);
         if (old && old.name !== String(name)) {
           if (exact) key += '|' + String(name);
-          else { await db.set('assets', key, Object.assign({}, old, { at: now() })); return { ok: true, hash, name: old.name }; } // снова нужно: сутки – заново
+          else { fresh.set(key, now()); await db.set('assets', key, Object.assign({}, old, { at: now() })); return { ok: true, hash, name: old.name }; } // снова нужно: сутки – заново
         }
+        fresh.set(key, now());
         await roomy(buf.byteLength, () => db.set('assets', key, { name: String(name), type: String(type), size: buf.byteLength, hash, at: now(), bytes: buf }));
       } catch (e) { return { ok: false, code: codeOf(e) }; }
       return { ok: true, hash, name: String(name) };
     },
     get: async (id, hash) => (okId(id) ? (await db.get('assets', `${keyOf(id)}|${hash}`)) || null : null),
     list: async (id) => (okId(id) ? (await db.all('assets', keyOf(id) + '|')).map(({ value }) => value).filter(Boolean) : []),
-    async tidy(id, keep, open) { if (open) opened.set(id, open); return (await tidyUp(id, keep, open)).n; },
+    async tidy(id, keep, open) { hold(id); if (open) opened.set(id, open); return (await tidyUp(id, keep, open)).n; },
   };
   // В файл идёт только то, что в истории сейчас стоит: убранное фото не должно уйти вместе с ней
   const mediaOf = async (id, text) => usedMedia(parseStory2(text).story, await media.list(id));
@@ -298,7 +324,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
 
   // Копия файлом: вся история с фото и звуками → { name, text }; url – адрес приложения, когда файл шлют другу; отметка «копия была» – после того, как файл отдали (copied)
   async function copyOut(id, url = '') {
-    const r = await open(id);
+    const r = await peek(id);
     if (!r) return null;
     const m = await ours(await mediaOf(id, r.text));
     return pack([{ id, title: r.title, icon: r.icon || '', text: r.text, media: m.media }], m.lost, false, url);
@@ -313,7 +339,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     const all = [];
     let lost = 0;
     for (const s of (await list()).filter((x) => x.kind === 'own')) {
-      const r = await open(s.id), m = await ours(await mediaOf(s.id, r.text));
+      const r = await peek(s.id), m = await ours(await mediaOf(s.id, r.text));
       lost += m.lost;
       all.push({ id: s.id, title: r.title, icon: r.icon || '', text: r.text, media: m.media });
       if (heavy(all)) return { heavy: 'all' }; // дальше не читаем: память
@@ -321,13 +347,13 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     return all.length ? pack(all, lost, true) : null;
   }
   async function copied(id) {
-    const r = await open(id);
+    const r = await peek(id);
     if (r) await db.set('settings', 'own|copy|' + id, { at: now(), edits: r.edits || 0, msgs: r.msgs });
   }
   const copyMark = async (id) => { const m = okId(id) ? await db.get('settings', 'own|copy|' + id) : null; return m && typeof m.at === 'number' ? m : null; };
   // Пора ли напомнить про копию: 20 правок и 3 дня без неё; не чаще раза в день (с иконки – раза в неделю)
   async function copyDue(id, icon) {
-    const r = await open(id);
+    const r = await peek(id);
     if (!r) return null;
     const m = await copyMark(id), misc = (await db.get('settings', 'own|misc')) || {};
     if ((r.edits || 0) - (m ? m.edits : 0) < 20 || now() - (m ? m.at : r.made) < 3 * DAY) return null;
@@ -358,15 +384,21 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     get: async (id) => { try { return (await db.get('settings', 'own|draft|' + id)) || null; } catch (e) { return null; } },
     set: (id, d) => (okId(id) ? (d ? db.set('settings', 'own|draft|' + id, d) : db.del('settings', 'own|draft|' + id)) : Promise.resolve()),
   };
-  // Где остановились при чтении
+  // Где остановились при чтении. lib – своя история из «Читать»: там место своё, просмотр из редактора его не двигает
   const place = {
-    get: async (id) => { try { return (await db.get('progress', keyOf(id))) || null; } catch (e) { return null; } },
-    set: (id, p) => (okId(id) ? (p ? db.set('progress', keyOf(id), p) : db.del('progress', keyOf(id))) : Promise.resolve()),
+    get: async (id, lib = false) => { try { const p = await db.get('progress', keyOf(id)); return (lib ? p && p.lib : p) || null; } catch (e) { return null; } },
+    set: (id, p, lib = false) => (okId(id) ? db.update('progress', keyOf(id), (old) => (lib ? Object.assign({}, old, { lib: p }) : Object.assign({}, p, old && old.lib ? { lib: old.lib } : null))) : Promise.resolve()),
   };
   const patch = (id, x) => (okId(id) ? db.update('stories', keyOf(id), (r) => (r ? Object.assign({}, r, x) : undefined)) : Promise.resolve());
   const setKind = (id, kind) => patch(id, { kind });
+  // «Готово»: ready – когда нажали; такая история видна в «Читать» (js/own.js). Без отметки – черновик. В файлы не пишем → удалось ли
+  async function setReady(id, on) {
+    let ok = false;
+    if (okId(id)) await db.update('stories', keyOf(id), (r) => { ok = !!r && !r.gone; return ok ? Object.assign({}, r, { ready: on ? now() : 0 }) : undefined; });
+    return ok;
+  }
   // «Герои выдуманы, фото можно показывать» – помним по одной истории
   const setFriendOk = (id, on) => patch(id, { friendOk: !!on });
 
-  return { tab, list, gone, open, create, save, times, version, versions, restore, remove, unremove, wipe, media, copyOut, packOne, copyAll, copied, copyMark, copyDue, copyIn, unpack: unpackCopy, draft, place, setKind, setFriendOk };
+  return { tab, list, gone, open, create, save, times, version, versions, restore, remove, unremove, wipe, media, copyOut, packOne, copyAll, copied, copyMark, copyDue, copyIn, unpack: unpackCopy, draft, place, setKind, setReady, setFriendOk };
 }

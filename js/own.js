@@ -3,6 +3,7 @@
 import { h, avatar, ICONS, askYesNo, flashMsg } from './ui.js';
 import { db } from './storage.js';
 import { testMode } from './testpanel.js';
+import { parseStory2 } from './narrative/format.js';
 
 // Выключатель. Сейчас – только тестовый сайт и компьютер; на основном сайте – отдельным решением
 export const OWN_STORIES = testMode();
@@ -49,9 +50,27 @@ const goneRow = (r) => {
   setTimeout(() => { if (row.isConnected && r.gone) { row.remove(); sweep(); } }, Math.max(0, r.gone + TRASH - Date.now()) + 1000);
   return row;
 };
-const friendRow = (r) => h('div', { class: 'story-row own-fr' }, h('button', { type: 'button', class: 'story', onclick: () => { location.hash = '#own/r/' + r.id; } }, avatar('', r.title || '?', '#5c6bc0'),
-  h('div', { class: 'story-body' }, h('div', { class: 'story-title' }, h('span', {}, r.title)), h('div', { class: 'story-sub' }, 'Вымышленная история'))),
+// Строка – как у остальных историй: картинка чата, название, подпись, читали ли
+const story = (r, title, sub, hash) => {
+  const ava = avatar('', title, '#5c6bc0'), how = h('div', { class: 'story-progress' });
+  chatFace(r).then((url) => { if (url) ava.replaceChildren(h('img', { src: url, alt: '', draggable: 'false', onload: () => URL.revokeObjectURL(url) })); }).catch(() => {});
+  db.get('progress', 'own|' + r.id).then((p) => { const x = r.kind === 'friend' ? p : p && p.lib; how.textContent = x && x.taps > 0 ? 'Начата' : 'Не начата'; }).catch(() => {});
+  return h('button', { type: 'button', class: 'story', onclick: () => { location.hash = hash; } }, ava,
+    h('div', { class: 'story-body' }, h('div', { class: 'story-title' }, h('span', {}, title)), h('div', { class: 'story-sub' }, sub), how));
+};
+// Картинка чата, нет её – второго героя (как в шапке чата); своя, из этой истории. Нет – '': останется буква
+async function chatFace(r) {
+  if (!/^\s*(?:картинка чата|аватар чата)\s*:|аватар/im.test(r.text)) return '';
+  const st = parseStory2(r.text).story, other = st.charOrder.find((n) => n !== st.me), name = st.chatAvatar || (other && st.characters[other].avatar) || '';
+  if (!name) return '';
+  for (const key of await db.keys('assets', 'own|' + r.id + '|')) { const m = await db.get('assets', key); if (m && m.name === name && /^image\//.test(m.type)) return URL.createObjectURL(new Blob([m.bytes], { type: m.type })); }
+  return '';
+}
+const friendRow = (r) => h('div', { class: 'story-row own-fr' }, story(r, r.title || '?', 'Вымышленная история', '#own/r/' + r.id),
 h('button', { type: 'button', class: 'own-del', 'aria-label': 'Удалить: ' + r.title, html: ICONS.trash, onclick: (e) => dropFriend(r, e.currentTarget.closest('.story-row')) }));
+
+// Своя история, где нажали «Готово» (author/write.js): открывается, как история друга; правки видны сразу – запись одна
+const mineRow = (r) => { const t = r.title && r.title !== 'Без названия' ? r.title : 'Новая история'; return h('div', { class: 'story-row own-fr' }, story(r, t, r.about || 'Твоя история', '#own/r/' + r.id + '/lib')); };
 
 // Удалить историю друга, не открывая её: сломанную или злую иначе не убрать
 async function dropFriend(r, row) {
@@ -59,19 +78,25 @@ async function dropFriend(r, row) {
   try { await db.update('stories', 'own|' + r.id, (x) => (x ? Object.assign({}, x, { gone: Date.now() }) : undefined)); r.gone = Date.now(); row.replaceWith(goneRow(r)); } catch (e) { console.warn(e); flashMsg('Не получилось. Попробуй ещё раз.'); }
 }
 
-// Главная: вкладки – сразу, «От друзей» – когда список историй уже на экране (ready)
+// Главная: вкладки – сразу, «Мои истории» и «От друзей» – когда список историй уже на экране (ready)
 export async function ownHome(root, ready) {
   from = '#';
   const lib = root.querySelector('.library'), list = root.querySelector('.lib-list');
   lib.append(tabBar('read', (name) => { location.hash = name === 'new' ? '#own/new' : '#own'; }));
   await ready;
-  let friends = [];
-  try { friends = (await db.all('stories', 'own|')).map((x) => x.value).filter((r) => r && r.kind === 'friend' && typeof r.text === 'string' && typeof r.id === 'string').sort((a, b) => b.at - a.at); } catch (e) { /* база не ответила – без присланных */ }
+  let friends = [], mine = [];
+  try {
+    const all = []; // прошлые сохранения не читаем: их сотни
+    for (const key of await db.keys('stories', 'own|')) if (/^own\|[^|]+$/.test(key)) all.push(await db.get('stories', key));
+    mine = all.filter((r) => r && r.ready && !r.gone && r.kind !== 'friend' && typeof r.text === 'string' && typeof r.id === 'string').sort((a, b) => b.at - a.at);
+    friends = all.filter((r) => r && r.kind === 'friend' && typeof r.text === 'string' && typeof r.id === 'string').sort((a, b) => b.at - a.at);
+  } catch (e) { /* база не ответила – без присланных */ }
   const old = friends.some((r) => r.gone && Date.now() - r.gone > TRASH);
   if (old) { friends = friends.filter((r) => !r.gone || Date.now() - r.gone <= TRASH); sweep(); }
   if (!list.isConnected) return;
   const pick = h('input', { type: 'file', accept: '.txt,text/plain', hidden: true });
   pick.addEventListener('change', () => { const f = pick.files && pick.files[0]; if (f) load().then((m) => m.friendFile(f)).catch(() => { location.hash = '#own'; }); });
+  if (mine.length) list.append(h('p', { class: 'own-grp' }, 'Мои истории'), ...mine.map(mineRow));
   list.append(h('p', { class: 'own-grp' }, 'От друзей'),
     ...friends.filter((r) => !r.gone).map(friendRow), ...friends.filter((r) => r.gone).map(goneRow),
     h('button', { type: 'button', class: 'own-file', onclick: () => pick.click() }, h('span', { class: 'i', html: icon('<path d="M6 2h8l5 5v15H6z"/><path d="M14 2v6h5"/>') }), h('span', {}, h('b', {}, 'Открыть историю друга'), h('small', {}, 'файл, который тебе прислали'))), pick);

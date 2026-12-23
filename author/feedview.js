@@ -71,9 +71,10 @@ export function makeFeedView(box, on) {
   }
   // замок и доверие – строчкой на кнопке: видно, не открывая её
   const marks = (t) => { const l = [t.lock ? T.lockMark(t.lock) : '', ...t.gives.map(T.giveMark)].filter(Boolean); return l.length || t.odd ? h('small', { class: 'lk' }, t.lock || t.odd ? ic('lock', 15) : null, l.join(', ')) : null; };
+  // нажали на кнопку – её путь, на карандаш – её слова; слов ещё нет – сразу поле
   function pickEl(r, f) {
     const rows = r.options.map((o) => h('div', { class: 'o-opt', style: `--pc:${pathColor(o.n)}` },
-      h('button', { type: 'button', class: 'go' + (o.on ? ' on' : ''), 'aria-pressed': String(o.on), onclick: () => on.way(r.id, o.n) }, h('span', { class: 'n' }, String(o.n + 1)),
+      h('button', { type: 'button', class: 'go' + (o.on ? ' on' : ''), 'aria-pressed': String(o.on), onclick: () => (o.fresh && !r.locked ? on.pen : on.way)(r.id, o.n) }, h('span', { class: 'n' }, String(o.n + 1)),
         h('span', {}, h('b', { class: o.fresh ? 'fresh' : '' }, o.fresh ? T.emptyOpt : o.label), h('small', {}, o.empty ? T.emptyWay : (o.on ? T.shown + ', ' : '') + msgs(o.count)), marks(o.trust))),
       r.locked ? null : h('button', { type: 'button', class: 'pen', 'aria-label': T.editOpt(o.n + 1), onclick: () => on.pen(r.id, o.n) }, ic('edit', 21))));
     return h('section', { class: 'o-pick' + (f.sel ? ' sel' : '') },
@@ -122,11 +123,11 @@ export function makeFeedView(box, on) {
       const old = kept.get(w.key);
       let el;
       if (old && old.sig === w.sig) el = old.el;
-      else if (old && w.edit && old.edit && w.update) { el = old.el; w.update(el); old.sig = w.sig; }
+      else if (old && w.edit && old.edit && w.update && old.up) { el = old.el; w.update(el); old.sig = w.sig; }
       else {
         el = h('div', { class: 'o-w' + (w.lane ? ' rail' : '') + (w.room ? ' priv' : '') + (w.fresh ? ' o-new' : ''), style: w.lane ? `--pc:${pathColor(w.lane.opt)}` : null }, w.make());
         if (old && old.el.isConnected) old.el.replaceWith(el);
-        kept.set(w.key, { el, sig: w.sig, edit: w.edit });
+        kept.set(w.key, { el, sig: w.sig, edit: w.edit, up: !!w.update }); // up – было сообщением: у слов автора строка другая
       }
       el.dataset.id = w.key;
       now.add(w.key);

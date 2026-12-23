@@ -8,6 +8,7 @@
 }
 .own *, .own *::before, .own *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 .own button { text-align: inherit; touch-action: manipulation; }
+.own .start-btn { text-align: center; }
 .own .o-chat .choice { text-align: center; } /* кнопки чтения – как в историях канала */
 .own button[disabled] { cursor: default; }
 .own textarea, .own input { font: inherit; color: inherit; -webkit-user-select: text; user-select: text; }
@@ -24,9 +25,14 @@
 .o-ttl { flex: 1; min-width: 0; padding: 0 4px; }
 .o-ttl b { display: block; font-weight: 600; font-size: 1.06rem; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .o-ttl .st { display: flex; align-items: center; gap: 5px; font-size: .875rem; color: var(--o-sub); line-height: 1.3; white-space: nowrap; overflow: hidden; }
+.o-ttl .st:not(.bad) { flex-wrap: wrap; height: 1.3em; }
 .o-ttl .st svg { width: 15px; height: 15px; color: #7dd071; }
 .o-ttl .st.bad, .o-ttl .st.bad svg { color: var(--o-red); }
 .o-ttl .st.bad { text-decoration: underline; text-underline-offset: 3px; min-height: 26px; }
+.own .o-finish { flex: none; min-height: 40px; margin: 0 8px 0 2px; padding: 0 14px; border-radius: 12px; background: var(--o-blue); color: #0c141d; font-weight: 600; font-size: .95rem; }
+@media (max-width: 350px) { .own .o-finish { padding: 0 10px; margin: 0 6px 0 0; } .o-ttl { padding-right: 0; } .o-ttl .st svg { display: none; } .o-ttl .st.bad { font-size: .8rem; } }
+.o-story .dr { display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: 6px; background: #223140; color: #c3d0dd; }
+.o-finbad { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .o-modes { flex: none; display: flex; gap: 8px; background: var(--o-head); padding: 0 12px 8px; }
 .o-modes.top { padding-top: calc(var(--safe-top) + 8px); }
 .o-modes.off { display: none; }
@@ -38,9 +44,8 @@
 .o-again { width: 50px; height: 50px; border-radius: 12px; background: var(--o-field); }
 .o-pathbar { flex: none; display: flex; align-items: center; gap: 2px; background: #131d27; border-top: 1px solid var(--o-line); min-height: 44px; padding: 0 6px 0 12px; font-size: .9375rem; }
 .o-pathbar i { width: 4px; height: 22px; border-radius: 2px; background: var(--pc); margin-right: 8px; flex: none; }
-.o-pathbar button { min-height: 44px; padding: 0 6px; color: var(--o-sub); white-space: nowrap; }
 .o-pathbar .now { font-weight: 600; color: var(--pc); flex: 1; min-width: 0; line-height: 1.2; padding: 4px 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.o-pathbar .oth { color: var(--o-txt); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: #5c6d7e; }
+.o-pathbar .oth { flex: none; min-height: 44px; margin: 4px 0 4px 8px; padding: 0 13px; border-radius: 12px; background: #223140; color: var(--o-txt); font-weight: 500; white-space: nowrap; }
 .o-stripe { flex: none; display: flex; gap: 10px; align-items: center; min-height: 48px; padding: 6px 14px; background: #33291a; color: #f3d9ae; font-size: .94rem; line-height: 1.3; }
 
 /* лента */
@@ -113,7 +118,8 @@
 /* низ: кто пишет, поле */
 .o-foot { flex: none; position: relative; background: var(--o-head); border-top: 1px solid var(--o-line); padding-bottom: var(--safe-bottom); z-index: 2; }
 .own.kb .o-foot { padding-bottom: 0; }
-.o-who { display: flex; gap: 5px; overflow-x: auto; padding: 6px 6px 4px; scrollbar-width: none; }
+.o-who { display: flex; gap: 5px; overflow-x: auto; padding: 6px 6px 4px 0; scrollbar-width: none; }
+.o-who > :first-child:not(.o-auw) { margin-left: 6px; }
 .o-chip { display: flex; align-items: center; gap: 6px; min-height: 44px; max-width: 220px; padding: 0 11px 0 6px; border-radius: 22px; background: #223140; flex: none; font-size: .95rem; color: #d6e0ea; border: 2px solid transparent; white-space: nowrap; }
 .o-chip span.t { overflow: hidden; text-overflow: ellipsis; }
 .o-chip .o-ava { width: 28px; height: 28px; font-size: .875rem; }
@@ -186,6 +192,7 @@
 
 /* страницы */
 .o-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 16px 20px; scrollbar-width: none; overscroll-behavior: contain; }
+.own:has(.own-tabs) .o-body { padding-bottom: 84px; } /* плашка над вкладками не закроет последнюю строку */
 .o-hh { flex: none; display: flex; align-items: center; min-height: 56px; padding: var(--safe-top) 6px 0 16px; background: var(--o-head); }
 .o-hh h1 { flex: 1; font-size: 1.25rem; font-weight: 600; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .o-hh.bk { padding-left: 2px; }
@@ -224,12 +231,14 @@
 .o-mr i.fork { border-radius: 4px; transform: rotate(45deg); }
 .o-mr i.end { border-radius: 3px; background: var(--pc); }
 .o-mr i.empty { border-style: dashed; border-width: 3px; width: 20px; height: 20px; margin: -10px 0 0 -10px; }
-.o-mr .m { flex: 1; min-width: 0; padding: 9px 0 9px 6px; align-self: center; }
+.o-mr .m { flex: 1; min-width: 0; padding: 4px 0 4px 6px; align-self: center; display: flex; flex-wrap: wrap; align-items: center; }
+.own .o-mr .go { flex: 1; min-width: 7.5em; min-height: 48px; padding: 5px 0; text-align: left; }
+.own .o-mr .nm { flex: none; min-width: 44px; min-height: 44px; padding: 0 8px; color: var(--o-blue); display: grid; place-items: center; }
 .o-mr b { font-weight: 600; display: block; line-height: 1.25; overflow-wrap: anywhere; }
 .o-mr small { font-size: .9rem; color: var(--o-sub); display: block; margin-top: 2px; line-height: 1.3; }
 .o-mr small.em { color: #f0c07c; }
 .o-mr.here .m { background: #1d2c3b; border-radius: 12px; margin: 5px 0; padding-left: 10px; padding-right: 10px; }
-.o-mr .hr { font-size: .875rem; color: var(--o-blue); font-weight: 600; align-self: center; padding: 0 10px; }
+.o-mr .hr { display: block; font-size: .875rem; color: #9fb4c8; font-weight: 600; margin-top: 2px; }
 
 /* фото, голосовое, фон, личка в ленте */
 .o-bgl { position: absolute; left: 0; right: 0; top: 0; height: 100vh; z-index: -1; background-size: cover; background-position: center; pointer-events: none; }
@@ -376,6 +385,14 @@
 .o-chw.on { background: #1d2c3a; background: color-mix(in srgb, var(--hc) 22%, #17212b); box-shadow: inset 0 0 0 2px var(--hc); }
 .o-chw .o-chip, .o-chw .o-chip.on { background: none; border: 0; padding: 0 2px 0 8px; }
 .o-chw .o-chd { width: 36px; min-height: 44px; display: grid; place-items: center; color: #a9b8c7; border-radius: 0 22px 22px 0; }
+/* «Автор» стоит слева, герои уезжают под него; черта – отдельно от героев */
+.o-auw { position: sticky; left: 0; z-index: 1; flex: none; display: flex; align-items: center; margin-right: 1px; padding: 0 7px 0 6px; background: var(--o-head); }
+.o-auw::after { content: ''; position: absolute; right: 0; top: 9px; bottom: 9px; width: 1px; background: #44566a; }
+.o-chip.au { --hc: #9fb0c1; padding: 0 12px 0 9px; gap: 5px; border-radius: 12px; }
+.o-chip.au svg { color: #a9b8c7; }
+.o-inp.au textarea { border-radius: 12px; }
+.o-inp.au textarea::placeholder { white-space: nowrap; }
+.own .o-notme { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; margin-top: 4px; text-align: left; }
 /* что уйдёт в чат – под текстом кнопки */
 .o-says { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 10px; }
 .o-says .o-note { margin: 6px 0 0; overflow-wrap: anywhere; }

@@ -48,13 +48,16 @@ export function showTransition(text, onDark) {
   });
 }
 
+// Буквы по одной; смайлик из нескольких знаков (семья, флаг) – одна «буква»
+const lettersOf = (s) => (typeof Intl !== 'undefined' && Intl.Segmenter ? [...new Intl.Segmenter('ru', { granularity: 'grapheme' }).segment(s)].map((x) => x.segment) : [...s]);
+
 export function showIntro(story, done) {
   const { series, ep, name } = introParts(story);
   const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // Буквы названия появляются вразнобой, как лампа, которая не сразу загорается.
   // Буквы собраны в слова: перенос строки – только между словами, слово целиком (правило Виталика 02.12.2026)
-  const chars = [...(name || series || '').toUpperCase()];
+  const chars = lettersOf((name || series || '').toUpperCase());
   const total = Math.max(1, chars.length - 1);
   const letters = [];
   let word = null;

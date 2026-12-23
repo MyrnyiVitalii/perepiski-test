@@ -128,7 +128,8 @@ function preloadImages(urls) {
 // Чат открывается сразу на месте хода: без «Старт», заставки, стрелки «назад», вопроса «Начать заново» и замка голосования.
 // Ответ – ручки { show, scroll, live, atEnd, pause, close } (в конце функции); без preview всё как раньше, ответа нет
 // Свои истории (author/read.js) – тот же показ с готового места: save() – своё сохранение вместо v2|…, mark – слова под названием
-// чата («вымышленная история»), own – плашки не выбирают строку, а листают, как при чтении
+// чата («вымышленная история»), own – плашки не выбирают строку, а листают, как при чтении, start – открыто из «Читать»:
+// непрочитанная начинается, как серия, – «Старт» и заставка
 export async function openChat(root, rec, { onExit, onNext, preview = null }) {
   // при выходе из чата убрать звонок и остановить голоса
   document.querySelectorAll('.call-banner').forEach((el) => el.remove());
@@ -1283,7 +1284,7 @@ export async function openChat(root, rec, { onExit, onNext, preview = null }) {
   new ResizeObserver(() => { if (stick) feed.scrollTop = feed.scrollHeight; }).observe(list);
 
   // ---------- Нижняя панель: Start, поле ввода или кнопки выбора ----------
-  const isFresh = () => !preview && engine.state.log.length === 0 && engine.state.ended === null && !engine.state.atChoice;
+  const isFresh = () => (!preview || !!preview.start) && engine.state.log.length === 0 && engine.state.ended === null && !engine.state.atChoice;
 
   function fakeInputBar(extra = []) {
     return h('div', { class: 'inputbar' },

@@ -105,6 +105,8 @@ export function runTo(story, row, picks = {}) {
   if (!run.runner.state.log.length) run.runner.step();
   return finish(run);
 }
+// Непрочитанная: ни одного нажатия – чат откроется со «Старт», как серия
+export const runFresh = (story) => finish(makeRun(story));
 // Продолжить с сохранённого места: { way, taps }
 export function runAt(story, place) {
   const run = makeRun(story), way = place && Array.isArray(place.way) ? place.way.filter((n) => Number.isInteger(n) && n >= 0).slice(0, 500) : [], taps = Math.min(MAX_TAPS, Math.max(1, (place && place.taps) | 0));

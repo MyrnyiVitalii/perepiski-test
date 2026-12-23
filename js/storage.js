@@ -108,12 +108,13 @@ export const db = {
   },
 };
 
-// Просим телефон не стирать данные приложения при чистке памяти
+// Просим телефон не стирать данные приложения при чистке памяти → true, если обещал
 export async function askPersistent() {
   try {
     if (navigator.storage && navigator.storage.persist) {
       const already = await navigator.storage.persisted();
-      if (!already) await navigator.storage.persist();
+      return already || !!(await navigator.storage.persist());
     }
   } catch (e) { /* не страшно */ }
+  return false;
 }

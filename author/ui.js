@@ -56,6 +56,8 @@ export function arrived(hash, from) {
   if (from !== undefined || !trail.length) trail = from ? [from, hash] : [hash];
   else if (trail[trail.length - 1] !== hash) { if (trail[trail.length - 2] === hash) trail.pop(); else trail.push(hash); }
 }
+// Окошко закрылось: браузер ещё делает шаг назад – go и back подождут его, иначе он отменит новый адрес
+export const waitPop = () => { popping = new Promise((r) => { const ok = () => { clearTimeout(tm); window.removeEventListener('popstate', ok); popping = null; setTimeout(r, 0); }, tm = setTimeout(ok, 500); window.addEventListener('popstate', ok); }); };
 export async function go(to, replace = false) {
   await popping;
   if (location.hash === to) return;
@@ -119,7 +121,7 @@ export function sheet(title, body, { onClose = null, full = false } = {}) {
     if (onClose) onClose(); // слова из полей – пока шторка ещё на месте
     shade.remove(); panel.remove();
     if (fromBack !== true) {
-      popping = new Promise((r) => { const ok = () => { clearTimeout(tm); window.removeEventListener('popstate', ok); popping = null; setTimeout(r, 0); }, tm = setTimeout(ok, 500); window.addEventListener('popstate', ok); });
+      waitPop();
       popOverlay(shut);
     }
   };
@@ -157,16 +159,32 @@ export function holdFocus() {
 export function takeFocus(el) { if (!held) return; el.focus({ preventScroll: true }); dropHeld(); }
 
 // ---------- Сообщение внизу: «Удалено – Вернуть» ----------
-// Живёт до следующего изменения (keep) или несколько секунд
+// Уходит само: с кнопкой – через 6 секунд, без неё – через 4. Вернуть можно и потом: правку – стрелкой «Шаг назад» вверху,
+// историю – строкой в «Моих историях». Кнопок не закрывает: встаёт над вкладками, а у ленты внизу появляется место под неё
 let toastTimer = 0;
-export function hideToast() { clearTimeout(toastTimer); if (frame) frame.querySelectorAll('.o-toast').forEach((x) => x.remove()); }
-export function toast(text, { label = '', act = null, keep = false } = {}) {
+export function hideToast() { clearTimeout(toastTimer); if (frame) { frame.querySelectorAll('.o-toast').forEach((x) => x.remove()); feedRoom(); } }
+// Место под плашкой убираем, только когда от этого ничего не сдвинется: иначе – когда ленту прокрутят или в её конец напишут
+function feedRoom() {
+  const f = frame.querySelector('.o-feed'), n = f ? parseFloat(f.style.paddingBottom) : 0;
+  if (!n || frame.querySelector('.o-toast')) return;
+  if (f.scrollHeight - f.scrollTop - f.clientHeight < n) f.addEventListener('scroll', feedRoom, { once: true, passive: true });
+  else { f.style.paddingBottom = ''; f.dispatchEvent(new Event('scroll')); }
+}
+export function toast(text, { label = '', act = null } = {}) {
   hideToast();
   const foot = frame && frame.querySelector('.o-foot');
   if (!frame) return;
   const el = h('div', { class: 'o-toast', role: 'status' }, h('span', {}, text), label ? h('button', { type: 'button', onclick: () => { hideToast(); act(); } }, label) : null);
   if (foot) foot.append(el); else { el.classList.add('low'); frame.append(el); }
-  if (!keep) toastTimer = setTimeout(() => el.remove(), 4000);
+  const tabs = frame.querySelector('.own-tabs'), feed = foot && frame.querySelector('.o-feed');
+  if (tabs) el.style.bottom = tabs.offsetHeight + 10 + 'px';
+  if (feed) {
+    const end = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 24;
+    feed.style.paddingBottom = el.offsetHeight + 20 + 'px';
+    if (end) feed.scrollTop = feed.scrollHeight; // были в конце – последние кнопки видны над плашкой
+    feed.dispatchEvent(new Event('scroll'));
+  }
+  toastTimer = setTimeout(hideToast, label ? 6000 : 4000);
 }
 // сообщение, которое ждёт следующий экран
 let nextToast = null;

@@ -7,6 +7,8 @@ import { innerNode } from '../editor/shared/kinds.js';
 export const OPEN_END = 'Дальше ещё не написано';
 export const isOpenEnd = (n) => !!n && n.t === 'end' && !n.kind && (n.title || '').trim() === OPEN_END;
 export const NO_TITLE = 'Без названия';
+// на экранах автора история без названия – «Новая история»: «Без названия» рядом с названием чата путало
+export const titleShown = (t) => (t && t !== NO_TITLE ? t : 'Новая история');
 
 // Что уйдёт в чат от кнопки: «текст:» (их может быть несколько), без него – слова кнопки, «текст: -» – ничего
 export function sentBy(opt) {

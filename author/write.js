@@ -4,13 +4,14 @@ import { parseStory2 } from '../js/narrative/format.js';
 import { innerNode } from '../editor/shared/kinds.js';
 import { makeEdit, clean, otherName } from './edit.js';
 import { buildFeed, goodMark, placeAt, startRoom } from './model.js';
-import { storyInfo, NO_TITLE } from './info.js';
+import { storyInfo, titleShown, NO_TITLE } from './info.js';
+import { findHoles } from './holes.js';
 import { makeFeedView, pathColor } from './feedview.js';
 import { h, ic, screen, alive, leaveScreen, onLeave, onSize, viewH, go, back, sheet, hasSheet, toast, hideToast, showNext, toastNext, btn, iconBtn, li, note, field, toggle, stepper, choose, stripe, ava, colorOf, colorHex, takeFocus } from './ui.js';
 import { COLOR_NAMES } from '../editor/shared/newstory.js';
 import { T, whyNot, hhmm, agoAt } from './texts.js';
 import { saveCopy } from './download.js';
-import { iconParts, mayWipe, askOnce } from './keepicon.js';
+import { iconParts, mayWipe, wipeText, askOnce } from './keepicon.js';
 import { makeShelf } from './shelf.js';
 import { usedMedia } from './media.js';
 import { makeInsert } from './insert.js';
@@ -33,7 +34,7 @@ export async function openWrite(root, store, id) {
   const rec = await store.open(id);
   if (!rec) { toastNext(T.storyGone); go('#own', true); return; }
   const wait = readWait(id, rec), E = makeEdit(wait ? wait.text : rec.text);
-  const S = { picks: {}, who: E.story.me, mark: null, sel: null, edit: null, move: null, panel: false, fresh: null, room: null, rec: null, opt: null };
+  const S = { picks: {}, who: E.story.me, mark: null, sel: null, edit: null, move: null, panel: false, fresh: null, room: null, rec: null, opt: null, author: false }; // author – пишем слова автора; who при этом – герой, который был до них
   let feed = null, closed = false;
 
   // ---------- Что было недописано ----------
@@ -46,6 +47,7 @@ export async function openWrite(root, store, id) {
   if (wait && (left.at || 0) < wait.at) left = Object.assign({}, left, { text: '', ed: null, opt: null }); // эти слова уже отправлены
   if (left.picks && typeof left.picks === 'object') for (const k of Object.keys(left.picks)) if (Object.prototype.hasOwnProperty.call(E.story.scenes, k) && Number.isInteger(left.picks[k])) S.picks[k] = left.picks[k];
   if (E.story.charOrder.includes(left.who)) S.who = left.who;
+  S.author = left.author === true;
   if (typeof left.room === 'string') S.room = left.room;
   if (left.rec && typeof left.rec.name === 'string') S.rec = { name: left.rec.name, own: !!left.rec.own, quiet: !!left.rec.quiet };
   const shelf = await makeShelf(store, id);
@@ -53,8 +55,8 @@ export async function openWrite(root, store, id) {
   if (jump) Object.assign(S.picks, jump.picks);
 
   // ---------- Каркас ----------
-  const title = h('b', {}), st = h('span', { class: 'st' }), undoB = iconBtn('undo', T.undo, () => undo());
-  const bar = h('header', { class: 'o-bar' }, iconBtn('back', T.toMine, () => leave()), h('div', { class: 'o-ttl', onclick: (e) => { if (saved.bad && st.contains(e.target)) failSheet(); else chatSheet(); } }, h('button', { type: 'button', class: 'o-tt', 'aria-haspopup': 'dialog' }, title), st), undoB, iconBtn('dots', T.more, () => menu()));
+  const title = h('b', {}), st = h('span', { class: 'st' }), undoB = iconBtn('undo', T.undo, () => undo()), finB = h('button', { type: 'button', class: 'o-finish', onclick: () => finish() }, T.done);
+  const bar = h('header', { class: 'o-bar' }, iconBtn('back', T.toMine, () => leave()), h('div', { class: 'o-ttl', onclick: (e) => { if (saved.bad && st.contains(e.target)) failSheet(); else chatSheet(); } }, h('button', { type: 'button', class: 'o-tt', 'aria-haspopup': 'dialog' }, title), st), undoB, iconBtn('dots', T.more, () => menu()), finB);
   const pathsB = h('button', { type: 'button', class: 'o-ways', onclick: () => { settle(); go('#own/p/' + id); } }, ic('fork', 21), T.paths);
   const modes = h('nav', { class: 'o-modes' }, h('div', { class: 'o-seg', role: 'group' }, h('button', { type: 'button', onclick: () => toRead() }, T.read), h('button', { type: 'button', class: 'on ed', 'aria-pressed': 'true' }, T.edit)), pathsB);
   const net = h('div', {}), tipB = h('div', {}), pathbar = h('div', {});
@@ -101,6 +103,8 @@ export async function openWrite(root, store, id) {
     if (n === E.story.me && c && c.stranger && !at.met.includes(p)) { toast(T.strangerFirst(n, p)); return false; }
     return true;
   }
+  // фото, голосовое, «Удалённое», «Печатает…» – от героя
+  const hero = () => { if (S.author) toast(T.authorNo); return !S.author; };
   const chat = () => ({ room: room(), start: startRoom(feed, mark().scene), from: feed.at.get(mark().scene + ':-1') });
   function setRoom(r) {
     S.room = r;
@@ -116,7 +120,7 @@ export async function openWrite(root, store, id) {
     group: (out, n) => {
       const p = place(), r = add((at) => E.group(out, n, at, p.room));
       if (!r) return;
-      if (out && feed.rows.some((x) => x.out && x.room === '' && x.look === 'msg')) toast(T.outBelow, { label: T.giveBack, act: undo, keep: true });
+      if (out && feed.rows.some((x) => x.out && x.room === '' && x.look === 'msg')) toast(T.outBelow, { label: T.giveBack, act: undo });
       else if (out) ins.where();
     } });
 
@@ -124,7 +128,7 @@ export async function openWrite(root, store, id) {
   const saved = { at: rec.at, now: false, busy: 0, bad: '' };
   let busyTimer = 0;
   function showSaved() {
-    const set = (cls, icon, text) => { const k = cls + text; if (st.dataset.k === k) return; st.dataset.k = k; st.className = 'st ' + cls; st.replaceChildren(...(icon ? [ic(icon)] : []), text); };
+    const set = (cls, icon, text) => { const k = cls + text; if (st.dataset.k === k) return; st.dataset.k = k; st.className = 'st ' + cls; const i = cls ? 0 : text.indexOf(' '); st.replaceChildren(...(icon ? [ic(icon)] : []), ...(i > 0 ? [h('span', {}, text.slice(0, i)), ' ', h('span', {}, text.slice(i + 1))] : [text])); }; // тесно – видно только «Сохранено», без обрезанного времени
     if (saved.bad) set('bad', 'warn', T.notSaved);
     else if (saved.busy) set('', '', T.saving);
     else set('', 'ok', saved.now && Date.now() - saved.at < 60000 ? T.savedNow : T.savedAt(hhmm(saved.at)));
@@ -152,7 +156,7 @@ export async function openWrite(root, store, id) {
     if (r.ok && was) toast(T.savedAgain);
     return r;
   }
-  // Айфон, приложение открыто не с иконки: после первых сообщений – один раз и без шторки, курсор остаётся в поле
+  // Айфон или Safari на Mac, приложение открыто не с иконки: после первых сообщений – один раз и без шторки, курсор остаётся в поле
   function tipIcon() {
     if (tipB.firstChild || !mayWipe() || storyInfo(E.text, E.parsed()).msgs < 3 || !askOnce()) return;
     const drop = () => { tipB.replaceChildren(); };
@@ -205,7 +209,7 @@ export async function openWrite(root, store, id) {
   let draftTimer = 0;
   function draftNow() {
     const r = S.edit && rowOf(S.edit), ed = view.ed;
-    return { id, text: msg.value, who: S.who, picks: S.picks, mark: S.mark, room: S.room, rec: S.rec, at: Date.now(), ed: r && ed && ed.value !== (r.words || '') ? { id: r.id, was: r.words || '', v: ed.value } : null, opt: S.opt && S.opt.typed ? S.opt : null };
+    return { id, text: msg.value, who: S.who, author: S.author, picks: S.picks, mark: S.mark, room: S.room, rec: S.rec, at: Date.now(), ed: r && ed && ed.value !== (r.words || '') ? { id: r.id, was: r.words || '', v: ed.value } : null, opt: S.opt && S.opt.typed ? S.opt : null };
   }
   const putDraft = () => { clearTimeout(draftTimer); draftTimer = 0; if (!closed) store.draft.set(id, draftNow()).catch(() => {}); };
   const draftSoon = () => { if (!draftTimer) draftTimer = setTimeout(putDraft, 200); };
@@ -252,8 +256,8 @@ export async function openWrite(root, store, id) {
   ro.observe(feedEl);
   function showEl(el, pad = 10) {
     if (!el) return;
-    const f = feedEl.getBoundingClientRect(), r = el.getBoundingClientRect();
-    if (r.bottom > f.bottom - pad) feedEl.scrollTop += Math.min(r.bottom - f.bottom + pad, r.top - f.top - pad);
+    const f = feedEl.getBoundingClientRect(), r = el.getBoundingClientRect(), up = foot.querySelector('.o-toast'), low = up ? up.getBoundingClientRect().top : f.bottom;
+    if (r.bottom > low - pad) feedEl.scrollTop += Math.min(r.bottom - low + pad, r.top - f.top - pad);
     else if (r.top < f.top + pad) feedEl.scrollTop += r.top - f.top - pad;
     measure();
   }
@@ -278,6 +282,7 @@ export async function openWrite(root, store, id) {
     view.draw(feed, E.story, S, empty ? [hint.odd ? `${T.hintFirst} Например: «${hint.odd}»` : T.hintFirst, ...(hint.odd ? [] : [T.hintSample]), ...(hint.ban ? [T.hintBan(hint.ban)] : [])] : null);
     S.fresh = null;
     if (how === 'end') {
+      feedEl.style.paddingBottom = ''; // место под прошлой плашкой (ui.js, toast)
       feedEl.scrollTop = feedEl.scrollHeight;
       if (huge) requestAnimationFrame(() => { if (!closed) { feedEl.scrollTop = feedEl.scrollHeight; measure(); } }); // высота строк у низа стала настоящей
     }
@@ -291,7 +296,7 @@ export async function openWrite(root, store, id) {
 
   const kb = () => (document.activeElement === msg || (!!view.ed && document.activeElement === view.ed)) && !kbDown;
   function drawHead() {
-    title.textContent = E.story.title || NO_TITLE;
+    title.textContent = titleShown(E.story.title);
     drawChat();
     undoB.disabled = !E.canUndo;
     showSaved();
@@ -307,8 +312,8 @@ export async function openWrite(root, store, id) {
     pathbar.dataset.k = k;
     if (!lane) { pathbar.replaceChildren(); return; }
     const next = (lane.opt + 1) % lane.total, pid = 'p:' + lane.scene;
-    pathbar.replaceChildren(h('nav', { class: 'o-pathbar', style: `--pc:${pathColor(lane.opt)}` }, h('i'), h('span', { class: 'now' }, `${lane.opt + 1}. ${lane.fresh ? T.emptyOpt : lane.label}`),
-      h('button', { type: 'button', onclick: () => { settle(); draw(pid, true); } }, T.toPick), h('button', { type: 'button', class: 'oth', onclick: () => openWay(rowOf(pid), next) }, T.way(next + 1))));
+    pathbar.replaceChildren(h('nav', { class: 'o-pathbar', style: `--pc:${pathColor(lane.opt)}` }, h('i'), h('span', { class: 'now' }, T.wayHere(lane.opt + 1, lane.fresh ? '' : lane.label)),
+      h('button', { type: 'button', class: 'oth', onclick: () => openWay(rowOf(pid), next) }, T.wayOther)));
   }
 
   // Чат этой истории: на двоих картинка – у второго героя, в группе – своя
@@ -320,48 +325,53 @@ export async function openWrite(root, store, id) {
     if (chatB.dataset.k === k) return;
     chatB.dataset.k = k;
     chatB.setAttribute('aria-label', `${T.chatTitle}: ${st.chatTitle}`);
-    chatB.replaceChildren(chatAva(), h('span', { class: 'm' }, h('b', {}, st.chatTitle), h('small', {}, T.chatKind(st.isGroup, inChat().length))), ic('edit', 20));
+    chatB.replaceChildren(chatAva(), h('span', { class: 'm' }, h('b', {}, st.chatTitle), h('small', {}, T.chatCard(st.isGroup, inChat().length))), ic('edit', 20));
   }
 
   // ---------- Низ: кто пишет ----------
   // у каждого имени – «⋯»: имя, картинка и цвет героя
   const chips = (cur, fn, list = E.story.charOrder) => list.map((n) => { const c = colorOf(E.story, n), on = n === cur ? ' on' : ''; return h('span', { class: 'o-chw' + on, style: `--hc:${c}` }, h('button', { type: 'button', class: 'o-chip' + on, 'aria-pressed': String(n === cur), onclick: () => fn(n) }, ava(n, c, '', faceOf(n)), h('span', { class: 't' }, n)), h('button', { type: 'button', class: 'o-chd', 'aria-label': T.heroMore(n), onclick: () => heroEdit(n) }, ic('dots', 19))); });
-  const showChip = (row) => { const on = row.querySelector('.on'); if (on) { const a = on.getBoundingClientRect(), b = row.getBoundingClientRect(); if (a.right > b.right - 8) row.scrollLeft += a.right - b.right + 12; else if (a.left < b.left) row.scrollLeft += a.left - b.left - 8; } };
+  const showChip = (row) => { const on = row.querySelector('.on'); if (on) { const a = on.getBoundingClientRect(), b = row.getBoundingClientRect(), au = row.querySelector('.o-auw'), left = au ? au.getBoundingClientRect().right : b.left; if (au && au.contains(on)) return; if (a.right + row.scrollLeft <= b.right - 8) row.scrollLeft = 0; else if (a.right > b.right - 8) row.scrollLeft += a.right - b.right + 12; else if (a.left < left) row.scrollLeft += a.left - left - 8; } };
+  // «Автор» – первым, отдельно от героев: на месте, сколько бы их ни было
+  const authorChip = (on, fn) => h('span', { class: 'o-auw' }, h('button', { type: 'button', class: 'o-chip au' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: fn }, ic('text', 20), T.authorChip));
   function drawFoot() {
     const mode = S.move ? 'move' : S.sel ? 'sel' : 'write';
     comp.classList.toggle('o-hide', mode !== 'write');
     acts.classList.toggle('o-hide', mode === 'write');
+    finB.classList.toggle('o-hide', mode !== 'write'); // правят сообщение – «Готово» одно, внизу
     if (mode === 'write') {
       if (S.room && !E.story.charOrder.includes(S.room)) S.room = null;
       const here = inRoom(), r = room(), part = E.story.isGroup || !!r;
       if (!here.includes(S.who)) S.who = r && here.includes(r) ? r : E.story.me;
-      const k = JSON.stringify([S.who, part && r, part, here.map((n) => [n, colorOf(E.story, n), faceOf(n)])]);
+      const k = JSON.stringify([S.who, S.author, part && r, part, here.map((n) => [n, colorOf(E.story, n), faceOf(n)])]);
       if (who.dataset.k !== k) {
         who.dataset.k = k;
         const x = who.scrollLeft;
-        who.replaceChildren(...(part ? [h('button', { type: 'button', class: 'o-chip room' + (r ? ' priv' : ''), 'aria-label': `${T.whereTitle}: ${r ? T.privateOf(E.story.me, r) : T.whereAll}`, onclick: () => { msg.blur(); ins.where(); } }, ic(r ? 'one' : 'group', 21), r ? T.chipPrivate : T.chipAll)] : []), ...chips(S.who, setWho, here), h('button', { type: 'button', class: 'o-chip add', 'aria-label': T.heroNew, onclick: () => heroSheet() }, ic('plus', 20)));
+        who.replaceChildren(authorChip(S.author, () => pickAuthor()), ...(part ? [h('button', { type: 'button', class: 'o-chip room' + (r ? ' priv' : ''), 'aria-label': `${T.whereTitle}: ${r ? T.privateOf(E.story.me, r) : T.whereAll}`, onclick: () => { msg.blur(); ins.where(); } }, ic(r ? 'one' : 'group', 21), r ? T.chipPrivate : T.chipAll)] : []), ...chips(S.author ? null : S.who, setWho, here), h('button', { type: 'button', class: 'o-chip add', 'aria-label': T.heroNew, onclick: () => heroSheet() }, ic('plus', 20)));
         who.scrollLeft = x;
         showChip(who);
-        inp.style.setProperty('--hc', colorOf(E.story, S.who));
-        inp.classList.toggle('me', S.who === E.story.me);
-        msg.placeholder = T.writes(S.who);
-        msg.setAttribute('aria-label', `${T.message}. ${T.writes(S.who)}`);
+        inp.style.setProperty('--hc', S.author ? '#9fb0c1' : colorOf(E.story, S.who));
+        inp.classList.toggle('me', !S.author && S.who === E.story.me);
+        inp.classList.toggle('au', S.author);
+        msg.placeholder = S.author ? T.authorWrites : T.writes(S.who);
+        msg.setAttribute('aria-label', S.author ? T.authorWrites : `${T.message}. ${T.writes(S.who)}`);
       }
       sendB.disabled = !clean(msg.value);
       return;
     }
     const b = (icon, label, fn, cls = '', long = '') => h('button', { type: 'button', class: cls, 'aria-label': long || null, onclick: fn }, ic(icon), label);
     if (mode === 'move') { acts.replaceChildren(h('div', { class: 'o-acts' }, b('x', T.noMove, () => { S.move = null; draw(); }))); return; }
-    const r = rowOf(S.sel), msgRow = r.t === 'item' && r.look === 'msg';
+    const r = rowOf(S.sel), said = r.t === 'item' ? innerNode(r.node) : null, isAuthor = !!said && said.t === 'author', msgRow = r.t === 'item' && (r.look === 'msg' || isAuthor);
     const edit = ins.editOf(r), st = E.story, inHere = st.charOrder.filter((n) => n === r.who || n === st.me || (r.room ? n === r.room : !st.characters[n].outside));
-    const line = msgRow || edit ? h('div', { class: 'o-who', role: 'group', 'aria-label': msgRow ? T.who : null }, edit ? h('button', { type: 'button', class: 'o-chip act', onclick: () => { stopSound(); edit(); } }, ic('edit', 19), T.change) : null, msgRow ? chips(r.who, (n) => setAuthor(n), inHere) : null) : null;
+    const line = msgRow || edit ? h('div', { class: 'o-who', role: 'group', 'aria-label': msgRow ? T.who : null }, edit ? h('button', { type: 'button', class: 'o-chip act', onclick: () => { stopSound(); edit(); } }, ic('edit', 19), T.change) : null, isAuthor || (msgRow && said.kind === 'text') ? authorChip(isAuthor, () => { if (!isAuthor) speak(''); }) : null, msgRow ? chips(isAuthor ? null : r.who, (n) => (isAuthor ? speak(n) : setAuthor(n)), inHere) : null) : null;
     acts.replaceChildren(...(line ? [line] : []), h('div', { class: 'o-acts' },
       b('trash', T.del, () => remove(), 'del'),
       r.t === 'opt' ? null : b('up1', T.above, () => putMark(-1), '', T.aboveL), r.t === 'end' ? null : b('dn1', T.below, () => putMark(0), '', T.belowL),
       r.t === 'item' && !r.fixed ? b('move', T.move, () => { const rid = S.sel; endEdit(); S.move = rid; draw(rid); showEl(view.el(rid), Math.round(feedEl.clientHeight * 0.4)); }) : null, b('ok', T.done, () => endEdit(true), 'ok')));
     if (line) showChip(line);
   }
-  function setWho(n) { S.who = n; drawFoot(); draftSoon(); }
+  function setWho(n) { S.who = n; S.author = false; drawFoot(); draftSoon(); }
+  function pickAuthor() { S.author = true; drawFoot(); draftSoon(); }
 
   // ---------- Поля и клавиатура ----------
   const grow = (el, max = 1e4) => {
@@ -426,9 +436,10 @@ export async function openWrite(root, store, id) {
   function showNew() { const t = feed.tail, el = view.el(`i:${t.scene}:${t.after}`); if (el) showEl(el, 6); }
   function send() {
     const words = msg.value;
-    if (!clean(words) || !can(S.who)) return;
-    const r = add((at) => E.say(S.who, words, at, chat()));
+    if (!clean(words) || (!S.author && !can(S.who))) return;
+    const was = S.room, r = add((at) => (S.author ? E.insert({ t: 'author', text: clean(words) }, at) : E.say(S.who, words, at, chat())));
     if (!r) return;
+    if (S.author && was !== null) { S.room = was; drawFoot(); } // чат, который выбрали сами, ждёт следующего сообщения
     msg.value = '';
     grow(msg, 112);
     sendB.disabled = true;
@@ -475,6 +486,21 @@ export async function openWrite(root, store, id) {
   const settle = () => { stopSound(); endEdit(); if (S.move) S.move = null; if (S.panel) { S.panel = false; drawPanel(); } };
   function setAuthor(n) { const r = rowOf(S.sel); if (r.who === n) return; if (act(() => E.who(r, n, mark()))) { draw('keep'); showEl(view.el(S.sel)); } }
 
+  // «Автор» у сообщения и герой у слов автора: слова из поля сначала записываем, курсор остаётся
+  function speak(n) {
+    const typing = !!view.ed && document.activeElement === view.ed;
+    commit();
+    const r = rowOf(S.sel), at = placeAt(feed, { scene: r.scene, after: r.i - 1 }), p = at.room || (E.story.isGroup ? '' : E.story.charOrder.find((x) => x !== E.story.me) || ''), c = p && E.story.characters[p];
+    if (n && !p && at.out) { toast(T.wherePick); return; }
+    if (n && n === E.story.me && c && c.stranger && !at.met.includes(p)) { toast(T.strangerFirst(n, p)); return; }
+    const d = act(() => E.speak(r, n, mark()));
+    if (!d) return;
+    S.sel = S.edit = `i:${d.at.scene}:${d.at.i}`;
+    draw('keep');
+    if (typing) focus(view.ed);
+    showEl(view.el(S.sel));
+  }
+
   function remove() {
     const r = rowOf(S.sel);
     if (r.t === 'pick') { dropPick(r); return; }
@@ -484,7 +510,7 @@ export async function openWrite(root, store, id) {
     back2msg = false;
     draw('keep');
     stopSound();
-    toast(r.t === 'end' ? T.gone.end : r.look === 'msg' ? T.gone.msg : r.sound ? T.gone.sound : had > backs() ? T.gone.pair : T.gone.other, { label: T.giveBack, act: undo, keep: true });
+    toast(r.t === 'end' ? T.gone.end : r.look === 'msg' ? T.gone.msg : r.sound ? T.gone.sound : had > backs() ? T.gone.pair : T.gone.other, { label: T.giveBack, act: undo });
   }
   function undo() {
     settle();
@@ -519,7 +545,8 @@ export async function openWrite(root, store, id) {
     const d = act(() => E.move(r, to, mark()));
     if (!d) { draw(); return; }
     draw(`i:${d.at.scene}:${d.at.i}`);
-    toast(hid() > had ? T.outBelow : T.moved, { label: T.giveBack, act: undo, keep: true });
+    toast(hid() > had ? T.outBelow : T.moved, { label: T.giveBack, act: undo });
+    showEl(view.el(S.sel) || view.el(`i:${d.at.scene}:${d.at.i}`)); // перенесённое – не под плашкой
   }
 
   // ---------- Выбор и пути ----------
@@ -538,7 +565,7 @@ export async function openWrite(root, store, id) {
     S.picks[r.at.scene] = 0;
     S.mark = wayEnd(r.at.scene, 0);
     draw('p:' + r.at.scene, true);
-    optSheet(r.at.scene, 0);
+    optSheet(r.at.scene, 0, null, true);
   }
   function addWay(r) {
     settle();
@@ -549,8 +576,8 @@ export async function openWrite(root, store, id) {
     draw('p:' + r.scene, true);
     optSheet(r.scene, n);
   }
-  // typed – слова, которые набрали до того, как страницу закрыли
-  function optSheet(scene, n, typed = null) {
+  // typed – слова, которые набрали до того, как страницу закрыли; both – новый выбор: за первой кнопкой сразу вторая
+  function optSheet(scene, n, typed = null, both = false) {
     settle(); draw('keep');
     const r = rowOf('p:' + scene), node = innerNode(E.story.scenes[scene].items[r.i]), o = node.options[n], fresh = r.options[n].fresh;
     const own = o.msgs && o.msgs.length ? o.msgs[0].text : '', more = o.msgs ? o.msgs.length - 1 : 0, hero = E.story.me;
@@ -565,8 +592,10 @@ export async function openWrite(root, store, id) {
     const keep = () => { if (S.opt) { Object.assign(S.opt, { label: w.input.value, says: s2.input.value, open: two, typed: true }); draftSoon(); } };
     paintTwo();
     let drop = false;
+    // «Готово» и Enter; следующая шторка открывается в тот же миг нажатия – клавиатура айфона остаётся
+    const done = () => { const next = both && !n && !!clean(w.input.value); s.close(); if (next && alive(me)) optSheet(scene, 1, null, true); };
     const tr = r.call ? null : trustPart(scene, r, n);
-    const s = sheet(T.optTitle(n + 1), [w.el, quiet, s2.el, ...(tr ? tr.els : []), btn(T.done, 'pri', () => s.close()), btn(T.optDrop, 'txt rd', () => { drop = true; s.close(); dropWay(scene, n); })], {
+    const s = sheet(both ? T.optTitleOf(n + 1, 2) : T.optTitle(n + 1), [w.el, quiet, s2.el, ...(tr ? tr.els : []), btn(T.done, 'pri', done), btn(T.optDrop, 'txt rd', () => { drop = true; s.close(); dropWay(scene, n); })], {
       onClose: () => {
         S.opt = null; draftSoon();
         if (drop) return;
@@ -578,7 +607,7 @@ export async function openWrite(root, store, id) {
     });
     S.opt = { scene, n, was: o.label, label: w.input.value, says: s2.input.value, open: two, typed: !!typed };
     for (const x of [w.input, s2.input]) x.addEventListener('input', keep);
-    for (const x of [w.input, s2.input]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (x === w.input && two && !clean(s2.input.value)) focus(s2.input); else s.close(); } });
+    for (const x of [w.input, s2.input]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (x === w.input && two && !clean(s2.input.value)) focus(s2.input); else done(); } });
     s2.input.addEventListener('input', tall);
     if (two) tall();
     if (fresh) focus(w.input);
@@ -622,7 +651,7 @@ export async function openWrite(root, store, id) {
       if (!act(() => E.dropWay(rowOf('p:' + scene), n, mark()))) return;
       S.picks[scene] = 0; S.mark = wayEnd(scene, 0);
       draw('p:' + scene, true);
-      toast(T.optGone, { label: T.giveBack, act: undo, keep: true });
+      toast(T.optGone, { label: T.giveBack, act: undo });
     };
     if (lost > 0) askThen(T.dropWayAsk(lost), '', T.del, go_); else go_();
   }
@@ -634,7 +663,7 @@ export async function openWrite(root, store, id) {
       if (!act(() => E.remove(rowOf(r.id), mark()))) return;
       delete S.picks[r.scene]; S.mark = null;
       draw('keep');
-      toast(T.gone.pick, { label: T.giveBack, act: undo, keep: true });
+      toast(T.gone.pick, { label: T.giveBack, act: undo });
     };
     if (lost > 0) askThen(T.dropPickAsk(lost), T.dropPickText, T.del, go_); else go_();
   }
@@ -662,10 +691,10 @@ export async function openWrite(root, store, id) {
     const quick = (node) => shut(() => { if (node.t !== 'msg' || can(node.who)) add((m) => E.insert(node, m, node.t === 'msg' ? chat() : null)); }), out = place().out;
     const big = (icon, label, cls, fn) => h('button', { type: 'button', class: 'o-tile ' + cls, onclick: fn }, ic(icon, 27), label);
     panel.replaceChildren(
-      h('div', { class: 'o-tiles' }, big('photo', T.addPhoto, '', () => { if (can(S.who)) shut(() => ins.photo())(); }), big('sound', T.addSound, '', shut(() => ins.sound())), big('fork', T.addPick, 'au', () => addChoice(mark())), big('one', T.addRoom, 'tl', shut(() => ins.where()))),
-      h('h3', {}, T.gSend), h('div', { class: 'o-kinds' }, k('mic', T.gVoice, shut(() => ins.voice())), k('call', T.gCall, shut(() => ins.call())), k('gone', T.gDeleted, quick({ t: 'msg', who: S.who, kind: 'deleted', text: '', file: '' })), k('dots', T.gTyping, quick({ t: 'typing', sec: 3 }))),
+      h('div', { class: 'o-tiles' }, big('photo', T.addPhoto, '', () => { if (hero() && can(S.who)) shut(() => ins.photo())(); }), big('sound', T.addSound, '', shut(() => ins.sound())), big('fork', T.addPick, 'au', () => addChoice(mark())), big('one', T.addRoom, 'tl', shut(() => ins.where()))),
+      h('h3', {}, T.gSend), h('div', { class: 'o-kinds' }, k('mic', T.gVoice, () => { if (hero()) shut(() => ins.voice())(); }), k('call', T.gCall, shut(() => ins.call())), k('gone', T.gDeleted, () => { if (hero()) quick({ t: 'msg', who: S.who, kind: 'deleted', text: '', file: '' })(); }), k('dots', T.gTyping, () => { if (hero()) quick({ t: 'typing', sec: 3 })(); })),
       h('h3', {}, T.gScare), h('div', { class: 'o-kinds' }, k('bg', T.gBack, shut(() => ins.back())), k('door', T.gDoor, shut(() => ins.door())), k('shake', T.gShake, quick({ t: 'effect', name: 'тряска' }))),
-      h('h3', {}, T.gStory), h('div', { class: 'o-kinds' }, k('clock', T.gTime, () => timeSheet()), k('text', T.gAuthor, () => authorSheet()), E.story.isGroup ? k('exit', T.gInOut, () => inOutSheet()) : null, E.story.isGroup ? k(out ? 'group' : 'gone', out ? T.gIn : T.gOut, shut(() => ins.inOut(!out))) : null,
+      h('h3', {}, T.gStory), h('div', { class: 'o-kinds' }, k('clock', T.gTime, () => timeSheet()), k('text', T.gAuthor, () => { S.panel = false; drawPanel(); pickAuthor(); drawHead(); focus(msg); }), E.story.isGroup ? k('exit', T.gInOut, () => inOutSheet()) : null, E.story.isGroup ? k(out ? 'group' : 'gone', out ? T.gIn : T.gOut, shut(() => ins.inOut(!out))) : null,
         E.canEnd(at) ? k('flag', T.gEnd, () => { S.panel = false; drawPanel(); const m = mark(); if (act(() => E.end(m.scene, T.endName, m))) { draw('end'); } }) : null));
   }
   function form(titleText, body, ok, fn, onClose = null) {
@@ -683,12 +712,6 @@ export async function openWrite(root, store, id) {
     const f = field(T.gTime, { type: 'time', value: last || hhmm(Date.now()) });
     form(T.timeTitle, [f.el, note(T.timeText)], T.put, () => { const v = f.input.value; if (!/^\d{2}:\d{2}/.test(v)) return false; add((at) => E.insert({ t: 'time', value: v.slice(0, 5) }, at)); return true; });
   }
-  function authorSheet() {
-    S.panel = false; drawPanel();
-    const f = field(T.authorTitle, { rows: '3', placeholder: T.authorHint, maxlength: '1000' }, 'textarea');
-    form(T.authorTitle, [f.el, note(T.authorText)], T.put, () => { const v = clean(f.input.value); if (!v) return false; add((at) => E.insert({ t: 'author', text: v }, at)); return true; });
-    focus(f.input);
-  }
   function inOutSheet() {
     S.panel = false; drawPanel();
     const others = E.story.charOrder.filter((n) => n !== E.story.me);
@@ -705,14 +728,26 @@ export async function openWrite(root, store, id) {
   function heroSheet(then = null) {
     if (S.panel) { S.panel = false; drawPanel(); }
     const f = field(T.heroName, { placeholder: T.heroHint, maxlength: '30', enterkeyhint: 'done' }), warn = h('p', { class: 'o-warnline' });
-    form(T.heroNew, [f.el, warn], T.heroAdd, () => {
-      const n = clean(f.input.value), bad = E.heroProblem(n);
-      if (bad) { warn.textContent = T.nameBad[bad]; return false; }
+    let after = then; // выбрали «Автор» – сразу к полю, а не туда, откуда пришли
+    const author = () => { after = null; s.close(); pickAuthor(); focus(msg); };
+    // sure – сказали: «Это имя героя»
+    const put = (n, sure = false) => {
+      if (!sure && /^(?:автор|рассказчик|слова автора)$/i.test(n)) {
+        let next = then;
+        after = null; s.close();
+        const q = sheet(T.authorAsk(n), [note(T.authorAskText), btn(T.authorYes, 'pri', () => { next = null; q.close(); pickAuthor(); focus(msg); }), btn(T.authorHero, '', () => { if (!put(n, true)) toast(warn.textContent); q.close(); })], { onClose: () => { if (next) setTimeout(() => { if (alive(me)) next(); }, 0); } });
+        return true;
+      }
       const r = E.addHero(n, mark());
       if (!r.ok) { warn.textContent = r.code === 'people' ? T.heroFull : whyNot(r.code); return false; }
-      hideToast(); save(); S.who = n; draw('keep');
+      hideToast(); save(); S.who = n; S.author = false; draw('keep');
       return true;
-    }, then && (() => setTimeout(() => { if (alive(me)) then(); }, 0)));
+    };
+    const s = form(T.heroNew, [f.el, h('button', { type: 'button', class: 'o-lk o-notme', onclick: author }, ic('text', 19), T.authorLine), warn], T.heroAdd, () => {
+      const n = clean(f.input.value), bad = E.heroProblem(n);
+      if (bad) { warn.textContent = T.nameBad[bad]; return false; }
+      return put(n);
+    }, () => { if (after) setTimeout(() => { if (alive(me)) after(); }, 0); });
     focus(f.input);
   }
   // Картинка героя или чата в шторке: кружок и кнопки. draw_() – кружок, has() – своя картинка есть, put(имя файла или '')
@@ -730,7 +765,7 @@ export async function openWrite(root, store, id) {
     settle(); msg.blur(); draw('keep');
     const st = E.story, n2 = second(), named = E.chatNamed, group = st.isGroup;
     const c = field(T.chatName, { value: group || named ? st.chatTitle : '', placeholder: n2 || st.chatTitle, maxlength: '60', enterkeyhint: 'done' });
-    const f = field(T.storyName, { value: st.title === NO_TITLE ? '' : st.title, placeholder: NO_TITLE, maxlength: '80', enterkeyhint: 'done' });
+    const f = field(T.storyName, { value: st.title === NO_TITLE ? '' : st.title, placeholder: titleShown(''), maxlength: '80', enterkeyhint: 'done' });
     const face = facePart(T.chatFace, () => chatAva('big'), () => !!(n2 ? faceOf(n2) : picOf(E.story.chatAvatar)), (name) => act(() => (n2 ? E.look(n2, { avatar: name }, mark()) : E.chatFace(name, mark()))), () => s.open);
     const put = () => {
       const v = clean(c.input.value), t = clean(f.input.value) || NO_TITLE;
@@ -739,7 +774,7 @@ export async function openWrite(root, store, id) {
       draw('keep');
     };
     const then = (fn) => () => { s.close(); fn(); };
-    const s = sheet(T.chatTitle, [...face.els, c.el, named || group || !n2 ? '' : note(T.chatFollows(n2)), h('p', { class: 'o-grp' }, `${T.heroes}: ${T.chatKind(group, inChat().length).toLowerCase()}`),
+    const s = sheet(T.chatTitle, [...face.els, n2 ? note(T.chatFaceOf(n2)) : '', c.el, named || group || !n2 ? '' : note(T.chatFollows(n2)), h('p', { class: 'o-grp' }, `${T.heroes}: ${T.chatKind(group, inChat().length).toLowerCase()}`),
       ...st.charOrder.map((n) => h('button', { type: 'button', class: 'o-li', onclick: then(() => heroEdit(n, chatSheet)) }, ava(n, colorOf(st, n), '', faceOf(n)), h('span', { class: 'm' }, h('b', {}, n), n === st.me ? h('small', {}, T.main) : st.characters[n].stranger ? h('small', {}, T.stranger) : null), ic('edit', 20))),
       btn(T.heroNew, 'txt', then(() => heroSheet(chatSheet)), 'plus'), f.el, btn(T.done, 'pri', () => s.close())].filter(Boolean), { onClose: put });
     for (const x of [c, f]) x.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); x.input.blur(); } });
@@ -777,7 +812,7 @@ export async function openWrite(root, store, id) {
     const ok = () => { const to = clean(f.input.value), bad = to === n ? '' : E.heroProblem(to, n); if (bad) { warn.textContent = T.nameBad[bad]; return; } s.close(); };
     const s = sheet(T.heroTitle(n), [...face.els, f.el, h('p', { class: 'o-grp' }, T.heroColor), dots, alien ? alien.el : '', warn, btn(T.done, 'pri', ok)].filter(Boolean), { onClose: put });
     f.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
-    if (!E.heroUsed(n) && E.story.charOrder.length > 2) s.panel.append(btn(T.heroDrop, 'txt', () => { over = true; s.close(); if (act(() => E.dropHero(n, mark()))) { draw('keep'); toast(T.heroDropped, { label: T.giveBack, act: undo, keep: true }); } else setTimeout(after, 0); }));
+    if (!E.heroUsed(n) && E.story.charOrder.length > 2) s.panel.append(btn(T.heroDrop, 'txt', () => { over = true; s.close(); if (act(() => E.dropHero(n, mark()))) { draw('keep'); toast(T.heroDropped, { label: T.giveBack, act: undo }); } else setTimeout(after, 0); }));
   }
 
   // ---------- Меню истории ----------
@@ -786,19 +821,19 @@ export async function openWrite(root, store, id) {
     const m = await store.copyMark(id).catch(() => null);
     if (!alive(me)) return;
     const then = (fn) => () => { s.close(); fn(); };
-    const s = sheet(E.story.title || NO_TITLE, [
+    const s = sheet(titleShown(E.story.title), [
       li('share', T.toFriend, T.toFriendText, then(async () => { await save(); go('#own/s/' + id); })),
       li('warn', T.check, T.checkText, then(async () => { await save(); go('#own/c/' + id); })),
       li('clock', T.versTitle, T.menuVers, then(async () => { await save(); go('#own/v/' + id); })),
       li('save', T.menuCopy, m ? T.menuCopyAt(agoAt(m.at)) : T.menuCopyNo, then(() => copy())),
       li('one', T.chatTitle, '', then(() => chatSheet())),
       E.canRedo ? li('redo', T.redo, '', then(redo)) : '',
-      li('trash', T.menuDel, '', then(() => askThen(T.deleteAsk(E.story.title || NO_TITLE), T.deleteText, T.deleteYes, async () => {
+      li('trash', T.menuDel, '', then(() => askThen(T.deleteAsk(titleShown(E.story.title)), T.deleteText, T.deleteYes, async () => {
         const r = await store.remove(id);
         if (!r.ok) { toast(T.notSaved); return; }
         closed = true;
         dropWaits(id);
-        toastNext(T.deleted, { label: T.giveBack, act: async () => { await r.undo(); toastNext(T.returned); window.dispatchEvent(new HashChangeEvent('hashchange')); }, keep: true });
+        toastNext(T.deleted, { label: T.giveBack, act: async () => { await r.undo(); toastNext(T.returned); window.dispatchEvent(new HashChangeEvent('hashchange')); } });
         back('#own');
       })), 'red')].filter(Boolean));
   }
@@ -807,6 +842,37 @@ export async function openWrite(root, store, id) {
     const f = await store.copyOut(id), ok = await saveCopy(f);
     if (ok && !f.shut.length) await store.copied(id).catch(() => {});
     return ok;
+  }
+
+  // ---------- «Готово» ----------
+  // Всё и так записано; здесь история попадает в «Читать». Названия нет – спрашиваем сразу, пока айфон считает это нажатием
+  function finish() {
+    settle(); draw('keep');
+    if (!storyInfo(E.text, E.parsed()).msgs) { toast(T.rdyEmpty); return; }
+    if (E.story.title && E.story.title !== NO_TITLE) { msg.blur(); ready(); return; }
+    const f = field(T.storyName, { placeholder: T.finHint, maxlength: '80', enterkeyhint: 'done' }), warn = h('p', { class: 'o-warnline', role: 'status' });
+    form(T.finName, [f.el, warn], T.done, () => {
+      const t = clean(f.input.value);
+      if (!t) { warn.textContent = T.finNoName; return false; }
+      if (!act(() => E.title(t, mark()))) return false;
+      draw('keep');
+      f.input.blur();
+      setTimeout(() => { if (alive(me)) ready(); }, 0);
+      return true;
+    });
+    focus(f.input);
+  }
+  // История просто не дописана – не «недоделанное»: о ней не говорим
+  async function ready() {
+    const r = await save();
+    if (!alive(me) || !r.ok) return; // не записалось – об этом уже сказали
+    const ok = await store.setReady(id, true).catch(() => false), media = await store.media.list(id).catch(() => []);
+    if (!alive(me) || hasSheet()) return;
+    if (!ok) { toast(T.notSaved); return; }
+    const n = findHoles(E.parsed(), E.text, media).bad.filter((x) => x.title !== T.hole.end).length, then = (fn) => () => { s.close(); fn(); };
+    const s = sheet(T.rdyTitle, [note(T.finText), n ? h('p', { class: 'o-note o-finbad' }, T.finBad(n), h('button', { type: 'button', class: 'o-lk', onclick: then(() => go('#own/c/' + id)) }, T.finLook)) : '',
+      btn(T.finRead, 'pri', then(async () => { const { readFrom } = await import('./read.js'); readFrom(id, { row: null, picks: {} }); go('#own/r/' + id + '/lib'); })),
+      btn(T.toFriend, '', then(() => go('#own/s/' + id)), 'share'), btn(T.finMore, 'txt', () => s.close())].filter(Boolean));
   }
 
   // ---------- Уйти ----------
@@ -835,7 +901,7 @@ export async function openWrite(root, store, id) {
     putDraft();
     const due = await store.copyDue(id, !mayWipe()).catch(() => null);
     if (!due || !alive(me)) { back('#own'); return; }
-    const s = sheet(T.keepTitle, [note(mayWipe() ? T.keepText : T.keepIcon), note(due.at ? T.keepLast(agoAt(due.at), due.more) : T.keepNever),
+    const s = sheet(T.keepTitle, [note(mayWipe() ? wipeText() : T.keepIcon), note(due.at ? T.keepLast(agoAt(due.at), due.more) : T.keepNever),
       btn(T.menuCopy, 'pri', async () => { s.close(); await copy(); back('#own'); }), btn(T.later, 'txt', () => { s.close(); back('#own'); })]);
   }
 

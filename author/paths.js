@@ -5,7 +5,9 @@ import { pathMap } from './pathmap.js';
 import { chaptersOf, chapterName } from '../editor/shared/chapters.js';
 import { pathColor } from './feedview.js';
 import { jumpTo } from './write.js';
-import { screen, h, pageHead, note, go, back, toastNext } from './ui.js';
+import { screen, h, ic, pageHead, note, go, back, toastNext, sheet, btn, field, alive } from './ui.js';
+import { makeEdit } from './edit.js';
+import { readWait, dropFound } from './wait.js';
 import { T, msgs, buttons, ways } from './texts.js';
 
 const NEUTRAL = '#dfe8f1', LINE = '#7b8c9d', STEP = 26;
@@ -44,7 +46,30 @@ function rowWords(r, all) {
   return [T.mapEnd, r.title ? `«${r.title}»` : ''];
 }
 
-export async function openPaths(root, store, id, inner = '') {
+// Главы этой строки, которым можно дать название
+const chaptersIn = (r, all) => (r.scenes.length ? r.scenes : r.t === 'meet' ? [r.scene] : []).map((k) => ({ scene: k, ch: all.get(k) })).filter((x) => x.ch);
+// Записать названия: list – [{ scene, name }] → { code: '' или отказ, moved: прежний ключ → новый }. История и слова, которые ещё ждали записи, – самые свежие
+async function saveNames(store, id, list) {
+  const rec = await store.open(id);
+  if (!rec) return { code: 'other' };
+  const wait = readWait(id, rec), E = makeEdit(wait ? wait.text : rec.text), moved = new Map();
+  for (const x of list) { const r = E.chapter(x.scene, x.name); if (!r.ok) return { code: r.code }; if (r.to !== x.scene) moved.set(x.scene, r.to); }
+  const s = await store.save(id, E.text, rec.rev);
+  if (!s.ok) return { code: 'other' };
+  if (wait) dropFound(wait);
+  // где писали и какие пути открыты – записано по именам
+  const d = await store.draft.get(id), at = (k) => moved.get(k) || k;
+  if (d && moved.size) {
+    if (d.mark && d.mark.scene) d.mark.scene = at(d.mark.scene);
+    if (d.opt && d.opt.scene) d.opt.scene = at(d.opt.scene);
+    if (d.picks) d.picks = Object.fromEntries(Object.entries(d.picks).map(([k, v]) => [at(k), v]));
+    await store.draft.set(id, Object.assign(d, { at: Date.now() })).catch(() => {});
+  }
+  return { code: '', moved };
+}
+
+// top – где стояла страница: дали название – она на том же месте
+export async function openPaths(root, store, id, inner = '', top = -1) {
   const rec = await store.open(id);
   if (!rec) { toastNext(T.storyGone); go('#own', true); return; }
   const { story } = parseStory2(rec.text), draft = (await store.draft.get(id)) || {};
@@ -56,9 +81,30 @@ export async function openPaths(root, store, id, inner = '') {
   const list = map.rows.map((r, k) => {
     const [b, small, cls, more] = rowWords(r, all), shape = r.t === 'pick' || r.t === 'meet' || r.t === 'more' ? 'fork' : r.t === 'end' ? 'end' : r.empty ? 'empty' : '';
     const color = r.t === 'way' ? pathColor(r.color) : NEUTRAL;
-    return h('button', { type: 'button', class: 'o-mr' + (r === here ? ' here' : ''), style: `--lw:${w}px`, onclick: () => open(r) }, lineSvg(map.lines, k, w), h('i', { class: shape, style: `--x:${X(r.lane)}px;--pc:${color}` }),
-      h('span', { class: 'm' }, h('b', {}, b), small ? h('small', { class: cls || '' }, small) : null, more ? h('small', { class: 'em' }, more) : null), r === here ? h('span', { class: 'hr' }, T.mapHere) : null);
+    const names = chaptersIn(r, all), named = names.filter((x) => x.ch.title);
+    return h('div', { class: 'o-mr' + (r === here ? ' here' : ''), style: `--lw:${w}px` }, lineSvg(map.lines, k, w), h('i', { class: shape, style: `--x:${X(r.lane)}px;--pc:${color}` }),
+      h('div', { class: 'm' }, h('button', { type: 'button', class: 'go', onclick: () => open(r) }, h('b', {}, b), small ? h('small', { class: cls || '' }, small) : null, more ? h('small', { class: 'em' }, more) : null, r === here ? h('span', { class: 'hr' }, T.mapHere) : null),
+        names.length ? h('button', { type: 'button', class: 'nm', 'aria-label': named.length ? T.chapEdit(names[0].ch.n) : null, onclick: () => nameSheet(names) }, named.length ? ic('edit', 20) : T.chapAdd) : null));
   });
+  // Название главы. В строке может быть и несколько глав подряд – тогда поле у каждой
+  function nameSheet(list) {
+    const one = list.length === 1, say = h('p', { class: 'o-warnline', role: 'status' });
+    const f = list.map((x) => field(one ? T.chapName : T.chapField(x.ch.n), { value: x.ch.title, placeholder: T.chapHint, maxlength: '40', enterkeyhint: 'done' }));
+    let busy = false;
+    const put = async () => {
+      if (busy) return;
+      busy = true;
+      const done = await saveNames(store, id, list.map((x, i) => ({ scene: x.scene, name: f[i].input.value })).filter((x, i) => x.name.trim() !== list[i].ch.title)).catch(() => ({ code: 'other' })), why = done.code;
+      busy = false;
+      if (!s.open || !alive(me)) return;
+      if (why) { say.textContent = why === 'meet' ? T.chapMeet : T.chapBad[why] || T.chapBad.other; return; }
+      s.close();
+      if (from && done.moved.has(from)) go(`#own/p/${id}/${encodeURIComponent(done.moved.get(from))}`, true); else openPaths(root, store, id, inner, me.querySelector('.o-body').scrollTop);
+    };
+    const s = sheet(one ? T.chapTitle(list[0].ch.n) : T.chapTitles, [...f.map((x) => x.el), say, note(T.chapText), btn(T.done, 'pri', put)]);
+    for (const x of f) x.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); put(); } });
+    f[0].input.focus({ preventScroll: true });
+  }
   function open(r) {
     if (r.t === 'more') { go(`#own/p/${id}/${encodeURIComponent(r.scene)}`); return; }
     const picks = Object.assign({}, r.picks);
@@ -69,7 +115,7 @@ export async function openPaths(root, store, id, inner = '') {
     else jumpTo(id, { picks });
     if (from) go(edit, true); else back(edit);
   }
-  screen(root, pageHead(from ? T.mapInner : T.mapTitle, () => back(from ? '#own/p/' + id : edit)), h('main', { class: 'o-body map' }, h('div', { style: 'padding-left:10px' }, note(T.mapText)), list));
+  const me = screen(root, pageHead(from ? T.mapInner : T.mapTitle, () => back(from ? '#own/p/' + id : edit)), h('main', { class: 'o-body map' }, h('div', { style: 'padding-left:10px' }, note(T.mapText)), list));
   const el = root.querySelector('.o-mr.here');
-  if (el) el.scrollIntoView({ block: 'center' });
+  if (top >= 0) root.querySelector('.o-body').scrollTop = top; else if (el) el.scrollIntoView({ block: 'center' });
 }

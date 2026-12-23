@@ -2,6 +2,7 @@
 // пока человек только читает, этот код не загружается.
 import { db, askPersistent } from '../js/storage.js';
 import { makeStore } from './store.js';
+import { titleShown } from './info.js';
 import { h, ic, screen, leaveScreen, onLeave, arrived, alive, pageHead, iconBtn, btn, note, li, sheet, toast, toastNext, showNext, stripe, go, back } from './ui.js';
 import { openNew, openBegin, openZero } from './new.js';
 import { openWrite, dropWaits, takeJump } from './write.js';
@@ -34,7 +35,7 @@ export async function openOwn(root, from) {
   try {
     if (page === 'w' && wideTree() && await toTree(id)) return;
     if (page === 'w') await openWrite(root, store, id);
-    else if (page === 'r') await openRead(root, store, id);
+    else if (page === 'r') await openRead(root, store, id, inner === 'lib');
     else if (page === 'p') { let k = ''; try { k = decodeURIComponent(inner); } catch (e) { /* битый адрес – вся карта */ } await openPaths(root, store, id, k); }
     else if (page === 's') await openSend(root, store, id);
     else if (page === 'c') await openCheck(root, store, id);
@@ -69,11 +70,11 @@ export function friendFile(file) { setFile(file, false); if (location.hash === '
 async function openMine(root) {
   const list = (await store.list()).filter((x) => x.kind !== 'friend');
   const rows = list.map((x) => h('div', { class: 'o-story' }, h('button', { type: 'button', class: 'op', onclick: () => go('#own/w/' + x.id) },
-    h('span', { class: 'cv' }, x.icon && x.icon !== 'mine' ? ic(x.icon, 28) : [...String(x.title)][0] || '?'), h('span', { class: 'm' }, h('b', {}, x.title), h('small', {}, countLine(x)), h('small', { class: 'when' }, `${T.changed} ${changedAt(x.at)}`))),
-  iconBtn('dots', `${T.more}: ${x.title}`, () => rowMenu(root, x), 'dots')));
+    h('span', { class: 'cv' }, x.icon && x.icon !== 'mine' ? ic(x.icon, 28) : [...titleShown(x.title)][0] || '?'), h('span', { class: 'm' }, h('b', {}, titleShown(x.title)), h('small', {}, x.ready ? '' : h('span', { class: 'dr' }, T.draftMark), countLine(x)), h('small', { class: 'when' }, `${T.changed} ${changedAt(x.at)}`))),
+  iconBtn('dots', `${T.more}: ${titleShown(x.title)}`, () => rowMenu(root, x), 'dots')));
   // удалили – полчаса строка ждёт здесь, даже если приложение закрывали; потом история стирается насовсем
   const lost = await store.gone().catch(() => []), again = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
-  const goneRows = lost.map((x) => h('div', { class: 'o-gone' }, h('span', { class: 'm' }, T.deletedOne, h('small', {}, x.title)), h('button', { type: 'button', class: 'o-lk', 'aria-label': `${T.giveBack}: ${x.title}`, onclick: async () => { const r = await store.unremove(x.id); toastNext(r.ok ? T.returned : T.storyGone); again(); } }, T.giveBack)));
+  const goneRows = lost.map((x) => h('div', { class: 'o-gone' }, h('span', { class: 'm' }, T.deletedOne, h('small', {}, titleShown(x.title))), h('button', { type: 'button', class: 'o-lk', 'aria-label': `${T.giveBack}: ${titleShown(x.title)}`, onclick: async () => { const r = await store.unremove(x.id); toastNext(r.ok ? T.returned : T.storyGone); again(); } }, T.giveBack)));
   const goneT = lost.length ? setTimeout(again, Math.min(...lost.map((x) => x.left)) + 1000) : 0;
   const net = h('div', {}), paint = () => net.replaceChildren(...[stripe()].filter(Boolean));
   const open = () => pickFile(true, () => go('#own/file'));
@@ -88,19 +89,19 @@ async function openMine(root) {
 async function rowMenu(root, x) {
   const m = await store.copyMark(x.id).catch(() => null), then = (fn) => () => { s.close(); fn(); };
   const again = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
-  const s = sheet(x.title, [
+  const s = sheet(titleShown(x.title), [
     li('edit', T.edit, '', then(() => go('#own/w/' + x.id))),
     li('share', T.toFriend, T.toFriendText, then(() => go('#own/s/' + x.id))),
     li('warn', T.check, T.checkText, then(() => go('#own/c/' + x.id))),
     li('clock', T.versTitle, T.menuVers, then(() => go('#own/v/' + x.id))),
     li('save', T.menuCopy, m ? T.menuCopyAt(agoAt(m.at)) : T.menuCopyNo, then(async () => { const f = await store.copyOut(x.id); if (await saveCopy(f) && !f.shut.length) await store.copied(x.id).catch(() => {}); })),
     li('trash', T.menuDel, '', then(() => {
-      const q = sheet(T.deleteAsk(x.title), [note(T.deleteText), btn(T.deleteYes, 'red', async () => {
+      const q = sheet(T.deleteAsk(titleShown(x.title)), [note(T.deleteText), btn(T.deleteYes, 'red', async () => {
         q.close();
         const r = await store.remove(x.id);
         if (!r.ok) { toast(T.notSaved); return; }
         dropWaits(x.id);
-        toastNext(T.deleted, { label: T.giveBack, act: async () => { await r.undo(); toastNext(T.returned); again(); }, keep: true });
+        toastNext(T.deleted, { label: T.giveBack, act: async () => { await r.undo(); toastNext(T.returned); again(); } });
         again();
       }), btn(T.keepIt, 'txt', () => q.close())]);
     }), 'red')]);

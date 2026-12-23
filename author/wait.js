@@ -28,6 +28,17 @@ function release(tab, id) {
   const w = waiting.get(tab);
   if (w && w.ids.delete(id) && !w.ids.size) { waiting.delete(tab); w.free(); }
 }
+// Какие истории открыты во вкладке: с открытия и до закрытия страницы она держит замок own-story|история|вкладка. Файлы такой
+// истории другие вкладки не стирают: их может вернуть «Шаг назад» (store.js)
+const OPEN = 'own-story|';
+export function holdStory(id, tab, l = locks()) {
+  if (l) try { l.request(OPEN + id + '|' + tab, () => new Promise(() => {})).catch(() => {}); } catch (e) { /* замков нет – живых узнаём по времени */ }
+}
+// Открыта ли история в другой вкладке: true, false или null – браузер ответить не может
+export async function openElsewhere(id, tab, l = locks()) {
+  if (!l) return null;
+  try { const q = await l.query(), pre = OPEN + id + '|'; return [...(q.held || []), ...(q.pending || [])].some((x) => x.name.startsWith(pre) && x.name !== pre + tab); } catch (e) { return null; }
+}
 // Убрать лишние строки истории. Кто открыт – спрашиваем у браузера; не умеет – своими считаем строки моложе суток
 export async function pruneWaits(id, l = locks()) {
   try {

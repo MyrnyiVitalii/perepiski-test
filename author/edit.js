@@ -10,13 +10,14 @@ import { optionBlock } from '../editor/shared/optionops.js';
 import { innerNode } from '../editor/shared/kinds.js';
 import { findHidden } from '../editor/shared/bidi.js';
 import { nameProblem, personLine, COLOR_NAMES, MAX_PEOPLE } from '../editor/shared/newstory.js';
-import { pathOp, lostWith, nameInWords } from '../editor/shared/pathops.js';
+import { pathOp, lostWith, nameInWords, meetOf } from '../editor/shared/pathops.js';
 import { OPEN_END, NO_TITLE, isOpenEnd } from './info.js';
 import { freshLabel, isFresh, sceneEnd } from './model.js';
 import { settle, placeIn, dropGroup, moveGroup, keepsPaths } from './rooms.js';
 import { setTrust, shutChoices, trustOf } from './trust.js';
 import { withHidden, setStranger, insertLine, groupLine } from './heroops.js';
 import { stable } from '../editor/shared/verify.js';
+import { isAutoName } from '../editor/shared/chapters.js';
 import { pastLimit } from './copyfile.js';
 
 export const engine = { parseStory2, decisionIds, detectFormat, sceneKey };
@@ -79,7 +80,8 @@ export function makeEdit(text) {
       if (!r.ok) return r;
     }
     // личка и общий чат: каждое старое сообщение – в том же чате, что и было
-    if (r.text !== t && (ROOMS.test(t) || ROOMS.test(r.text))) {
+    // название главы чатов не двигает
+    if (r.text !== t && op.list[0].op !== 'renameScene' && (ROOMS.test(t) || ROOMS.test(r.text))) {
       const raw = r, was = parseStory2(t).story, kept = (x) => keepsPaths(was, parseStory2(x.text).story, op.list);
       if (!r.settled) { r = settle(engine, r.text, t); if (!r.ok) return r; }
       // на одном из путей всё-таки уехало: может, без новых строк «[чат …]» все на местах, а нет – так не делаем
@@ -189,6 +191,13 @@ export function makeEdit(text) {
       const node = nodeAt(row);
       return go([{ op: 'setItem', at: { scene: nameOf(row.scene), item: row.i }, expect: cur(row.scene, row.i), node: withInner(node, { who }) }], mark);
     },
+    // сообщение → слова автора (who пусто) и обратно в сообщение героя: слова те же → { ok, at }
+    speak(row, who, mark) {
+      const node = nodeAt(row), text = innerNode(node).text, x = who ? { t: 'msg', who, kind: 'text', text, file: '' } : { t: 'author', text };
+      const swap = (n) => (n.t === 'cond' ? Object.assign({}, n, { node: swap(n.node) }) : x), to = swap(node);
+      const r = go([{ op: 'setItem', at: { scene: nameOf(row.scene), item: row.i }, expect: cur(row.scene, row.i), node: to }], mark);
+      return r.ok ? Object.assign(r, { at: near(row.scene, row.i, to) }) : r;
+    },
     remove(row, mark) {
       if (row.t === 'end') return go([{ path: { act: 'end', scene: row.scene, title: OPEN_END } }], mark);
       if (row.t === 'opt') {
@@ -249,6 +258,26 @@ export function makeEdit(text) {
     canEnd(mark) {
       const it = parsed().story.scenes[mark.scene].items, rest = it.slice(mark.after + 1);
       return !rest.length || (rest.length === 1 && isOpenEnd(rest[0]));
+    },
+
+    // Название главы ('' – убрать) – прежнее переименование сцены: вместе со всеми стрелками на неё → { ok, to: новый ключ }.
+    // Общее место, куда дошёл один путь, узнают по имени «дальше N» (pathops.js, meetOf): переименовать его нельзя – 'meet'
+    chapter(scene, words, mark) {
+      const st = parsed().story, sc = st.scenes[scene], was = sc && (sc.name || scene), has = (k) => Object.prototype.hasOwnProperty.call(st.scenes, k);
+      if (!sc) return { ok: false, code: 'other' };
+      const said = oneLine(words, 60);
+      let name = Array.from(said.replace(/[–—]/g, '-')).map((c) => (/\p{L}|\p{N}|[ _-]/u.test(c) ? c : ' ')).join('').replace(/\s+/g, ' ').replace(/^[ _-]+/, '').trim().slice(0, 40).trim();
+      if (said && !name) return { ok: false, code: 'name' };
+      if (name === was || (!name && isAutoName(was))) return { ok: true, changed: false, to: scene };
+      if (name && isAutoName(name)) return { ok: false, code: 'auto' };
+      if (!name) for (let n = 1; !name || has(sceneKey(name)); n++) name = 'глава ' + n;
+      const to = sceneKey(name), list = [{ op: 'renameScene', at: { scene: was }, expect: cur(scene, -1), name }];
+      if (to !== scene && has(to)) return { ok: false, code: 'taken' };
+      const r = apply(hist.text, { list });
+      if (!r.ok) return { ok: false, code: 'other' };
+      const now = parseStory2(r.text).story, moved = (k) => (k === scene ? to : k);
+      for (const k of st.sceneOrder) if (moved(meetOf(st, k)) !== meetOf(now, moved(k))) return { ok: false, code: 'meet' };
+      return Object.assign(go(list, mark), { to });
     },
 
     // ---- герои и название ----
