@@ -8,7 +8,8 @@ import { usedMedia, ownSounds, isSound, freshName, namesIn, fits, VOICE_SEC } fr
 import { SOUNDS, soundUrls } from '../author/soundlist.js';
 import { soundSeconds } from '../author/soundlen.js';
 import { storyInfo } from '../author/info.js';
-import { dropWait, keepWait, readWait, waitText } from '../author/wait.js';
+import { otherName } from '../author/edit.js';
+import { dropWait, dropFound, keepWait, leftWords, readWait, waitText, waitTexts } from '../author/wait.js';
 import { soundName } from '../js/storysounds.js';
 
 const STATUS = { other: 409, gone: 404, big: 413, space: 507, db: 507 };
@@ -61,10 +62,10 @@ export function deviceStore(own, engine, tools = {}) {
       const r = await own.open(id);
       if (!r || (r.kind || 'own') !== 'own') throw no('gone');
       const w = readWait(id, r);
-      let text = r.text, rev = r.rev;
-      if (w) { text = w.text; const s = await own.save(id, text, rev); if (s.ok) { rev = s.rev; dropWait(id); } }
+      let text = r.text, rev = r.rev, took = w; // took – с чьих слов продолжили, пока они не в базе
+      if (w) { text = w.text; const s = await own.save(id, text, rev); if (s.ok) { rev = s.rev; dropFound(w); took = null; } }
       const old = opened.get(id);
-      opened.set(id, { sha: String(rev), rev, text, last: rev, past: (old ? old.past : []).concat([text]), tidied: !!old && old.tidied });
+      opened.set(id, { sha: String(rev), rev, text, last: rev, past: (old ? old.past : []).concat([text]), tidied: !!old && old.tidied, took });
       putBacks(id, text).catch(() => {});
       return { id, text, sha: String(rev), readOnly: false, undo: false, undoNo: '', vscode: '' };
     },
@@ -88,8 +89,8 @@ export function deviceStore(own, engine, tools = {}) {
       if (o) { o.text = text; if (o.past) o.past.push(text); }
       const s = await own.save(id, text, Number(body.baseSha), storyInfo(text));
       if (!s.ok) throw no(s.code);
-      if (o) o.last = s.rev;
-      if (waitText(id) === text) dropWait(id); // ушла более новая запись – её слова ещё ждут
+      if (o) { o.last = s.rev; if (o.took) dropFound(o.took); o.took = null; }
+      if (waitText(id, own.tab) === text) dropWait(id, own.tab); // ушла более новая запись – её слова ещё ждут
       putBacks(id, text).catch(() => {});
       tidy(id);
       return { sha: body.baseSha, rev: s.rev, at: s.at };
@@ -137,18 +138,23 @@ export function deviceStore(own, engine, tools = {}) {
       return { key: name, name: kind === 'sound' ? base(name) : name, quiet: !!r.quiet, cut: !!r.cut, moving: !!r.moving };
     },
 
-    // Сохранить отдельно: новая история с этим текстом и её фото и звуками → id
-    async apart(id, text) {
-      const r = await own.open(id), c = await own.create(text, { icon: r ? r.icon : '', hint: r ? r.hint : null });
+    // Сохранить отдельно: новая история с этим текстом и её фото и звуками → id; название уже занято – «… (2)»
+    // from – слова другой вкладки (left): из ожидания уходят они, а не свои
+    async apart(id, text, from = null) {
+      const near = (await own.list().catch(() => [])).filter((x) => x.kind === 'own').map((x) => x.title);
+      const r = await own.open(id), c = await own.create(otherName(text, near), { icon: r ? r.icon : '', hint: r ? r.hint : null });
       if (!c.ok) throw no(c.code);
       try {
         for (const m of usedMedia(engine.parseStory2(text).story, await own.media.list(id))) if (!(await own.media.put(c.id, m.bytes, { name: m.name, type: m.type, exact: true })).ok) throw no('space');
       } catch (e) { await own.wipe(c.id).catch(() => {}); throw e; }
-      dropWait(id);
+      if (from) dropFound(from); else dropWait(id, own.tab);
       return c.id;
     },
     // Показать то, что записала другая вкладка: свои слова отпускаем
-    forget(id) { opened.delete(id); shelves.delete(id); dropWait(id); },
+    forget(id) { opened.delete(id); shelves.delete(id); dropWait(id, own.tab); },
+    // Слова другой вкладки, которые в базу не легли, → { text, … } или null; drop – они не нужны
+    left(id) { const o = opened.get(id); return leftWords(id, own.tab, o && o.took ? o.took.key : ''); },
+    drop: dropFound,
     textOf,
   };
   // Лишние фото и звуки – раз за открытие, когда текст с экрана уже в базе; всё, к чему вернёт «Шаг назад», на месте
@@ -156,7 +162,7 @@ export function deviceStore(own, engine, tools = {}) {
     const o = opened.get(id);
     if (!o || o.tidied) return;
     o.tidied = true;
-    own.media.tidy(id, [], () => ({ names: [], texts: [...o.past, waitText(id)] })).catch(() => {}).then(() => { o.past = null; });
+    own.media.tidy(id, [], () => ({ names: [], texts: [...o.past, ...waitTexts(id)] })).catch(() => {}).then(() => { o.past = null; });
   }
   return me;
 }

@@ -28,7 +28,7 @@ import { chatRows, sceneInfo } from './shared/chatview.js';
 import { makeSession } from './session.js';
 import { drawPage } from './page.js';
 import { makeTreeActs } from './tree-acts.js';
-import { decisionsChanged, releasedMsg, releasedOp } from './shared/released.js';
+import { decisionsChanged, groupEventOp, releasedMsg, releasedOp } from './shared/released.js';
 import { runOps } from './shared/verify.js';
 import { treeOp } from './shared/treeops.js';
 import { targetsFor, intent } from './shared/tree-intents.js';
@@ -42,7 +42,7 @@ import { rowOps, wrapLike, lastWriter, placeOk } from './shared/rowacts.js';
 import { innerNode } from './shared/kinds.js';
 import { makeTreeIo } from './treeio.js';
 import { tidyMove, eventOp } from './shared/tidy.js';
-import { hiddenRows } from './shared/chatflow.js';
+import { hiddenRows, tangled } from './shared/chatflow.js';
 import { CT } from './card-texts.js';
 import { drawNewStory, drawNewEpisode, createStory, uploadPhoto } from './newstory.js';
 import { drawPeople } from './people.js';
@@ -181,20 +181,12 @@ function listen() {
   });
 }
 
-// ---- Свои истории: дерево без помощника. Выключатель тот же, что у экранов телефона (js/own.js): где он выключен, здесь
-// только «Пока закрыто» – ни память браузера, ни папка author/ не трогаются ----
+// ---- Свои истории: дерево без помощника. Выключатель тот же, что у экранов телефона (js/own.js): где он выключен,
+// start.js сюда не доходит ----
 async function startOwn(id) {
-  const closed = () => {
-    const a = document.createElement('a');
-    a.href = '../'; a.className = 'tb main own-home'; a.textContent = T.toHome;
-    document.title = T.closed;
-    $('app').classList.add('own-closed');
-    message(T.closed);
-    $('main').append(a);
-  };
   let sw = null;
   try { sw = await import('../js/own.js'); } catch { message(T.liveFail, 'warn'); return; }
-  if (!sw.OWN_STORIES) { closed(); return; }
+  if (!sw.OWN_STORIES) return;
   if (!id || !sw.wideTree()) { location.replace('../index.html#own' + (id ? '/w/' + id : '')); return; }
   message(T.loading);
   let m = null;
@@ -1394,7 +1386,7 @@ function pageOp(op, mark, tidy = ['room']) {
   }
   // «удалили» и «вернули»: соседние сообщения остаются в своих чатах – или отказ
   const ev = eventOp(engineApi(), ses.text, op);
-  if (!ev) return { ok: false, msg: CT.chatsMoved };
+  if (!ev) return { ok: false, msg: groupEventOp(op) && tangled(ses.parsed().story) ? CT.chatsMany : CT.chatsMoved };
   op = ev;
   // сообщение общего чата туда, где главного героя в чате нет, не ставим: зритель его не увидит
   if (['insertItem', 'moveItem', 'sceneText', 'setItem'].includes(op.op) && /удалил/i.test(ses.text)) {

@@ -53,6 +53,7 @@ export function tidyMove(engine, text, op, kinds) {
   if ([...ids].some(([k, l]) => !parsed.story.scenes[k] || parsed.story.scenes[k].items.length !== l.length)) return null;
   const was = new Set();
   for (const t of kinds) { const f = FLOW[t](old); for (const k of ids.keys()) old.scenes[k].items.forEach((_, i) => { if (useless(old.scenes[k].items, f, k, i, t)) was.add(k + SEP + i); }); }
+  if (STATE.some((t) => FLOW[t](old).big)) return null; // посчитано не всё – ничего не прибираем
   const seen0 = view(parsed.story, ids), more = [], gone = [];
   const next = () => {
     for (const t of kinds) {

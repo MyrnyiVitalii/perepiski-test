@@ -103,7 +103,7 @@ export function choose(list, cur, fn, label = '') {
 }
 
 let sheetNow = null;
-export const hasSheet = () => !!sheetNow;
+export const hasSheet = () => !!sheetNow && sheetNow.panel.isConnected; // экран сменился – шторки уже нет
 // full – на весь экран, как отдельная страница
 export function sheet(title, body, { onClose = null, full = false } = {}) {
   if (sheetNow) sheetNow.close();

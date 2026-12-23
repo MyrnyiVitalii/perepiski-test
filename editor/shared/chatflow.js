@@ -59,11 +59,27 @@ const isEvent = (n) => !!n && (n.t === 'removed' || n.t === 'returned');
 // сработает ли «удалили» или «вернули» на этом месте наверняка: второй раз подряд ничего не происходит
 const fires = (n, now) => isEvent(n) && now.length > 0 && now.every((v) => !!outOf(v) === (n.t === 'returned'));
 
-// → { scenes: Map(ключ → { start, rows: Map(пункт → [чаты]), end }), any – в серии есть личные чаты, group – переписка группы }
+// Чаты по серии. Сочетаний «кто написал, кто погиб» больше предела (bgflow.js, MAX_VALUES) – big: тогда правило простое,
+// «удалили» срабатывает всегда, а сами строки «удалили» и «вернули» не трогаем (samePaths)
+const runs = new WeakMap(); // разобранная серия не меняется – второй раз не считаем
+function runOf(story) {
+  let r = runs.get(story);
+  if (r) return r;
+  const rule = friendsRule(story), exact = rule && flowOf(story, rule, '', rule.first(beforeOut(story)), true);
+  const f = exact && !exact.big ? exact : flowOf(story, move, '', beforeOut(story));
+  r = { scenes: f.scenes, big: !!f.big || f !== exact && !!rule };
+  runs.set(story, r);
+  return r;
+}
+// Путей так много, что строки «удалили» и «вернули» в этой серии не ставят, не переносят и не убирают
+export const tangled = (story) => runOf(story).big;
+
+// → { scenes: Map(ключ → { start, rows: Map(пункт → [чаты]), end }), any – в серии есть личные чаты, group – переписка группы,
+//     big – посчитано простым правилом }
 export function chatFlow(story) {
-  const rule = friendsRule(story), f = flowOf(story, rule || move, '', rule ? rule.first(beforeOut(story)) : beforeOut(story));
+  const f = runOf(story);
   const any = (story.sceneOrder || []).some((k) => story.scenes[k].items.some((n) => { const x = innerNode(n); return !!x && x.t === 'room'; }));
-  return { scenes: f.scenes, any, group: !!story.isGroup, start: beforeOut(story) };
+  return { scenes: f.scenes, any, group: !!story.isGroup, start: beforeOut(story), big: f.big };
 }
 // Чат на месте «после пункта after» (-1 – начало сцены) → [названия]; больше одного – зависит от прошлых решений
 const valsAt = (flow, key, after) => { const s = flow.scenes.get(key); return !s ? [''] : after < 0 ? s.start : s.rows.get(after) || s.end; };
@@ -173,11 +189,26 @@ export function sameChats(a, b, key, map) {
 // старой и новой серии вместе, одной и той же дорогой, и помним только место и чат, поэтому похожие дороги второй раз не
 // проходим. map(номер, сцена) → [сцена, номер] после правки или null. «Если …» у одной и той же строки срабатывает
 // одинаково; где дороги разошлись (новая стрелка, другая кнопка), сравнивать нечего
-const MAX_STEPS = 400000; // дальше – только злой файл: считаем, что чат поменялся
+const MAX_STEPS = 400000, FEW_STEPS = 120000; // дальше – только злой файл; FEW – когда путей и так слишком много (tangled)
 const NOT_SHOWN = ['room', 'removed', 'returned', 'bg', 'jump', 'end'];
 export function samePaths(a, b, map) {
+  if (!tangled(a) && !tangled(b)) return walkBoth(a, b, map, friendsRule) === true;
+  // путей слишком много: строки «удалили» и «вернули» обязаны стоять, где стояли; остальное – точно, а не успели – простым правилом
+  const events = (st) => (st.sceneOrder || []).flatMap((k) => st.scenes[k].items.map((n, i) => ({ k, i, n, x: innerNode(n) })).filter((q) => isEvent(q.x)));
+  const was = events(a), now = new Map(events(b).map((q) => [q.k + SEP + q.i, q]));
+  let left = 0;
+  for (const q of was) {
+    if (!b.scenes[q.k]) { left++; continue; } // убрали всю ветку вместе с этой строкой
+    const to = map(q.i, q.k), p = to && now.get(to[0] + SEP + to[1]); if (!p || p.x.t !== q.x.t || p.x.who !== q.x.who || (p.n === p.x) !== (q.n === q.x)) return false;
+  }
+  if (was.length - left !== now.size) return false;
+  const r = walkBoth(a, b, map, friendsRule, FEW_STEPS);
+  return r === null ? walkBoth(a, b, map, () => null) === true : r;
+}
+// → true, false или null – не хватило шагов
+function walkBoth(a, b, map, ruleOf, max = MAX_STEPS) {
   const side = (st) => {
-    const rule = friendsRule(st), pick = rule || move, near = (v) => v.replace(/\u0004[^\u0005]+/, OUT + '1'); // кто удалил, для чата не важно
+    const rule = ruleOf(st), pick = rule || move, near = (v) => v.replace(/\u0004[^\u0005]+/, OUT + '1'); // кто удалил, для чата не важно
     return { st, own: new Set(), first: near(rule ? rule.first(beforeOut(st)) : beforeOut(st)), next: new Map((st.sceneOrder || []).map((k, i, l) => [k, l[i + 1]])),
       go: (x, v) => { const f = pick(x); return f ? near(f(v)) : v; }, opt: (o, v) => { const f = rule ? rule.opt(o) : null; return f ? near(f(v)) : v; } };
   };
@@ -198,7 +229,7 @@ export function samePaths(a, b, map) {
   for (let q = 0, steps = 0; q < work.length; q++) {
     let [ka, i, va, kb, j, vb] = work[q];
     for (;;) {
-      if (++steps > MAX_STEPS) return false;
+      if (++steps > max) return null;
       // конец сцены – дальше следующая по порядку
       if (i >= a.scenes[ka].items.length) { put(A.next.get(ka), 0, va, kb, j, vb); break; }
       const pa = pairs.get(at(ka, i));

@@ -13,31 +13,37 @@ export const bgFlow = (story) => flowOf(story, (x) => (x.t === 'bg' ? x.file || 
 
 // Общий ход по серии: pick(узел) → новое значение, или правило «прежнее → новое» (функция), или null (узел его не меняет);
 // серия начинается с first; pick.opt(кнопка) – то же для нажатой кнопки (если есть);
-// lost – значение в сценах, куда от начала не дойти (null – неизвестно)
-export function flowOf(story, pick, lost, first = '') {
+// lost – значение в сценах, куда от начала не дойти (null – неизвестно).
+// Предел: у места не больше MAX_VALUES значений, и работы – не больше MAX_WORK. Сочетаний «кто написал, кто погиб» может быть
+// миллион на сто строк – такой файл повесил бы страницу. Не поместилось – big: true, и это уже не все значения.
+// firm – big сразу бросает счёт (тот, кто звал, посчитает проще)
+export const MAX_VALUES = 256, MAX_WORK = 1e6;
+export function flowOf(story, pick, lost, first = '', firm = false) {
   const order = story.sceneOrder || [], scenes = story.scenes || {};
   const start = new Map(), out = new Map(), files = [];
-  const seen = new Set();
+  const seen = new Set(), use = { left: MAX_WORK, big: false, firm };
   const note = (f) => { if (f && !seen.has(f)) { seen.add(f); files.push(f); } };
   // фоны, что приходят в сцену: растут, пока не перестанут меняться
   const grow = (k, set) => {
     if (!k || !has(scenes, k)) return false;
     const was = start.get(k) || new Set();
     let more = !start.has(k);
-    for (const f of set) if (!was.has(f)) { was.add(f); more = true; }
+    for (const f of set) if (!was.has(f)) { if (was.size >= MAX_VALUES) { use.big = true; break; } was.add(f); more = true; }
     start.set(k, was);
     return more;
   };
   const work = [];
   if (order.length) { grow(order[0], new Set([first])); work.push(order[0]); }
   let guard = 0;
-  while (work.length && guard++ < 20000) {
-    const k = work.shift(), r = walk(scenes, order, k, start.get(k), pick);
+  while (work.length && !(firm && use.big)) {
+    if (guard++ >= 20000 || use.left <= 0) { use.big = true; break; }
+    const k = work.shift(), r = walk(scenes, order, k, start.get(k), pick, use);
     out.set(k, r);
     for (const [to, set] of r.outs) if (grow(to, set) && !work.includes(to)) work.push(to);
   }
   // сцены, куда не дойти от начала: фон до первой строки «фон» неизвестен
-  for (const k of order) if (!out.has(k)) { if (lost !== null) start.set(k, new Set([lost])); out.set(k, walk(scenes, order, k, start.get(k) || new Set(), pick)); }
+  if (firm && use.big) return { scenes: new Map(), files, big: true };
+  for (const k of order) if (!out.has(k)) { if (lost !== null) start.set(k, new Set([lost])); out.set(k, walk(scenes, order, k, start.get(k) || new Set(), pick, use)); }
   const res = new Map();
   for (const k of order) {
     const r = out.get(k);
@@ -45,21 +51,27 @@ export function flowOf(story, pick, lost, first = '') {
     for (const f of r.sets.values()) note(f);
     res.set(k, { start: [...(start.get(k) || [])], rows: r.rows, sets: r.sets, end: [...r.end], last: r.last });
   }
-  return { scenes: res, files };
+  return { scenes: res, files, big: use.big };
 }
 
-function walk(scenes, order, k, from, pick) {
+function walk(scenes, order, k, from, pick, use) {
   const sc = scenes[k], rows = new Map(), sets = new Map(), outs = [];
-  let cur = new Set(from || []), stop = false, last = false;
+  let cur = new Set(from || []), stop = false, last = false, list = [...cur]; // list – те же значения строкой ниже: пока не поменялись, он общий
   for (const [i, n] of (sc ? sc.items : []).entries()) {
+    if (use.firm && (use.big || use.left <= 0)) { use.big = true; break; }
     const x = inner(n), cond = n !== x || (n.t === 'jump' && !!n.cond);
     const f = x ? pick(x) : null;
     if (f !== null) {
-      const now = typeof f === 'function' ? [...cur].map(f) : [f];
-      cur = new Set(cond ? [...cur, ...now] : now);
+      const now = typeof f === 'function' ? list.map(f) : [f];
+      use.left -= now.length;
+      if (cond ? now.some((v) => !cur.has(v)) : now.length !== list.length || now.some((v, j) => v !== list[j])) {
+        cur = new Set(cond ? [...cur, ...now] : now);
+        if (cur.size > MAX_VALUES) { use.big = true; cur = new Set([...cur].slice(0, MAX_VALUES)); }
+        list = [...cur];
+      }
       if (typeof f !== 'function') sets.set(i, f);
     }
-    rows.set(i, [...cur]);
+    rows.set(i, list);
     if (!x) continue;
     if (x.t === 'jump') {
       outs.push([x.target, new Set(cur)]);
@@ -135,7 +147,8 @@ export function bgBlocks(L, flow, story) {
     while (j < blocks.length && blocks[j].y1 < low - 1) { low = Math.max(low, blocks[j].y2); j++; }
     const group = blocks.slice(i, j).sort((a, b) => a.x - b.x || a.y1 - b.y1), ends = [];
     for (const b of group) {
-      const busy = new Set(group.filter((q) => q !== b && q.done && q.y1 < b.y2 - 1 && b.y1 < q.y2 - 1).map((q) => q.track));
+      const busy = new Set();
+      for (const q of group) { if (busy.size >= BG_TRACKS - 1) break; if (q !== b && q.done && q.track < BG_TRACKS - 1 && q.y1 < b.y2 - 1 && b.y1 < q.y2 - 1) busy.add(q.track); }
       let t = 0;
       while (busy.has(t) && t < BG_TRACKS - 1) t++;
       b.track = t; b.done = true;

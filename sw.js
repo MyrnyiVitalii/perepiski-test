@@ -48,7 +48,7 @@ const AUTHOR = [
   'editor/api.js', 'editor/bgtrack.js', 'editor/card-texts.js', 'editor/cardedit.js', 'editor/cardmove.js', 'editor/cards.js', 'editor/check-worker.js', 'editor/device-words.js', 'editor/device.js',
   'editor/dom.js', 'editor/edit.js', 'editor/form.js', 'editor/keep.js', 'editor/livechat.js', 'editor/main.js', 'editor/map.js', 'editor/media-texts.js', 'editor/mediascreen.js',
   'editor/menu.js', 'editor/new-texts.js', 'editor/newstory.js', 'editor/opt-texts.js', 'editor/optcard.js', 'editor/outline.js', 'editor/owncheck.js', 'editor/page.js', 'editor/people.js',
-  'editor/pop.js', 'editor/preview.js', 'editor/previewrun.js', 'editor/problems.js', 'editor/scene.js', 'editor/series.js', 'editor/session.js', 'editor/split.js', 'editor/store-device.js',
+  'editor/pop.js', 'editor/preview.js', 'editor/previewrun.js', 'editor/problems.js', 'editor/scene.js', 'editor/series.js', 'editor/session.js', 'editor/split.js', 'editor/start.js', 'editor/store-device.js',
   'editor/store-helper.js', 'editor/svg.js', 'editor/test-mode.js', 'editor/texts.js', 'editor/tree-acts.js', 'editor/tree-edit.js', 'editor/tree-texts.js', 'editor/tree.js', 'editor/treeio.js',
   'editor/ways.js',
   'editor/shared/addkinds.js', 'editor/shared/backops.js', 'editor/shared/cardsize.js', 'editor/shared/layout-tree.js', 'editor/shared/layout.js', 'editor/shared/locks.js', 'editor/shared/problems.js', 'editor/shared/problemwords.js', 'editor/shared/released.js',

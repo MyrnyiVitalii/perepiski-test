@@ -4,7 +4,7 @@ import { db, askPersistent } from '../js/storage.js';
 import { makeStore } from './store.js';
 import { h, ic, screen, leaveScreen, onLeave, arrived, alive, pageHead, iconBtn, btn, note, li, sheet, toast, toastNext, showNext, stripe, go, back } from './ui.js';
 import { openNew, openBegin, openZero } from './new.js';
-import { openWrite, dropWait, takeJump } from './write.js';
+import { openWrite, dropWaits, takeJump } from './write.js';
 import { wideTree } from '../js/own.js';
 import { openRead } from './read.js';
 import { openPaths } from './paths.js';
@@ -100,7 +100,7 @@ async function rowMenu(root, x) {
         q.close();
         const r = await store.remove(x.id);
         if (!r.ok) { toast(T.notSaved); return; }
-        dropWait(x.id);
+        dropWaits(x.id);
         toastNext(T.deleted, { label: T.giveBack, act: async () => { await r.undo(); toastNext(T.returned); again(); }, keep: true });
         again();
       }), btn(T.keepIt, 'txt', () => q.close())]);

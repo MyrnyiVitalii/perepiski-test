@@ -4,7 +4,8 @@ import { sceneItems, renameBlock, sceneDiff } from './shared/patch.js';
 import { splitDoc } from './shared/lines.js';
 import { optionView } from './shared/optionops.js';
 import { runOps } from './shared/verify.js';
-import { sameChats } from './shared/chatflow.js';
+import { sameChats, tangled } from './shared/chatflow.js';
+import { groupEventOp } from './shared/released.js';
 import { colorOf } from './scene.js';
 import { T } from './texts.js';
 import { CT } from './card-texts.js';
@@ -28,7 +29,7 @@ export function makeTreeIo(it, w) {
     ops(key, list, map, mark) {
       const r = runOps(w.engine, it.text, list);
       if (!r.ok) return { ok: false, msg: r.msg || CT.refused };
-      if (!sameChats(story, r.parsed.story, key, map)) return { ok: false, msg: CT.chatsMoved };
+      if (!sameChats(story, r.parsed.story, key, map)) return { ok: false, msg: list.some(groupEventOp) && tangled(story) ? CT.chatsMany : CT.chatsMoved };
       const d = sceneDiff(w.engine, it.text, r.text);
       if (!d || d.length !== 1) return { ok: false, msg: CT.refused };
       return w.op(d[0], mark, key);

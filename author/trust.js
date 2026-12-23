@@ -54,14 +54,16 @@ export function setTrust(engine, text, x) {
 // ---- Откроется ли ----
 // Какое доверие героя who может быть, когда читатель дошёл до выбора в сцене scene: набор чисел.
 // Кнопка с замком по этому же герою пропускает только тех, у кого хватает
-export function trustAt(story, scene, who) {
+// use.left – предел счёта: у доверия «от 0 до миллиарда» и круга с «+1» чисел без конца. Кончился – посчитано не всё
+export function trustAt(story, scene, who, use = { left: 2e5 }) {
   const d = has(story.vars, TRUST) ? story.vars[TRUST] : { min: MIN, max: MAX, start: START };
   const seen = new Map(), work = [], fit = (v) => Math.max(d.min, Math.min(d.max, v));
   const put = (k, v) => { if (!has(story.scenes, k)) return; const s = seen.get(k) || new Set(); if (s.has(v)) return; s.add(v); seen.set(k, s); work.push([k, v]); };
   const out = new Set();
   put(story.sceneOrder[0], d.start);
-  while (work.length) {
+  while (work.length && use.left > 0) {
     const [k, v0] = work.pop();
+    use.left -= story.scenes[k].items.length + 1;
     let v = v0, stop = false;
     for (const n of story.scenes[k].items) {
       if (n.t === 'var' && n.var === TRUST && n.who === who) v = fit(n.op === 'set' ? n.value : v + n.value);
@@ -94,7 +96,8 @@ export function trustFrom(story, scene, who) {
 }
 // 'all' – откроют все, 'some' – кто как читал, 'none' – никто
 export function lockState(story, scene, lock) {
-  const v = trustAt(story, scene, lock.who);
+  const use = { left: 2e5 }, v = trustAt(story, scene, lock.who, use);
+  if (use.left <= 0) return 'some'; // чисел слишком много – точно не скажем
   if (!v.length) return 'none';
   const ok = v.filter((x) => x >= lock.min).length;
   return !ok ? 'none' : ok === v.length ? 'all' : 'some';

@@ -1,7 +1,7 @@
 // Открыть файл с историей: от друга или свою копию. До нажатия кнопки в телефон ничего не кладём.
 import { unpackCopy, checkText, MAX_FILE } from './copyfile.js';
-import { hasHidden, SOUND_SEC } from './media.js';
-import { safeVoice } from './oldvoice.js';
+import { hasHidden, SOUND_SEC, MAX_BYTES } from './media.js';
+import { oldVoices } from './oldvoice.js';
 import { decode } from './player.js';
 import { redraw } from './photo.js';
 import { storyInfo } from './info.js';
@@ -25,13 +25,12 @@ async function readFile(file, mine) {
   try { r = await unpackCopy(await file.text(), { mine }); } catch (e) { return { code: 'broken' }; }
   if (!r.ok) return r;
   const list = [];
-  let lost = 0;
+  let lost = 0, room = 3 * MAX_BYTES; // на весь файл: честная копия с самыми длинными голосовыми втрое не вырастает
   for (const s of r.stories) {
     const c = checkText(s.text);
     if (!c.ok) return c;
     // голосовые из своей прежней копии – в wav; не получилось – история открывается без них, и об этом говорим
-    for (const m of s.media) if (m.old) { const v = await safeVoice(m.bytes, decode, SOUND_SEC); if (v.ok) { m.bytes = v.bytes; m.type = 'audio/wav'; } else { m.bytes = null; lost++; } }
-    s.media = s.media.filter((m) => m.bytes);
+    if (s.media.some((m) => m.old)) { const v = await oldVoices(s.media, decode, SOUND_SEC, Math.min(MAX_BYTES, room)); s.media = v.media; lost += v.lost; room -= v.size; }
     // чужие фото рисуем заново: что спрятано внутри файла картинки – место съёмки, лишние данные – сюда не попадёт.
     // В своей копии – только если там и правда что-то есть: иначе вернулась бы не точка в точку
     for (const m of s.media) {

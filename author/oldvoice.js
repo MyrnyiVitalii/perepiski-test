@@ -106,6 +106,23 @@ export async function safeVoice(buf, decode, max) {
   } catch (e) { return { ok: false, code: 'form' }; }
 }
 
+// Старые записи одной истории из своей копии (media, old: true) → наш wav на месте. room – сколько байт ещё можно этой истории
+// вместе с фото и остальными звуками: пять мегабайт m4a раскрылись бы в сотни. Не раскрылось или не поместилось – записи нет
+// → { media, lost – сколько таких, size – сколько байт вышло всего }
+export async function oldVoices(media, decode, max, room) {
+  const out = [];
+  let size = media.reduce((n, m) => n + (m.old ? 0 : m.bytes.byteLength), 0), lost = 0;
+  for (const m of media) {
+    if (!m.old) { out.push(m); continue; }
+    const v = size < room ? await safeVoice(m.bytes, decode, max) : null;
+    m.bytes = null; // прежние байты больше не нужны
+    if (!v || !v.ok || size + v.bytes.byteLength > room) { lost++; continue; }
+    size += v.bytes.byteLength;
+    out.push(Object.assign(m, { bytes: v.bytes, type: 'audio/wav' }));
+  }
+  return { media: out, lost, size };
+}
+
 // Запись, которая уже лежит у истории в этом телефоне → наш wav или null. Не разобрали по кадрам – раскрываем как есть:
 // её этот телефон и так играет
 export async function ourVoice(buf, decode, max) {

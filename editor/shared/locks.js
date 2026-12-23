@@ -67,23 +67,41 @@ function holds(c, name, who, v, d = 0) {
 }
 const fits = (d, v) => Math.max(d.min, Math.min(d.max, v));
 const applied = (d, list, name, who, v) => { for (const e of list || []) if (e.var === name && (e.who || '') === who) v = fits(d, e.op === 'set' ? e.value : v + e.value); return v; };
+// Предел счёта: у числа «от 0 до миллиарда» и круга с «+1» значений без конца. MAX_WORK – на одно число одного героя,
+// MAX_ALL – на всю серию; дальше ответа нет (null) – подсказка молчит
+const MAX_WORK = 1e6, MAX_ALL = 6e6, memo = new WeakMap(); // разобранная серия не меняется: одно число считаем один раз
 // чем серия начинается: первая – число из шапки и «До серии»; у следующих прошлое неизвестно – любое
 function starts(story, name, who) {
   const d = scaleOf(story, name);
   const was = (story.before || []).filter((e) => e.var === name && (e.who || '') === who);
   if (was.length || !(story.episode > 1)) return [applied(d, was, name, who, d.start)];
-  return Array.from({ length: d.max - d.min + 1 }, (_, i) => d.min + i);
+  return d.max - d.min >= MAX_WORK ? null : Array.from({ length: d.max - d.min + 1 }, (_, i) => d.min + i);
 }
 // Значения числа name героя who у пункта item сцены key: на всех путях (условия про другое – и так, и так)
-export function valuesAt(story, key, item, name, who) {
-  const d = scaleOf(story, name), seen = new Set(), work = [], out = new Set();
+export const valuesAt = (story, key, item, name, who) => placeValues(story, key, item, name, who) || [];
+// → [числа] или null – посчитать не успели
+function placeValues(story, key, item, name, who) {
+  if (!memo.has(story)) memo.set(story, { left: MAX_ALL, by: new Map() });
+  const m = memo.get(story), ch = own(story.scenes, key) ? story.scenes[key].items[item] : null, id = name + '\u0001' + who;
+  if (!ch || ch.t !== 'choice') { const all = everyValue(story, name, who, m, key, item); return all && [...all.get(key + '\u0001' + item) || []].sort((a, b) => a - b); }
+  if (!m.by.has(id)) m.by.set(id, everyValue(story, name, who, m));
+  const all = m.by.get(id);
+  return all && [...all.get(key + '\u0001' + item) || []].sort((a, b) => a - b);
+}
+// Все выборы серии (или один пункт item сцены key) → Map(сцена и пункт → числа); null – предел
+function everyValue(story, name, who, m, key = null, item = -1) {
+  const d = scaleOf(story, name), seen = new Set(), work = [], out = new Map(), from = starts(story, name, who);
+  let left = Math.min(MAX_WORK, m.left);
+  const all = left;
+  if (!from) return null;
   const put = (k, v) => { if (!own(story.scenes, k)) return; const id = k + '\u0001' + v; if (!seen.has(id)) { seen.add(id); work.push([k, v]); } };
-  for (const v of starts(story, name, who)) put(story.sceneOrder[0], v);
+  for (const v of from) put(story.sceneOrder[0], v);
   while (work.length) {
     const [k, v0] = work.pop(), items = story.scenes[k].items;
     let cur = new Set([v0]), stop = false;
     for (let i = 0; i < items.length && cur.size; i++) {
-      if (k === key && i === item) for (const v of cur) out.add(v);
+      if ((left -= cur.size) < 0) { m.left -= all; return null; }
+      if (key === null ? items[i].t === 'choice' : k === key && i === item) { const p = k + '\u0001' + i; if (!out.has(p)) out.set(p, new Set()); for (const v of cur) out.get(p).add(v); }
       const next = new Set();
       let go = false;
       for (const v of cur) {
@@ -106,7 +124,8 @@ export function valuesAt(story, key, item, name, who) {
     }
     if (!stop) { const e = exitsOf(story, k); if (e.kind === 'fall') for (const t of e.targets) for (const v of cur) put(t, v); }
   }
-  return [...out].sort((a, b) => a - b);
+  m.left -= all - left;
+  return out;
 }
 
 // Сцены, из которых можно дойти до key (и она сама – если в неё возвращаются)
@@ -149,7 +168,8 @@ export function allShut(story, key, item) {
   if (!ch || ch.t !== 'choice' || ch.vote || !ch.options.length || ch.options.some((o) => !o.need)) return '';
   const p = partOfLock(ch.options[0].need);
   if (!p || ch.options.some((o) => { const q = partOfLock(o.need); return !q || q.var !== p.var || q.who !== p.who; })) return 'maybe';
-  const v = valuesAt(story, key, item, p.var, p.who);
+  const v = placeValues(story, key, item, p.var, p.who);
+  if (!v) return 'maybe'; // не посчитали: замок на каждой
   return v.some((x) => ch.options.every((o) => holds(o.need, p.var, p.who, x) === false)) ? 'yes' : '';
 }
 

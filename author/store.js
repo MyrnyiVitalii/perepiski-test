@@ -25,7 +25,9 @@ export const okId = (id) => typeof id === 'string' && ID_RE.test(id);
 // Слова, которые ждут записи вне базы (write.js, send.js): стёрли историю – стираем и их
 function forget(id) {
   try {
-    localStorage.removeItem('own-wait|' + id);
+    const wait = 'own-wait|' + id; // у каждой вкладки своя строка: wait.js
+    localStorage.removeItem(wait);
+    for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.startsWith(wait + '|')) localStorage.removeItem(k); }
     localStorage.removeItem('own-places|' + id); // как стояли карточки дерева (editor/store-device.js)
     for (const k of ['own-title', 'own-draft']) if ((JSON.parse(localStorage.getItem(k) || 'null') || {}).id === id) localStorage.removeItem(k);
   } catch (e) { /* нет памяти */ }

@@ -2,7 +2,7 @@
 // рисует feedview.js; здесь – кто пишет, куда встаёт новое, клавиатура, сохранение и шторки.
 import { parseStory2 } from '../js/narrative/format.js';
 import { innerNode } from '../editor/shared/kinds.js';
-import { makeEdit, clean } from './edit.js';
+import { makeEdit, clean, otherName } from './edit.js';
 import { buildFeed, goodMark, placeAt, startRoom } from './model.js';
 import { storyInfo, NO_TITLE } from './info.js';
 import { makeFeedView, pathColor } from './feedview.js';
@@ -15,11 +15,11 @@ import { makeInsert } from './insert.js';
 import { playSound, stopSound } from './player.js';
 import { trustOf, trusters, lockState, trustFrom, START } from './trust.js';
 import { strangerProblem } from './heroops.js';
-import { dropWait, keepWait, readWait, waitText } from './wait.js';
+import { dropWait, dropWaits, dropFound, keepWait, leftWords, readWait, waitTexts } from './wait.js';
 
 const FALLBACK = 'own-draft'; // недописанное в миг закрытия: в базу уже не успеть, в localStorage – сразу
 const desktop = () => !!window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches;
-export { dropWait };
+export { dropWaits };
 // Откуда вернулись: из переписки или с карты – { row, picks } (место в истории и открытые кнопки)
 const jumps = new Map();
 export const jumpTo = (id, j) => { jumps.set(id, j); };
@@ -136,7 +136,7 @@ export async function openWrite(root, store, id) {
     saved.busy = 0;
     const was = saved.bad;
     saved.bad = r.ok ? '' : r.code;
-    if (r.ok) { dropWait(id); tidy(); }
+    if (r.ok) { dropWait(id, store.tab); if (wait) dropFound(wait); tidy(); }
     if (r.ok) { saved.at = r.at || Date.now(); saved.now = true; }
     if (closed) return r;
     showSaved();
@@ -152,24 +152,26 @@ export async function openWrite(root, store, id) {
   function tidy() {
     if (tidied || closed) return;
     tidied = true;
-    store.media.tidy(id, [], () => ({ names: S.rec ? [S.rec.name] : [], texts: [...past, E.text, waitText(id)] })).catch(() => {}).then(() => { past = null; });
+    store.media.tidy(id, [], () => ({ names: S.rec ? [S.rec.name] : [], texts: [...past, E.text, ...waitTexts(id)] })).catch(() => {}).then(() => { past = null; });
   }
 
-  async function saveApart() {
-    const r = await store.create(E.text, { icon: rec.icon, hint: rec.hint });
+  // from – слова другой вкладки (wait.js); без них – то, что на экране
+  async function saveApart(from = null) {
+    const near = (await store.list().catch(() => [])).filter((x) => x.kind === 'own').map((x) => x.title);
+    const r = await store.create(otherName(from ? from.text : E.text, near), { icon: rec.icon, hint: rec.hint });
     if (!r.ok) { toast(T.notSaved); return; }
     // вместе с фото и звуками: они лежат у прежней истории
     try {
-      const all = await store.media.list(id), used = new Set(usedMedia(E.story, all));
+      const all = await store.media.list(id), used = new Set(usedMedia(from ? parseStory2(from.text).story : E.story, all));
       for (const m of all) if (used.has(m) && !(await store.media.put(r.id, m.bytes, { name: m.name, type: m.type, exact: true })).ok) throw new Error('место');
     } catch (e) { await store.wipe(r.id).catch(() => {}); toast(T.notSaved); return; }
-    window.onbeforeunload = null; saved.bad = ''; dropWait(id);
+    if (from) dropFound(from); else { window.onbeforeunload = null; saved.bad = ''; dropWait(id, store.tab); }
     toastNext(T.savedAgain);
     go('#own/w/' + r.id, true);
   }
   function failSheet() {
     if (hasSheet()) return;
-    if (saved.bad === 'other') { const s = sheet(T.otherTitle, [note(T.otherText), btn(T.otherMine, 'pri', () => { s.close(); saveApart(); }), btn(T.otherTake, '', () => { s.close(); dropWait(id); saved.bad = ''; window.onbeforeunload = null; closed = true; leaveScreen(); openWrite(root, store, id); })]); return; }
+    if (saved.bad === 'other') { const s = sheet(T.otherTitle, [note(T.otherText), btn(T.otherMine, 'pri', () => { s.close(); saveApart(); }), btn(T.otherTake, '', () => { s.close(); dropWait(id, store.tab); saved.bad = ''; window.onbeforeunload = null; closed = true; leaveScreen(); openWrite(root, store, id); })]); return; }
     if (saved.bad === 'gone') { const s = sheet(T.goneTitle, [note(T.goneText), btn(T.goneMine, 'pri', () => { s.close(); saveApart(); })]); return; }
     const say = h('p', { class: 'o-warnline', role: 'status' }), s = sheet(T.failTitle, [note(saved.bad === 'space' ? T.failText : T.failDb),
       btn(T.failCopy, 'pri', async () => { s.close(); await saveCopy(await store.packOne({ title: E.story.title || NO_TITLE, icon: rec.icon, text: E.text }, id)); }),
@@ -714,7 +716,7 @@ export async function openWrite(root, store, id) {
         const r = await store.remove(id);
         if (!r.ok) { toast(T.notSaved); return; }
         closed = true;
-        dropWait(id);
+        dropWaits(id);
         toastNext(T.deleted, { label: T.giveBack, act: async () => { await r.undo(); toastNext(T.returned); window.dispatchEvent(new HashChangeEvent('hashchange')); }, keep: true });
         back('#own');
       })), 'red')].filter(Boolean));
@@ -777,6 +779,9 @@ export async function openWrite(root, store, id) {
   if (jump && jump.scene) { feed = buildFeed(E.story, S.picks); S.mark = endOf(jump.scene); }
   draw('end');
   if (wait) save(); else if (!turn) tidy();
+  // в другом окне остались слова, которые в базу не легли, – спрашиваем, а не стираем
+  const other = leftWords(id, store.tab, wait ? wait.key : '');
+  if (other && !hasSheet()) { const s = sheet(T.leftTitle, [note(T.leftText), btn(T.leftKeep, 'pri', () => { s.close(); saveApart(other); }), btn(T.leftDrop, '', () => { s.close(); dropFound(other); })]); }
   // правили сообщение, и страницу закрыли – слова на месте
   if (left.ed && typeof left.ed.v === 'string') { const r = rowOf(left.ed.id); if (r && r.words === left.ed.was && clean(left.ed.v) && clean(left.ed.v) !== r.words && act(() => E.words(r, left.ed.v, mark()))) draw('end'); }
   grow(msg, 112);

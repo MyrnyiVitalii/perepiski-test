@@ -29,6 +29,17 @@ export function clean(s) {
   for (let h = findHidden(t); h; h = findHidden(t)) t = t.slice(0, h.index) + t.slice(h.index + h.ch.length);
   return t.split('\n').map((x) => x.trim()).join('\n').replace(/^\n+|\n+$/g, '').slice(0, MAX_WORDS);
 }
+// Сохраняем вторую копию рядом с первой: такое название уже есть – «Название (2)», занято и оно – (3). Хвост один: у копии
+// с «(2)» он меняется, а не растёт; длинное название укорачиваем. titles – названия историй в списке → текст
+export function otherName(text, titles) {
+  const E = makeEdit(text), now = E.story.title || NO_TITLE, busy = new Set(titles);
+  if (!busy.has(now)) return text;
+  const base = now.replace(/ \(\d{1,2}\)$/, '');
+  let n = 2, name = '';
+  do { const tail = ` (${n++})`; name = base.slice(0, MAX_TITLE - tail.length).replace(/[\ud800-\udbff]$/, '').trim() + tail; } while (busy.has(name));
+  E.title(name);
+  return E.text;
+}
 const oneLine = (s, max = 200) => clean(s).replace(/\s+/g, ' ').replace(/->/g, '→').slice(0, max).trim();
 
 // ---- Новая история ----

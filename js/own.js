@@ -4,7 +4,7 @@ import { h, avatar, ICONS, askYesNo, flashMsg } from './ui.js';
 import { db } from './storage.js';
 import { testMode } from './testpanel.js';
 
-// Выключатель. Сейчас – только тестовый сайт и компьютер; на основном сайте – когда Виталик скажет «да»
+// Выключатель. Сейчас – только тестовый сайт и компьютер; на основном сайте – отдельным решением
 export const OWN_STORIES = testMode();
 
 // Компьютер: широкое окно и мышь – своя история открывается деревом (editor/index.html); уже или пальцем – экран телефона

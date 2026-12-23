@@ -95,7 +95,7 @@ export function makeDevice({ engine, win }) {
     slow = setTimeout(() => { if (me === turn) set({ kind: 'wait', at: 0, code: '' }); }, 350);
     last = store.save({ id, baseSha: cur && cur.id === id ? cur.sha : '', text }).then((r) => {
       if (me !== turn) return;
-      clearTimeout(slow); set({ kind: 'saved', at: r.at || Date.now(), code: '' }); hideBar();
+      clearTimeout(slow); set({ kind: 'saved', at: r.at || Date.now(), code: '' }); if (!asks) hideBar();
     }, (err) => {
       if (me !== turn) return;
       clearTimeout(slow);
@@ -108,7 +108,8 @@ export function makeDevice({ engine, win }) {
   const words = () => (st.kind === 'wait' ? P.saving : st.kind === 'fail' ? P.notSaved : st.kind === 'saved' && Date.now() - st.at < 60000 ? P.savedNow : st.at ? P.savedAt(hhmm(st.at)) : '');
 
   // ---------- Полоса: открыта ещё раз, удалили, нет места ----------
-  function hideBar() { if (box) box.remove(); box = null; }
+  let asks = false; // на полосе вопрос о словах другой вкладки: своя запись его не закрывает
+  function hideBar() { if (box) box.remove(); box = null; asks = false; }
   function showBar(title, text, btns) {
     hideBar();
     box = h('div', { className: 'ask-bar own-bar', role: 'alertdialog', 'aria-label': title, 'data-act': 'own-bar' }, h('p', { className: 'own-bar-t', text: title }), h('p', { text }),
@@ -116,17 +117,25 @@ export function makeDevice({ engine, win }) {
     document.getElementById('app').append(box);
   }
   function trouble(code) {
-    if (code === 'other') showBar(P.otherTitle, D.other, [['own-apart', P.otherMine, apart], ['own-take', P.otherTake, () => { set({ kind: '', at: 0, code: '' }); hideBar(); win.take(); }]]);
-    else if (code === 'gone') showBar(P.goneTitle, P.goneText, [['own-apart', P.goneMine, apart], ['own-all', D.all, () => leave('')]]);
+    if (code === 'other') showBar(P.otherTitle, D.other, [['own-apart', P.otherMine, () => apart()], ['own-take', P.otherTake, () => { set({ kind: '', at: 0, code: '' }); hideBar(); win.take(); }]]);
+    else if (code === 'gone') showBar(P.goneTitle, P.goneText, [['own-apart', P.goneMine, () => apart()], ['own-all', D.all, () => leave('')]]);
     else if (code === 'big') showBar(P.failTitle, whyNot('long'), [['own-copy', P.failCopy, () => copy()]]);
     else showBar(P.failTitle, code === 'space' ? D.space : D.db, [['own-copy', P.failCopy, () => copy()], ['own-again', P.failRetry, async () => { const s = win.ses(); if (!s) return; await write(s.id, s.text); if (st.kind === 'fail') { const p = box && box.querySelectorAll('p')[1]; if (p) p.textContent = D.still; } }]]);
   }
+  // В другом окне остались слова, которые в базу не легли, – спрашиваем, а не стираем
+  function askLeft(id) {
+    const w = store.left(id);
+    if (!w) return;
+    showBar(P.leftTitle, P.leftText, [['own-left', P.leftKeep, () => apart(w)], ['own-left-no', P.leftDrop, () => { store.drop(w); hideBar(); askLeft(id); }]]);
+    asks = true;
+  }
   // Мою версию – новой историей; она и открывается
-  async function apart() {
-    const s = win.ses();
+  // from – слова другой вкладки (askLeft)
+  async function apart(from = null) {
+    const s = from ? { id: cur.id, text: from.text } : win.ses();
     if (!s) return;
     let id = '';
-    try { id = await store.apart(s.id, s.text); } catch (e) { win.note(e.code === 'space' || (e.body && e.body.code === 'space') ? D.space : P.notSaved, true); return; }
+    try { id = await store.apart(s.id, s.text, from); } catch (e) { win.note(e.code === 'space' || (e.body && e.body.code === 'space') ? D.space : P.notSaved, true); return; }
     turn++;
     set({ kind: '', at: 0, code: '' }); hideBar();
     await win.open(id);
@@ -261,7 +270,7 @@ export function makeDevice({ engine, win }) {
     async written() { await last; if (st.kind === 'fail') trouble(st.code); return st.kind !== 'fail'; },
     get failed() { return st.kind === 'fail'; },
     // открыли историю: запись – с этого номера
-    opened(id, sha) { const first = !cur; cur = { id, sha }; if (first) win.side(); turn++; clearTimeout(slow); hideBar(); set({ kind: '', at: 0, code: '' }); },
+    opened(id, sha) { const first = !cur; cur = { id, sha }; if (first) win.side(); turn++; clearTimeout(slow); hideBar(); set({ kind: '', at: 0, code: '' }); if (sha) askLeft(id); },
     // недописанное название – в текст
     finish() { if (renaming) renaming(true); },
     async at(id) { const r = await own.open(id).catch(() => null); if (r && cur && cur.id === id && !st.kind) set({ kind: 'old', at: r.at, code: '' }); },
