@@ -2,7 +2,7 @@
 // «удалили из группы», «незнакомец». Чистый модуль: без страницы.
 import { lineEdit } from './rooms.js';
 import { TRUST_RE, trustLine, trusters, trustOf } from './trust.js';
-import { innerNode } from '../editor/shared/kinds.js';
+import { innerNode, toLine } from '../editor/shared/kinds.js';
 
 const HIDE = /^\s*(?:(?:меняет|нужно|замок)\s*:|\[(?:удалили|вернули)\s)/i;
 const swap = (t, from, to) => (from && to && from !== to ? t.replace(new RegExp('(^|[^\\p{L}\\p{N}])' + from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}])', 'gu'), (m, a) => a + to) : t);
@@ -55,4 +55,29 @@ export function strangerProblem(story, who, rows) {
 export const groupLine = (out, who) => (out ? `[удалили из группы ${who}]` : `[вернули в группу ${who}]`);
 export function insertLine(engine, text, scene, after, line) {
   return lineEdit(engine, text, (doc, story, items, E) => { const it = items(scene); E.put((after < 0 ? it.headEnd : it.items[after].end) - 1, line); });
+}
+
+// Обычные сообщения героя – слова автора, все разом: их может быть тысяча, а таблица редактора перечитывает файл на каждую
+// правку. Меняется только первая строка, продолжения «| …» те же → как у правки, а ещё n – сколько стало словами автора и
+// left – сколько осталось: фото, голосовые, несколько строк под «если …» (там продолжения движок не принимает)
+export function toAuthor(engine, text, who) {
+  let n = 0, left = 0;
+  const r = lineEdit(engine, text, (doc, story, items, E) => {
+    for (const k of story.sceneOrder) {
+      let spans = null;
+      story.scenes[k].items.forEach((x, i) => {
+        const m = innerNode(x);
+        if (!m || m.who !== who) return;
+        const rows = m.t === 'msg' && m.kind === 'text' ? m.text.split('\n') : [], j = x.line - 1, old = doc.lines[j].text;
+        const head = /^\s*(?:если\s[^:]*:\s*)*/i.exec(old)[0];
+        if (!rows.length || (x.t === 'cond' && rows.length > 1) || !old.slice(head.length).startsWith(who)) { left++; return; }
+        spans = spans || items(k).items;
+        const more = doc.lines.slice(j + 1, spans[i].own).filter((l) => l.text.trim().startsWith('|')).length;
+        if (more !== rows.length - 1) { left++; return; }
+        try { E.repl.set(j, head + toLine({ t: 'author', text: rows[0] }, { story })); n++; } catch { left++; }
+      });
+    }
+    return null;
+  });
+  return Object.assign(r, { n, left });
 }

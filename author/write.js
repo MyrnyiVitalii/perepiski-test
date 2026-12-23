@@ -30,6 +30,7 @@ export const jumpTo = (id, j) => { jumps.set(id, j); };
 // для редактора на компьютере: место забирает он (home.js)
 export const takeJump = (id) => { const j = jumps.get(id) || null; jumps.delete(id); return j; };
 
+const likeAuthor = (n) => /^(?:автор|рассказчик|слова автора)$/i.test(n); // имя, под которым пишут слова автора
 export async function openWrite(root, store, id) {
   const rec = await store.open(id);
   if (!rec) { toastNext(T.storyGone); go('#own', true); return; }
@@ -333,7 +334,7 @@ export async function openWrite(root, store, id) {
   const chips = (cur, fn, list = E.story.charOrder) => list.map((n) => { const c = colorOf(E.story, n), on = n === cur ? ' on' : ''; return h('span', { class: 'o-chw' + on, style: `--hc:${c}` }, h('button', { type: 'button', class: 'o-chip' + on, 'aria-pressed': String(n === cur), onclick: () => fn(n) }, ava(n, c, '', faceOf(n)), h('span', { class: 't' }, n)), h('button', { type: 'button', class: 'o-chd', 'aria-label': T.heroMore(n), onclick: () => heroEdit(n) }, ic('dots', 19))); });
   const showChip = (row) => { const on = row.querySelector('.on'); if (on) { const a = on.getBoundingClientRect(), b = row.getBoundingClientRect(), au = row.querySelector('.o-auw'), left = au ? au.getBoundingClientRect().right : b.left; if (au && au.contains(on)) return; if (a.right + row.scrollLeft <= b.right - 8) row.scrollLeft = 0; else if (a.right > b.right - 8) row.scrollLeft += a.right - b.right + 12; else if (a.left < left) row.scrollLeft += a.left - left - 8; } };
   // «Автор» – первым, отдельно от героев: на месте, сколько бы их ни было
-  const authorChip = (on, fn) => h('span', { class: 'o-auw' }, h('button', { type: 'button', class: 'o-chip au' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: fn }, ic('text', 20), T.authorChip));
+  const authorChip = (on, fn) => h('span', { class: 'o-auw' }, h('button', { type: 'button', class: 'o-chip au' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: fn }, ic('text', 20), E.story.charOrder.some(likeAuthor) ? T.authorYes : T.authorChip)); // героя уже зовут «Автор» – две одинаковые кнопки рядом путают
   function drawFoot() {
     const mode = S.move ? 'move' : S.sel ? 'sel' : 'write';
     comp.classList.toggle('o-hide', mode !== 'write');
@@ -343,7 +344,7 @@ export async function openWrite(root, store, id) {
       if (S.room && !E.story.charOrder.includes(S.room)) S.room = null;
       const here = inRoom(), r = room(), part = E.story.isGroup || !!r;
       if (!here.includes(S.who)) S.who = r && here.includes(r) ? r : E.story.me;
-      const k = JSON.stringify([S.who, S.author, part && r, part, here.map((n) => [n, colorOf(E.story, n), faceOf(n)])]);
+      const k = JSON.stringify([S.who, S.author, E.story.charOrder.some(likeAuthor), part && r, part, here.map((n) => [n, colorOf(E.story, n), faceOf(n)])]);
       if (who.dataset.k !== k) {
         who.dataset.k = k;
         const x = who.scrollLeft;
@@ -732,7 +733,7 @@ export async function openWrite(root, store, id) {
     const author = () => { after = null; s.close(); pickAuthor(); focus(msg); };
     // sure – сказали: «Это имя героя»
     const put = (n, sure = false) => {
-      if (!sure && /^(?:автор|рассказчик|слова автора)$/i.test(n)) {
+      if (!sure && likeAuthor(n)) {
         let next = then;
         after = null; s.close();
         const q = sheet(T.authorAsk(n), [note(T.authorAskText), btn(T.authorYes, 'pri', () => { next = null; q.close(); pickAuthor(); focus(msg); }), btn(T.authorHero, '', () => { if (!put(n, true)) toast(warn.textContent); q.close(); })], { onClose: () => { if (next) setTimeout(() => { if (alive(me)) next(); }, 0); } });
@@ -812,7 +813,17 @@ export async function openWrite(root, store, id) {
     const ok = () => { const to = clean(f.input.value), bad = to === n ? '' : E.heroProblem(to, n); if (bad) { warn.textContent = T.nameBad[bad]; return; } s.close(); };
     const s = sheet(T.heroTitle(n), [...face.els, f.el, h('p', { class: 'o-grp' }, T.heroColor), dots, alien ? alien.el : '', warn, btn(T.done, 'pri', ok)].filter(Boolean), { onClose: put });
     f.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+    if (n !== st.me && likeAuthor(n)) s.panel.append(h('button', { type: 'button', class: 'o-lk o-notme', onclick: () => { over = true; s.close(); heroToAuthor(n, after); } }, ic('text', 19), T.authorAll));
     if (!E.heroUsed(n) && E.story.charOrder.length > 2) s.panel.append(btn(T.heroDrop, 'txt', () => { over = true; s.close(); if (act(() => E.dropHero(n, mark()))) { draw('keep'); toast(T.heroDropped, { label: T.giveBack, act: undo }); } else setTimeout(after, 0); }));
+  }
+
+  // Герой, которого завели ради слов автора: его сообщения разом – слова автора
+  function heroToAuthor(n, after) {
+    const r = act(() => E.allToAuthor(n, mark()));
+    if (!r) { setTimeout(after, 0); return; }
+    if (S.who === n) { S.who = E.story.me; S.author = true; }
+    draw('keep'); putDraft();
+    toast(r.left ? T.authorLeft(r.left) : r.gone ? T.authorAllDone : T.authorStays, r.same ? undefined : { label: T.giveBack, act: undo });
   }
 
   // ---------- Меню истории ----------
@@ -872,7 +883,7 @@ export async function openWrite(root, store, id) {
     const n = findHoles(E.parsed(), E.text, media).bad.filter((x) => x.title !== T.hole.end).length, then = (fn) => () => { s.close(); fn(); };
     const s = sheet(T.rdyTitle, [note(T.finText), n ? h('p', { class: 'o-note o-finbad' }, T.finBad(n), h('button', { type: 'button', class: 'o-lk', onclick: then(() => go('#own/c/' + id)) }, T.finLook)) : '',
       btn(T.finRead, 'pri', then(async () => { const { readFrom } = await import('./read.js'); readFrom(id, { row: null, picks: {} }); go('#own/r/' + id + '/lib'); })),
-      btn(T.toFriend, '', then(() => go('#own/s/' + id)), 'share'), btn(T.finMore, 'txt', () => s.close())].filter(Boolean));
+      btn(T.toFriend, '', then(() => go('#own/s/' + id)), 'share'), btn(T.toEdit, 'txt', () => s.close())].filter(Boolean));
   }
 
   // ---------- Уйти ----------

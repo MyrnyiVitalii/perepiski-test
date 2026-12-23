@@ -15,7 +15,7 @@ import { OPEN_END, NO_TITLE, isOpenEnd } from './info.js';
 import { freshLabel, isFresh, sceneEnd } from './model.js';
 import { settle, placeIn, dropGroup, moveGroup, keepsPaths } from './rooms.js';
 import { setTrust, shutChoices, trustOf } from './trust.js';
-import { withHidden, setStranger, insertLine, groupLine } from './heroops.js';
+import { withHidden, setStranger, insertLine, groupLine, toAuthor } from './heroops.js';
 import { stable } from '../editor/shared/verify.js';
 import { isAutoName } from '../editor/shared/chapters.js';
 import { pastLimit } from './copyfile.js';
@@ -75,7 +75,7 @@ export function makeEdit(text) {
     for (const o of op.list) {
       r = o.path ? pathOp(engine, r.text, o.path, OPEN_END) : o.trust ? setTrust(engine, r.text, o.trust)
         : o.op === 'people' ? withHidden(engine, r.text, (x) => runOps(engine, x, [o]), { from: o.act === 'set' ? o.who : '', to: o.name })
-          : o.stranger ? setStranger(engine, r.text, o.stranger, o.on) : o.line ? insertLine(engine, r.text, o.scene, o.after, o.line) : o.ungroup ? dropGroup(engine, r.text, o.scene, o.i) : o.regroup ? moveGroup(engine, r.text, o.scene, o.i, o.to, o.after)
+          : o.narrate ? toAuthor(engine, r.text, o.narrate) : o.stranger ? setStranger(engine, r.text, o.stranger, o.on) : o.line ? insertLine(engine, r.text, o.scene, o.after, o.line) : o.ungroup ? dropGroup(engine, r.text, o.scene, o.i) : o.regroup ? moveGroup(engine, r.text, o.scene, o.i, o.to, o.after)
             : runOps(engine, r.text, [typeof o.make === 'string' ? build(r.text, o) : o]);
       if (!r.ok) return r;
     }
@@ -310,9 +310,24 @@ export function makeEdit(text) {
       if (goodName(n) !== n) return 'bad';
       return parsed().story.charOrder.some((x) => x !== except && x.toLowerCase() === n.toLowerCase()) ? 'taken' : '';
     },
-    heroUsed: (who) => { const st = parsed().story; return who === st.me || st.sceneOrder.some((k) => st.scenes[k].items.some((x) => { const n = innerNode(x); return n && (n.who === who || (n.t === 'room' && n.title === who) || (n.t === 'choice' && n.options.some((o) => { const t = trustOf(o); return (t.lock && t.lock.who === who) || t.gives.some((g) => g.who === who); }))); })); },
+    heroUsed: (who) => heroUsed(parsed().story, who),
+    // Героя «Автор» завели ради слов автора: все его обычные сообщения – слова автора, и если больше он нигде не нужен, героя
+    // убираем; всё – один шаг назад → { ok, n – сколько сообщений, left – фото, голосовых и другого, gone – героя убрали }
+    allToAuthor(who, mark) {
+      const st = parsed().story, w = toAuthor(engine, hist.text, who);
+      if (!w.ok) return w;
+      const drop = st.charOrder.length > 2 && !heroUsed(w.parsed.story, who), list = w.n ? [{ narrate: who }] : [], gone = drop ? [{ op: 'people', act: 'remove', at: {}, expect: '', who }] : [];
+      if (!w.n && !drop) return { ok: true, n: 0, left: w.left, gone: false, same: true };
+      const all = go([...list, ...gone], mark);
+      // героя не убрать – слова автора всё равно остаются
+      return all.ok || !drop || !w.n ? Object.assign(all, { n: w.n, left: w.left, gone: all.ok && drop }) : Object.assign(go(list, mark), { n: w.n, left: w.left, gone: false });
+    },
   };
   return E;
+}
+// Нужен ли герой где-то ещё: пишет, есть его личка, от него зависят замки и доверие
+function heroUsed(st, who) {
+  return who === st.me || st.sceneOrder.some((k) => st.scenes[k].items.some((x) => { const n = innerNode(x); return n && (n.who === who || (n.t === 'room' && n.title === who) || (n.t === 'choice' && n.options.some((o) => { const t = trustOf(o); return (t.lock && t.lock.who === who) || t.gives.some((g) => g.who === who); }))); }));
 }
 function freeColor(st) {
   const used = new Set(st.charOrder.map((n) => st.characters[n].color));

@@ -2,11 +2,11 @@
 // пока человек только читает, этот код не загружается.
 import { db, askPersistent } from '../js/storage.js';
 import { makeStore } from './store.js';
-import { titleShown } from './info.js';
+import { titleShown, storyInfo } from './info.js';
 import { h, ic, screen, leaveScreen, onLeave, arrived, alive, pageHead, iconBtn, btn, note, li, sheet, toast, toastNext, showNext, stripe, go, back } from './ui.js';
 import { openNew, openBegin, openZero } from './new.js';
 import { openWrite, dropWaits, takeJump } from './write.js';
-import { wideTree } from '../js/own.js';
+import { wideTree, showFace } from '../js/own.js';
 import { openRead } from './read.js';
 import { openPaths } from './paths.js';
 import { openSend } from './send.js';
@@ -63,6 +63,8 @@ async function toTree(id) {
 window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#own')) leaveScreen(); });
 // Стереть насовсем то, что удалили больше получаса назад
 export const sweep = () => store.list();
+// Картинка чата в старой записи (js/own.js)
+export const faceOf = (text) => storyInfo(text).face;
 // Файл выбрали на главной: «Открыть историю друга»
 export function friendFile(file) { setFile(file, false); if (location.hash === '#own/file') return; location.hash = '#own/file'; }
 
@@ -73,6 +75,7 @@ async function openMine(root) {
     h('span', { class: 'cv' }, x.icon && x.icon !== 'mine' ? ic(x.icon, 28) : [...titleShown(x.title)][0] || '?'), h('span', { class: 'm' }, h('b', {}, titleShown(x.title)), h('small', {}, x.ready ? '' : h('span', { class: 'dr' }, T.draftMark), countLine(x)), h('small', { class: 'when' }, `${T.changed} ${changedAt(x.at)}`))),
   iconBtn('dots', `${T.more}: ${titleShown(x.title)}`, () => rowMenu(root, x), 'dots')));
   // удалили – полчаса строка ждёт здесь, даже если приложение закрывали; потом история стирается насовсем
+  list.forEach((x, i) => showFace(x, rows[i].querySelector('.cv')));
   const lost = await store.gone().catch(() => []), again = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
   const goneRows = lost.map((x) => h('div', { class: 'o-gone' }, h('span', { class: 'm' }, T.deletedOne, h('small', {}, titleShown(x.title))), h('button', { type: 'button', class: 'o-lk', 'aria-label': `${T.giveBack}: ${titleShown(x.title)}`, onclick: async () => { const r = await store.unremove(x.id); toastNext(r.ok ? T.returned : T.storyGone); again(); } }, T.giveBack)));
   const goneT = lost.length ? setTimeout(again, Math.min(...lost.map((x) => x.left)) + 1000) : 0;

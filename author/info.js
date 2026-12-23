@@ -30,8 +30,11 @@ export function countStory(story) {
   return c;
 }
 
+// Файл картинки чата, нет её – второго героя (как в шапке чата); нет – ''
+const faceOf = (story) => { const other = story.charOrder.find((n) => n !== story.me); return story.chatAvatar || (other && story.characters[other].avatar) || ''; };
+
 // Коротко об истории – для списков и файла
 export function storyInfo(text, parsed = null) {
   const { story, errors } = parsed || parseStory2(text);
-  return Object.assign({ title: story.title || NO_TITLE, about: story.description || '', people: story.charOrder.length, errors: errors.length }, countStory(story));
+  return Object.assign({ title: story.title || NO_TITLE, about: story.description || '', face: faceOf(story), people: story.charOrder.length, errors: errors.length }, countStory(story));
 }

@@ -51,8 +51,16 @@ export function showTransition(text, onDark) {
 // Буквы по одной; смайлик из нескольких знаков (семья, флаг) – одна «буква»
 const lettersOf = (s) => (typeof Intl !== 'undefined' && Intl.Segmenter ? [...new Intl.Segmenter('ru', { granularity: 'grapheme' }).segment(s)].map((x) => x.segment) : [...s]);
 
-export function showIntro(story, done) {
-  const { series, ep, name } = introParts(story);
+// Название чужой истории может быть любым: не длиннее 200 знаков и 80 видимых букв; сотни значков на одной букве – нет
+export const shortTitle = (s) => {
+  const t = String(s || ''), one = (x) => (x.length > 24 ? [...x][0] : x);
+  const l = lettersOf(t.slice(0, 200).replace(/[\uD800-\uDBFF]$/, '').replace(/(\p{M}{3})\p{M}+/gu, '$1'));
+  return t.length > 200 || l.length > 80 ? l.slice(0, 80).map(one).join('').trim() + '…' : l.map(one).join('');
+};
+
+// mark – мелкая строка под названием: своя история или история друга (author/read.js)
+export function showIntro(story, done, mark = '') {
+  const parts = introParts(story), series = shortTitle(parts.series), name = shortTitle(parts.name), ep = String(parts.ep || '').slice(0, 4);
   const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   // Буквы названия появляются вразнобой, как лампа, которая не сразу загорается.
@@ -70,14 +78,15 @@ export function showIntro(story, done) {
     word.append(span);
   });
 
-  const box = h('div', { class: 'intro' + (reduce ? ' reduce' : ''), role: 'dialog', 'aria-label': [series, ep ? 'Серия ' + ep : '', name].filter(Boolean).join('. ') },
+  const box = h('div', { class: 'intro' + (reduce ? ' reduce' : ''), role: 'dialog', 'aria-label': [series, ep ? 'Серия ' + ep : '', name, mark].filter(Boolean).join('. ') },
     h('div', { class: 'intro-grain' }),
     h('div', { class: 'intro-vignette' }),
     h('div', { class: 'intro-inner' },
       series && name ? h('div', { class: 'intro-series' }, series.toUpperCase()) : null,
       ep ? h('div', { class: 'intro-ep' }, h('i'), 'СЕРИЯ ' + ep, h('i')) : null,
       h('h1', { class: 'intro-title' + ((name || series).length > 9 ? ' long' : '') }, letters),
-      h('div', { class: 'intro-scratch' })),
+      h('div', { class: 'intro-scratch' }),
+      mark ? h('div', { class: 'intro-mark' }, mark) : null),
     h('div', { class: 'intro-skip' }, 'нажмите, чтобы пропустить'),
   );
 
@@ -100,13 +109,14 @@ export function showIntro(story, done) {
   const inner = box.querySelector('.intro-inner');
   const fitTitle = () => {
     if (!titleEl || !inner) return;
-    const maxW = inner.clientWidth - 8;
+    const maxW = Math.min(inner.clientWidth - 8, box.clientWidth - 32); // длинное слово растягивает и саму рамку
     let size = parseFloat(getComputedStyle(titleEl).fontSize);
     const widest = () => Math.max(0, ...[...titleEl.querySelectorAll('.iw')].map((w) => w.scrollWidth));
     for (let k = 0; k < 40 && size > 18 && widest() > maxW; k++) {
       size -= 2;
       titleEl.style.fontSize = size + 'px';
     }
+    if (widest() > maxW) titleEl.classList.add('cut'); // слово без пробелов на всю строку: такого у серий нет – режем
   };
   fitTitle();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitTitle);

@@ -3,7 +3,6 @@
 import { h, avatar, ICONS, askYesNo, flashMsg } from './ui.js';
 import { db } from './storage.js';
 import { testMode } from './testpanel.js';
-import { parseStory2 } from './narrative/format.js';
 
 // Выключатель. Сейчас – только тестовый сайт и компьютер; на основном сайте – отдельным решением
 export const OWN_STORIES = testMode();
@@ -53,19 +52,34 @@ const goneRow = (r) => {
 // Строка – как у остальных историй: картинка чата, название, подпись, читали ли
 const story = (r, title, sub, hash) => {
   const ava = avatar('', title, '#5c6bc0'), how = h('div', { class: 'story-progress' });
-  chatFace(r).then((url) => { if (url) ava.replaceChildren(h('img', { src: url, alt: '', draggable: 'false', onload: () => URL.revokeObjectURL(url) })); }).catch(() => {});
+  showFace(r, ava);
   db.get('progress', 'own|' + r.id).then((p) => { const x = r.kind === 'friend' ? p : p && p.lib; how.textContent = x && x.taps > 0 ? 'Начата' : 'Не начата'; }).catch(() => {});
   return h('button', { type: 'button', class: 'story', onclick: () => { location.hash = hash; } }, ava,
     h('div', { class: 'story-body' }, h('div', { class: 'story-title' }, h('span', {}, title)), h('div', { class: 'story-sub' }, sub), how));
 };
-// Картинка чата, нет её – второго героя (как в шапке чата); своя, из этой истории. Нет – '': останется буква
+// Картинка чата (face – имя файла, author/info.js) встаёт в круг вместо буквы. Ключ файла запоминаем в записи истории (faceKey):
+// искать его каждый раз – значит читать все её фото. Старая запись без face – разбираем текст и ищем один раз
 async function chatFace(r) {
-  if (!/^\s*(?:картинка чата|аватар чата)\s*:|аватар/im.test(r.text)) return '';
-  const st = parseStory2(r.text).story, other = st.charOrder.find((n) => n !== st.me), name = st.chatAvatar || (other && st.characters[other].avatar) || '';
-  if (!name) return '';
-  for (const key of await db.keys('assets', 'own|' + r.id + '|')) { const m = await db.get('assets', key); if (m && m.name === name && /^image\//.test(m.type)) return URL.createObjectURL(new Blob([m.bytes], { type: m.type })); }
+  const key = 'own|' + r.id;
+  let x = r;
+  if (typeof x.face !== 'string') {
+    if (typeof x.text !== 'string') x = (await db.get('stories', key)) || {};
+    if (!/аватар|картинка/i.test(x.text || '')) return '';
+    x = Object.assign({}, x, { face: (await load()).faceOf(x.text), faceKey: '' });
+  }
+  if (!x.face) return '';
+  const fits = (m) => m && m.name === x.face && /^image\//.test(m.type), url = (m) => URL.createObjectURL(new Blob([m.bytes], { type: m.type }));
+  if (x.faceKey) { const m = await db.get('assets', x.faceKey); if (fits(m)) return url(m); }
+  for (const k of await db.keys('assets', key + '|')) {
+    const m = await db.get('assets', k);
+    if (!fits(m)) continue;
+    // пока искали, историю могли править
+    await db.update('stories', key, (now) => (now && (typeof now.face === 'string' ? now.face === x.face : now.text === x.text) ? Object.assign({}, now, { face: x.face, faceKey: k }) : undefined)).catch(() => {});
+    return url(m);
+  }
   return '';
 }
+export const showFace = (r, box) => chatFace(r).then((url) => { if (url) box.replaceChildren(h('img', { src: url, alt: '', draggable: 'false', onload: () => URL.revokeObjectURL(url) })); }).catch(() => {});
 const friendRow = (r) => h('div', { class: 'story-row own-fr' }, story(r, r.title || '?', 'Вымышленная история', '#own/r/' + r.id),
 h('button', { type: 'button', class: 'own-del', 'aria-label': 'Удалить: ' + r.title, html: ICONS.trash, onclick: (e) => dropFriend(r, e.currentTarget.closest('.story-row')) }));
 
