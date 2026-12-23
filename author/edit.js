@@ -17,6 +17,7 @@ import { settle, placeIn, dropGroup, moveGroup, keepsPaths } from './rooms.js';
 import { setTrust, shutChoices, trustOf } from './trust.js';
 import { withHidden, setStranger, insertLine, groupLine } from './heroops.js';
 import { stable } from '../editor/shared/verify.js';
+import { pastLimit } from './copyfile.js';
 
 export const engine = { parseStory2, decisionIds, detectFormat, sceneKey };
 export const MAX_WORDS = 4000, MAX_TITLE = 80;
@@ -86,6 +87,9 @@ export function makeEdit(text) {
     }
     if (/^\s*нужно\s*:/im.test(r.text)) { const n = (x) => shutChoices(parseStory2(x).story).length; if (n(r.text) > n(t)) return { ok: false, code: 'allshut' }; }
     if (r.text.length > t.length && (r.text.length > MAX_LONG || (r.text.match(/\n==/g) || []).length > MAX_SCENES)) return { ok: false, code: 'long' };
+    // такой файл потом не открылся бы ни у друга, ни из копии – как в редакторе на компьютере
+    const over = r.text === t ? '' : pastLimit(t, r.text);
+    if (over) return { ok: false, code: over === 'broken' ? 'unread' : over };
     return r;
   };
   const hist = makeHistory({ text, run: (t, ops) => apply(t, ops[0]) });
@@ -249,7 +253,11 @@ export function makeEdit(text) {
 
     // ---- герои и название ----
     title: (title, mark) => go([{ path: { act: 'head', title: oneLine(title, MAX_TITLE) || NO_TITLE } }], mark),
-    chat: (chat, mark) => go([{ path: { act: 'head', chat: oneLine(chat, 60) || 'Общий чат' } }], mark),
+    // в истории на двоих названия у чата может не быть ('' – строка «Чат:» уходит): тогда он зовётся как второй герой
+    chat: (chat, mark) => go([{ path: { act: 'head', chat: oneLine(chat, 60) || (parsed().story.isGroup ? 'Общий чат' : '') } }], mark),
+    get chatNamed() { return /^[ \t]*чат[ \t]*:[ \t]*\S/im.test(hist.text.split(/^[ \t]*==/m)[0]); },
+    // картинка чата; '' – без картинки
+    chatFace: (file, mark) => go([{ path: { act: 'head', avatar: file } }], mark),
     addHero(name, mark) {
       const st = parsed().story, list = [{ op: 'people', act: 'add', at: {}, expect: '', name, color: freeColor(st) }];
       if (!st.isGroup && st.charOrder.length >= 2) list.push({ path: { act: 'head', group: true, chat: 'Общий чат' } });
@@ -261,6 +269,8 @@ export function makeEdit(text) {
       if (words) list.push({ path: { act: 'words', from: who, to: name } });
       return go(list, mark);
     },
+    // цвет (слово из шапки) и картинка героя (имя файла, '' – без неё)
+    look: (who, { color, avatar }, mark) => go([Object.assign({ op: 'people', act: 'set', at: {}, expect: '', who }, color !== undefined ? { color } : {}, avatar !== undefined ? { avatar } : {})], mark),
     dropHero: (who, mark) => go([{ op: 'people', act: 'remove', at: {}, expect: '', who }], mark),
     stranger: (who, on, mark) => go([{ stranger: who, on }], mark),
     nameIn: (who) => nameInWords(engine, hist.text, who),

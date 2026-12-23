@@ -1,7 +1,7 @@
 // K6, первая часть (R11): что можно делать мышью на дереве – без правок текста. Чисто: без DOM, проверяется в Node.
 // Откуда тянется стрелка, куда её можно отпустить и почему нельзя, где «+», куда можно перенести ветку,
 // что под мышью при любом масштабе. Сами правки делает ядро (patch.js) по намерениям – список в ПРОЧТИ.md.
-import { exitsOf, isReplay } from './mapmodel.js';
+import { exitsOf, outsOf, isReplay } from './mapmodel.js';
 
 // Намерения: одно имя – одна правка ядра (K5/K6)
 export const INTENTS = ['retarget', 'insertOnArrow', 'addOption', 'addBranch', 'moveBranch', 'joinBranches', 'remove'];
@@ -40,8 +40,8 @@ export function sourceOfNode(L, story, id) {
 }
 
 // Стрелка дерева → её начало (sourceOfNode) и id стрелки; стрелки «сцена → её варианты», общие хвосты и голосование – null
-export function sourceOf(L, story, arrowId) {
-  const a = L.arrows.find((q) => q.id === arrowId);
+export const sourceOf = (L, story, arrowId) => sourceAt(L, story, L.arrows.find((q) => q.id === arrowId));
+function sourceAt(L, story, a) {
   if (!a || a.shared || ['vote', 'after'].includes(a.kind) || (a.kind === 'split' && !String(a.from).startsWith('c:'))) return null;
   const t = L.byId.get(a.to);
   if (t && !t.id.startsWith('s:') && !['end', 'broken', 'ref'].includes(t.kind)) return null; // сцена → её вариант
@@ -51,9 +51,10 @@ export function sourceOf(L, story, arrowId) {
 
 // Все стрелки, которые можно тянуть: { id, src, a, b } (b – где конец, a – где начало)
 export function dragArrows(L, story) {
-  const out = [];
+  const out = [], first = new Map();
+  for (const a of L.arrows) if (!first.has(a.id)) first.set(a.id, a);
   for (const a of L.arrows) {
-    const s = sourceOf(L, story, a.id);
+    const s = sourceAt(L, story, first.get(a.id));
     if (s && !s.refuse) out.push({ id: a.id, src: s, a: a.a, b: a.b });
   }
   return out;
@@ -98,19 +99,33 @@ export function targetsFor(story, src) {
 }
 
 // ---------- ветки ----------
+const nexts = new WeakMap(); // сцена → куда из неё, каждая цель один раз: кнопок сотни, и для каждой обход свой
+function nextOf(story, k, n) { // n – кнопка, которой будто нет (0 – все на месте)
+  const e = outsOf(story, k);
+  const list = e.kind === 'choice' || e.kind === 'vote' ? e.choice.options.filter((o, i) => i + 1 !== n).map((o) => o.target) : e.targets;
+  return [...new Set([...list, ...e.first])].filter((t) => real(story, t));
+}
 const reach = (story, start, skip) => {
-  const seen = new Set(start ? [start] : []), q = start ? [start] : [];
-  while (q.length) {
-    const k = q.shift(), e = exitsOf(story, k);
-    const next = e.kind === 'choice' || e.kind === 'vote' ? e.choice.options.filter((o, i) => !(skip && skip.scene === k && skip.n === i + 1)).map((o) => o.target) : e.targets;
-    for (const t of [...next, ...e.cond.map((c) => c.target)]) if (real(story, t) && !seen.has(t)) { seen.add(t); q.push(t); }
+  let m = nexts.get(story);
+  if (!m) nexts.set(story, m = new Map());
+  const seen = new Set(start ? [start] : []);
+  for (const k of seen) { // набор растёт на ходу – обход в ширину
+    if (!m.has(k)) m.set(k, nextOf(story, k, 0));
+    for (const t of skip && skip.scene === k ? nextOf(story, k, skip.n) : m.get(k)) seen.add(t);
   }
   return seen;
 };
 // Сцены ветки варианта: до них не дойти без этой кнопки
+const branches = new WeakMap(); // разобранная история не меняется: ветку каждой кнопки считаем один раз
 export function branchScenes(story, scene, n) {
-  const start = story.sceneOrder[0], all = reach(story, start, null), wo = reach(story, start, { scene, n });
-  return new Set([...all].filter((k) => !wo.has(k)));
+  let m = branches.get(story);
+  if (!m) branches.set(story, m = { all: reach(story, story.sceneOrder[0], null), by: new Map() });
+  const id = n + ':' + scene;
+  if (!m.by.has(id)) {
+    const wo = m.all.has(scene) ? reach(story, story.sceneOrder[0], { scene, n }) : m.all; // до сцены не дойти – веток нет
+    m.by.set(id, [...m.all].filter((k) => !wo.has(k)));
+  }
+  return new Set(m.by.get(id));
 }
 // Сцена → вариант, чья ветка её держит (самая маленькая ветка): { scene, n } или нет
 export function branchOwners(story) {

@@ -68,8 +68,8 @@ export function makeLive(app, { onPick, onKeys }) {
 
   // ---------- Картинки и звуки серии ----------
   function namesOf(story) {
-    const list = [];
-    const put = (n) => { if (typeof n === 'string' && n && !list.includes(n)) list.push(n); };
+    const list = [], known = new Set();
+    const put = (n) => { if (typeof n === 'string' && n && !known.has(n)) { known.add(n); list.push(n); } };
     put(story.chatAvatar);
     for (const c of Object.values(story.characters || {})) put(c && c.avatar);
     const heads = list.length, first = story.scenes[story.sceneOrder[0]];

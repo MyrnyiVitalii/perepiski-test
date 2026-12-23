@@ -88,12 +88,14 @@ export function adts({ idx, ch, frames }, from = 0, to = frames.length) {
 }
 
 // Старая запись → { ok, bytes – наш wav } или { ok: false, code }: 'form' – не разобрали или телефон не раскрыл,
-// 'long' – звучит дольше, чем в ней кадров, или дольше max секунд
-export async function safeVoice(buf, decode, max) {
+// 'long' – звучит дольше, чем в ней кадров, или дольше max секунд,
+// 'room' – по числу кадров видно, что в room байт не поместится: не раскрываем
+export async function safeVoice(buf, decode, max, room = Infinity) {
   const v = voiceFrames(buf);
   if (!v) return { ok: false, code: 'form' };
   const sec = (n) => n * 1024 / v.rate, N = v.frames.length;
   if (sec(N) > max) return { ok: false, code: 'long' };
+  if (44 + Math.floor(sec(Math.max(0, N - 3)) * RATE) * 2 > room) return { ok: false, code: 'room' };
   try {
     for (let i = 0, j = 0; i < N; i = j) {
       let bytes = 0;
@@ -114,7 +116,7 @@ export async function oldVoices(media, decode, max, room) {
   let size = media.reduce((n, m) => n + (m.old ? 0 : m.bytes.byteLength), 0), lost = 0;
   for (const m of media) {
     if (!m.old) { out.push(m); continue; }
-    const v = size < room ? await safeVoice(m.bytes, decode, max) : null;
+    const v = size < room ? await safeVoice(m.bytes, decode, max, room - size) : null;
     m.bytes = null; // прежние байты больше не нужны
     if (!v || !v.ok || size + v.bytes.byteLength > room) { lost++; continue; }
     size += v.bytes.byteLength;

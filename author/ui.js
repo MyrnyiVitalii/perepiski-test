@@ -183,4 +183,10 @@ export function colorOf(story, name) {
   const c = story.characters[name], i = Math.max(0, story.charOrder.indexOf(name));
   return COLORS[String((c && c.color) || '').trim().toLowerCase()] || ORDER[i % ORDER.length];
 }
-export const ava = (name, color, cls = '') => h('span', { class: 'o-ava ' + cls, style: `background:${color}`, 'aria-hidden': 'true' }, [...String(name)][0] || '?');
+export const colorHex = (word) => COLORS[word] || '';
+// url – своя картинка героя или чата; не открылась – снова буква
+export function ava(name, color, cls = '', url = '') {
+  const letter = [...String(name)][0] || '?', el = h('span', { class: 'o-ava ' + cls, style: `background:${color}`, 'aria-hidden': 'true' }, url ? h('img', { src: url, alt: '', decoding: 'async' }) : letter);
+  if (url) el.firstChild.addEventListener('error', () => el.replaceChildren(letter), { once: true });
+  return el;
+}

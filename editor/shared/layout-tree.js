@@ -448,27 +448,39 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
     while (n && n.owner) n = at.get(n.owner);
     return !n ? null : n.id.startsWith('s:') ? n.key : n.id.startsWith('v:') ? n.id.split(':')[1] : n.scene || null;
   };
-  const reaches = (to, t) => {
-    if (to === sid(t)) return true;
-    const n = at.get(to);
-    return !!n && ((n.kind === 'ref' && n.to === t) || (!!n.hides && n.hides.includes(t)) || (n.kind === 'broken' && !has(t)));
+  // куда стрелки приводят на холсте: от карточки и от всех карточек сцены вместе – каждая цель один раз, стрелок бывают тысячи
+  const fromCard = new Map(), fromScene = new Map();
+  const goal = (m, k) => { if (!m.has(k)) m.set(k, { ids: new Set(), keys: new Set(), broken: false }); return m.get(k); };
+  const link = (f, to) => {
+    for (const g of [goal(fromCard, f), goal(fromScene, ownerOf(f))]) {
+      if (g.ids.has(to)) continue;
+      g.ids.add(to);
+      const n = at.get(to);
+      if (!n) continue;
+      if (n.kind === 'ref') g.keys.add(n.to);
+      if (n.hides) for (const k of n.hides) g.keys.add(k);
+      if (n.kind === 'broken') g.broken = true;
+    }
   };
-  const links2 = arrows.flatMap((a) => (Array.isArray(a.from) ? a.from : [a.from]).map((f) => [f, a.to])).concat(far.map((f) => [f.from, f.to]));
+  for (const a of arrows) for (const f of Array.isArray(a.from) ? a.from : [a.from]) link(f, a.to);
+  for (const f of far) link(f.from, f.to);
   // сложенный вариант сам прячет сцену, куда ведёт, – переход виден
-  const shownFrom = (ok, t) => links2.some(([f, to]) => ok(f) && reaches(to, t)) || nodes.some((n) => n.hides && ok(n.id) && n.hides.includes(t));
+  for (const n of nodes) if (n.hides) for (const g of [goal(fromCard, n.id), goal(fromScene, ownerOf(n.id))]) for (const k of n.hides) g.keys.add(k);
+  const shownFrom = (g, t) => !!g && (g.ids.has(sid(t)) || g.keys.has(t) || (g.broken && !has(t)));
+  const many = new Set(model.pockets.concat(model.loosePockets || []).filter((p) => p.over).map((p) => p.from)); // строк «если …» тысячи – карточки не у всех
   const mended = lost.map((k) => 'сцена ' + k);
   for (const k of Object.keys(story.scenes)) {
     if (!at.has(sid(k))) continue;
-    const ex = exitsOf(story, k), mine = (f) => ownerOf(f) === k, need2 = [];
-    for (const c of ex.cond) need2.push([null, c.target]);
+    const ex = exitsOf(story, k), need2 = [];
+    if (!many.has(k)) for (const c of ex.cond) need2.push([null, c.target]);
     if (ex.kind === 'choice') ex.choice.options.forEach((o, i) => need2.push([at.has(`o:${k}:${i + 1}`) ? `o:${k}:${i + 1}` : null, o.target]));
     else for (const t of new Set(ex.targets)) need2.push([null, t]);
     for (const [src, t] of need2) {
-      if (shownFrom(src ? (f) => f === src : mine, t)) continue;
+      if (shownFrom(src ? fromCard.get(src) : fromScene.get(k), t)) continue;
       const from = src || sid(k), n = at.get(from), start = { x: Math.round(n.x + n.w - 18), y: n.y + n.h };
       mended.push(`${from} → ${t || ''}`);
-      if (t && has(t)) { far.push({ from, to: redirect(sid(t)), start }); links2.push([from, redirect(sid(t))]); continue; }
-      links2.push([from, nowhere(from, t, start).id]);
+      if (t && has(t)) { far.push({ from, to: redirect(sid(t)), start }); link(from, redirect(sid(t))); continue; }
+      link(from, nowhere(from, t, start).id);
     }
   }
   // стрелка в плашку «Дальше / Назад к …», а её сцена сложена или не на месте: стрелка входит в плашку

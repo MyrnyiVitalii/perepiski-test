@@ -13,16 +13,15 @@ import { openCheck } from './check.js';
 import { openFile, pickFile, setFile, pic } from './file.js';
 import { tabs } from './tabs.js';
 import { saveCopy } from './download.js';
+import { iconParts, mayWipe } from './keepicon.js';
 import { ourVoice } from './oldvoice.js';
 import { decode } from './player.js';
 import { SOUND_SEC } from './media.js';
-import { T, countLine, changedAt, versionAt, agoAt } from './texts.js';
+import { T, countLine, changedAt, versionAt, monthOf, agoAt } from './texts.js';
 
 const store = makeStore(db, { persist: askPersistent, voice: (b) => ourVoice(b, decode, SOUND_SEC) });
 let css = null;
 const styles = () => css || (css = new Promise((ok) => { const l = h('link', { rel: 'stylesheet', href: new URL('author.css', import.meta.url).href }); l.onload = l.onerror = () => ok(); document.head.append(l); }));
-
-const standalone = () => !!navigator.standalone || (!!window.matchMedia && matchMedia('(display-mode: standalone)').matches);
 
 // Экран по адресу. from – откуда пришли (главная), если это первый экран своих историй
 export async function openOwn(root, from) {
@@ -79,7 +78,7 @@ async function openMine(root) {
   const net = h('div', {}), paint = () => net.replaceChildren(...[stripe()].filter(Boolean));
   const open = () => pickFile(true, () => go('#own/file'));
   screen(root, pageHead(T.tabMine, null, iconBtn('file', T.openCopy, open)), net, h('main', { class: 'o-body' }, list.length
-    ? [...rows, ...goneRows, h('button', { type: 'button', class: 'o-keepline', onclick: () => go('#own/icon') }, T.onlyHere + '. ', h('span', {}, T.howKeep))]
+    ? [...rows, ...goneRows, h('button', { type: 'button', class: 'o-keepline', onclick: () => go('#own/icon') }, (mayWipe() ? T.iconAsk : T.onlyHere) + '. ', h('span', {}, mayWipe() ? T.iconHow : T.howKeep))]
     : [...goneRows, h('div', { class: 'o-empty' }, h('h2', {}, T.emptyTitle), note(T.emptyText), btn(T.create, 'pri', () => go('#own/new')), btn(T.openCopy, 'txt', open))]), tabs('mine'));
   paint();
   window.addEventListener('online', paint); window.addEventListener('offline', paint);
@@ -94,7 +93,7 @@ async function rowMenu(root, x) {
     li('share', T.toFriend, T.toFriendText, then(() => go('#own/s/' + x.id))),
     li('warn', T.check, T.checkText, then(() => go('#own/c/' + x.id))),
     li('clock', T.versTitle, T.menuVers, then(() => go('#own/v/' + x.id))),
-    li('save', T.menuCopy, m ? T.menuCopyAt(agoAt(m.at)) : T.menuCopyNo, then(async () => { if (await saveCopy(await store.copyOut(x.id))) await store.copied(x.id).catch(() => {}); })),
+    li('save', T.menuCopy, m ? T.menuCopyAt(agoAt(m.at)) : T.menuCopyNo, then(async () => { const f = await store.copyOut(x.id); if (await saveCopy(f) && !f.shut.length) await store.copied(x.id).catch(() => {}); })),
     li('trash', T.menuDel, '', then(() => {
       const q = sheet(T.deleteAsk(x.title), [note(T.deleteText), btn(T.deleteYes, 'red', async () => {
         q.close();
@@ -111,25 +110,38 @@ async function rowMenu(root, x) {
 async function openVersions(root, id) {
   const r = await store.open(id);
   if (!r) { toastNext(T.storyGone); go('#own', true); return; }
-  const list = (await store.versions(id)).filter((v) => v.text !== r.text);
+  // за год их сотни: по месяцам, сначала последние, остальные – «Показать ещё»
+  const times = await store.times(id), rows = h('div', {}), more = h('button', { type: 'button', class: 'o-lk', onclick: () => add() }, T.showMore);
+  let at = 0, month = monthOf(Date.now()), any = false;
   const row = (b, x, right) => h('div', { class: 'o-li' }, h('span', { class: 'm' }, h('b', {}, b), h('small', {}, countLine(x))), right);
-  const me = screen(root, pageHead(T.versTitle, () => leave()), h('main', { class: 'o-body' }, note(T.versText), row(T.versNow, r), list.map((v) => row(versionAt(v.at), v, h('button', { type: 'button', class: 'o-lk', onclick: async () => {
+  const back1 = (v) => row(versionAt(v.at), v, h('button', { type: 'button', class: 'o-lk', onclick: async () => {
     const d = await store.restore(id, v.at);
     if (!d.ok) { if (alive(me)) toast(T.notSaved); return; }
     await store.draft.set(id, null).catch(() => {});
     toastNext(T.versDone(versionAt(v.at).toLowerCase()));
     go('#own/w/' + id, true);
-  } }, T.giveBack))), list.length ? null : note(T.versNone)));
+  } }, T.giveBack));
+  async function add() {
+    more.disabled = true;
+    const out = [];
+    for (let n = 0; n < 30 && at < times.length; at++) {
+      const v = await store.version(id, times[at]);
+      if (!v || v.text === r.text) continue;
+      const m = monthOf(v.at);
+      if (m !== month) { month = m; out.push(h('p', { class: 'o-grp' }, m)); }
+      out.push(back1(v)); n++; any = true;
+    }
+    rows.append(...out);
+    more.disabled = false;
+    more.classList.toggle('o-hide', at >= times.length);
+  }
+  await add();
+  const me = screen(root, pageHead(T.versTitle, () => leave()), h('main', { class: 'o-body' }, note(T.versText), row(T.versNow, r), rows, more, any ? null : note(T.versNone)));
   const leave = () => back('#own/w/' + id);
 }
 
 // ---------- Как не потерять ----------
 async function openIcon(root) {
-  const n = (await store.list()).filter((x) => x.kind !== 'friend').length, here = standalone();
-  const step = (icon, b, s, right) => h('div', { class: 'o-li' }, ic(icon), h('span', { class: 'm' }, h('b', {}, b), h('small', {}, s)), right || null);
-  const load = h('button', { type: 'button', class: 'o-lk', onclick: async () => { if (await saveCopy(await store.copyAll())) for (const x of await store.list()) if (x.kind !== 'friend') await store.copied(x.id).catch(() => {}); } }, T.download);
-  const steps = here ? [h('h2', { class: 'o-h2' }, T.iconIs), ...(n ? [step('save', T.icon1, T.agoCopy, load)] : [])]
-    : n ? [h('h2', { class: 'o-h2' }, T.iconHave(n)), step('save', '1. ' + T.icon1, T.icon1s, load), step('home', '2. ' + T.icon2, T.icon2s), step('file', '3. ' + T.icon3, T.icon3s)]
-      : [h('h2', { class: 'o-h2' }, T.iconNone), step('home', '1. ' + T.icon2, T.icon2s), step('plus', '2. ' + T.iconNew, T.iconNewS)];
-  screen(root, pageHead(T.iconTitle, () => back('#own')), h('main', { class: 'o-body' }, note(T.iconText), steps, note(T.iconEnd)));
+  const n = (await store.list()).filter((x) => x.kind !== 'friend').length;
+  screen(root, pageHead(T.iconTitle, () => back('#own')), h('main', { class: 'o-body' }, iconParts(store, n)));
 }

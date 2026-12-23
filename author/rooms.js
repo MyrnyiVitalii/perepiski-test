@@ -53,7 +53,8 @@ const MAX_AT = 64; // столько разных начал у одной сц�
 // С каких мест может начаться каждая сцена: Map(сцена → [место]); первое – то, что встретилось раньше
 export function placeStarts(story) {
   const { group, sure, start } = factsOf(story), out = new Map(), keys = new Map(), work = [];
-  const key = (s) => (!group ? s.room : JSON.stringify(sure ? [s.room, s.out] : [s.room, s.out, s.met.slice().sort(), s.dead.slice().sort()]));
+  const no = new Map(story.charOrder.map((n, i) => [n, i])), nums = (l) => l.map((n) => (no.has(n) ? no.get(n) : n)).sort();
+  const key = (s) => (!group ? s.room : JSON.stringify(sure ? [s.room, s.out] : [s.room, s.out, nums(s.met), nums(s.dead)])); // героев – номерами: имя бывает длинным
   const go = (k, s) => { if (!has(story.scenes, k)) return; if (!keys.has(k)) { keys.set(k, new Set()); out.set(k, []); } const q = key(s), l = keys.get(k); if (l.has(q) || l.size >= MAX_AT) return; l.add(q); out.get(k).push(s); work.push([k, s]); };
   go(story.sceneOrder[0], start);
   while (work.length) {

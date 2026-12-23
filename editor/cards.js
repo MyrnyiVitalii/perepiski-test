@@ -156,6 +156,7 @@ function sceneCard(box, n, v, c, name) {
   box.append(h('div', { className: 'c-head' }, words('span', 'c-name', 't', name), h('span', { className: 'c-badges' }), h('span', { className: 'c-meta', text: sc.meta || '' }), btn('card-menu', CT.more, 'dots', 'c-ib c-more')));
   rowsInto(box, list, n, c);
   if (!all.length) box.append(h('div', { className: 'c-row c-none', text: CT.empty }));
+  if (sc.more) box.append(h('div', { className: 'c-row c-none', text: sc.more }));
   if (long) {
     const more = all.length - FOLD_SHOW;
     box.append(h('button', { className: 'c-fold', type: 'button', 'data-fold': '1', tabindex: '-1', text: v.folded ? `ещё ${more} ${plural3(more)} – развернуть` : 'свернуть' }));
@@ -169,17 +170,21 @@ function goneBox(sec, c) {
   return h('section', { className: 'c-out', 'data-out': sec.out, 'aria-label': sec.out === 'all' ? CT.gone(me) : CT.goneSome(me) },
     h('div', { className: 'c-outh' }, icon('out'), h('b', { text: sec.out === 'all' ? CT.gone(me) : CT.goneSome(me) }), by.length ? h('span', { text: by.map((w) => `${pastOf(c.story, w, 'удалил', 'удалила')} ${w}`).join(' или ') }) : null));
 }
+// Названия чатов для заголовка части: длинное – с многоточием, много разных – первые четыре
+const cutName = (s) => (s.length > 60 ? s.slice(0, 59) + '…' : s);
+const eitherNames = (l) => CT.either(l.length > 5 ? l.slice(0, 4).concat(CT.moreChats(l.length - 4)) : l);
 // Строки частями: «Общий чат», «Личка: Вики»; чат один на всю историю – без частей
 function rowsInto(box, list, n, c) {
-  let sec = null, host = box, out = null;
+  let sec = null, host = box, out = null, part = '';
   for (const q of list) {
     const gone = q.sec && q.sec.out ? q.sec.out : '';
     if (q.sec && gone !== (out ? out.dataset.out : '')) { out = gone ? goneBox(q.sec, c) : null; if (out) box.append(out); sec = null; host = out || box; }
-    if (q.sec && (!sec || sec.dataset.sec !== q.sec.id)) {
+    if (q.sec && (!sec || part !== q.sec.id)) {
+      part = q.sec.id;
       const priv = q.sec.chats.every(Boolean), both = q.sec.chats.length > 1, base = c.story.isGroup ? CT.common : CT.base;
       const unseen = gone === 'all' && !both && !priv;
-      const name = both ? CT.either(q.sec.chats.map((x) => (x ? CT.priv(x) : base))) : priv ? CT.priv(q.sec.chats[0]) : base;
-      sec = h('section', { className: 'c-sec ' + (both ? 'mix' : priv ? 'priv' : 'grp') + (unseen ? ' unseen' : ''), 'data-sec': q.sec.id, 'aria-label': name },
+      const name = both ? eitherNames(q.sec.chats.map((x) => (x ? CT.priv(cutName(x)) : base))) : priv ? CT.priv(cutName(q.sec.chats[0])) : base;
+      sec = h('section', { className: 'c-sec ' + (both ? 'mix' : priv ? 'priv' : 'grp') + (unseen ? ' unseen' : ''), 'data-sec': part.length > 300 ? '' : part, 'aria-label': name },
         h('div', { className: 'c-sh' }, priv && !both ? avatar(c.story, q.sec.chats[0], 'c-ava') : icon('group'), h('span', { text: name }), unseen ? h('span', { className: 'c-un', text: CT.unseen(c.story.me || 'Ира') }) : null, priv && !both ? icon('one', 'end') : null));
       host = sec;
       (out || box).append(sec);

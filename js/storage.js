@@ -86,6 +86,11 @@ export const db = {
     }).catch((e) => { throw bad || e; });
   },
   del: (store, key) => (memory ? inMemory(store, (m) => { m.delete(key); }) : tx(store, 'readwrite', (s) => s.delete(key))),
+  // только имена ключей: сами записи (тексты, фото) в память не читаем
+  keys: async (store, prefix = '') => {
+    if (memory) return inMemory(store, (m) => [...m.keys()].filter((key) => !prefix || String(key).startsWith(prefix)));
+    return (await tx(store, 'readonly', (s) => s.getAllKeys(prefix ? IDBKeyRange.bound(prefix, prefix + '\uffff') : null))) || [];
+  },
   // prefix – только ключи, что начинаются так
   all: async (store, prefix = '') => {
     if (memory) return inMemory(store, (m) => [...m].filter(([key]) => !prefix || String(key).startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })));

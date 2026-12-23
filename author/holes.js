@@ -27,7 +27,8 @@ export function findHoles(parsed, text, media) {
   const scenes = [];
   for (const k of story.sceneOrder) { if (late(FIRST / 2)) break; const picks = picksTo(story, k); if (picks) scenes.push({ k, picks }); }
   const feedOf = new Map();
-  const feed = (picks) => { const n = JSON.stringify(picks); if (!feedOf.has(n)) feedOf.set(n, buildFeed(story, picks)); return feedOf.get(n); };
+  let kept = 0; // строк в готовых лентах: в огромной истории лент сотни, все разом – сотни мегабайт
+  const feed = (picks) => { const n = JSON.stringify(picks); if (!feedOf.has(n)) { const f = buildFeed(story, picks); if ((kept += f.rows.length) > 60000) { feedOf.clear(); kept = f.rows.length; } feedOf.set(n, f); } return feedOf.get(n); };
   const any = scenes.some(({ k }) => story.scenes[k].items.some((n) => (innerNode(n) || {}).t === 'msg'));
   if (!any) return { bad: [{ icon: 'edit', title: T.hole.empty, text: T.hole.emptyText, act: 'fix', go: { picks: {} } }], more };
 

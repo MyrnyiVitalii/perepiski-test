@@ -5,15 +5,18 @@ import { soundName } from '../js/storysounds.js';
 import { safeSound } from './soundlist.js';
 
 export const PHOTO_SIDE = 1600;                    // длинная сторона фото
+export const FACE_SIDE = 640;                      // и картинки героя или чата: она всегда маленькая
 export const MAX_FILES = 200, MAX_BYTES = 40 * 1024 * 1024; // на одну историю: иначе она не поместится в файл для друга
 export const VOICE_SEC = 60, SOUND_SEC = 65;       // голосовое – до минуты; в чужом файле – чуть с запасом
 
 const base = (name) => String(name).replace(/\.[^.]+$/, '');
 export const isSound = (m) => /^audio\//.test(m.type);
-// Имена файлов, которые стоят в тексте истории, и имена её звуков
+// Имена файлов, которые стоят в тексте истории (и картинки героев и чата из шапки), и имена её звуков
 export function namesIn(story) {
   const files = new Set(), sounds = new Set();
   for (const k of usesOf(story).keys()) { if (k.startsWith('звук:')) sounds.add(soundName(k.slice(5))); else files.add(k); }
+  const c = story.characters || {};
+  for (const f of [story.chatAvatar, ...Object.keys(c).map((n) => c[n].avatar)]) if (typeof f === 'string' && f) files.add(f);
   return { files, sounds };
 }
 // Из всего, что лежит у истории, – только то, что в ней сейчас стоит. Остальное (убранные фото) в файл не попадает

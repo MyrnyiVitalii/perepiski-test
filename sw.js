@@ -37,9 +37,9 @@ const OWN = SITE === 'perepiski-test' || ['127.0.0.1', 'localhost', '[::1]'].inc
 const AUTHOR = [
   'author/author.css',
   'author/backs.js', 'author/begins.js', 'author/check.js', 'author/copyfile.js', 'author/download.js', 'author/edit.js', 'author/feedview.js', 'author/file.js', 'author/heroops.js', 'author/holes.js', 'author/home.js', 'author/icons.js',
-  'author/info.js', 'author/insert.js', 'author/media.js', 'author/model.js', 'author/new.js', 'author/oldvoice.js', 'author/pathmap.js', 'author/paths.js', 'author/photo.js', 'author/player.js', 'author/read.js', 'author/readrun.js', 'author/record.js', 'author/rooms.js', 'author/send.js', 'author/shelf.js', 'author/soundlen.js', 'author/soundlist.js', 'author/store.js',
+  'author/info.js', 'author/insert.js', 'author/keepicon.js', 'author/media.js', 'author/model.js', 'author/new.js', 'author/oldvoice.js', 'author/pathmap.js', 'author/paths.js', 'author/photo.js', 'author/player.js', 'author/read.js', 'author/readrun.js', 'author/record.js', 'author/rooms.js', 'author/send.js', 'author/shelf.js', 'author/soundlen.js', 'author/soundlist.js', 'author/store.js',
   'author/tabs.js', 'author/texts.js', 'author/trust.js', 'author/ui.js', 'author/wait.js', 'author/wav.js', 'author/write.js',
-  'editor/shared/bgflow.js', 'editor/shared/bidi.js', 'editor/shared/chatflow.js', 'editor/shared/chatview.js', 'editor/shared/condwords.js', 'editor/shared/diff.js', 'editor/shared/history.js', 'editor/shared/handplace.js', 'editor/shared/kinds.js', 'editor/shared/lines.js', 'editor/shared/mapmodel.js', 'editor/shared/markup.js',
+  'editor/shared/bgflow.js', 'editor/shared/bidi.js', 'editor/shared/chapters.js', 'editor/shared/chatflow.js', 'editor/shared/chatview.js', 'editor/shared/condwords.js', 'editor/shared/diff.js', 'editor/shared/history.js', 'editor/shared/handplace.js', 'editor/shared/kinds.js', 'editor/shared/lines.js', 'editor/shared/mapmodel.js', 'editor/shared/markup.js',
   'editor/shared/mediause.js', 'editor/shared/newstory.js', 'editor/shared/optionops.js', 'editor/shared/patch.js', 'editor/shared/pathops.js', 'editor/shared/peopleops.js', 'editor/shared/scales.js', 'editor/shared/tree-intents.js', 'editor/shared/treeops.js',
   'editor/shared/verify.js',
   // дерево на компьютере (editor/index.html#own/…): тот же выключатель

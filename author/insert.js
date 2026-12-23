@@ -1,12 +1,12 @@
 // Что вставляют в историю, кроме слов: фото, звук, голосовое, фон, звонок, голос за дверью, личка, «удалили из чата».
 // Здесь – шторки и их кнопки; куда и как встаёт новое, решает экран письма (write.js) – он даёт ctx:
 //   E – правки, S – состояние, shelf – фото и звуки, mark(), feed(), room(), partner() – место и чат,
-//   put(node, more) – вставить, change(row, поля) – поменять, can(кто) – может ли писать здесь, draft() – запомнить
+//   face(кто) – картинка героя, put(node, more) – вставить, change(row, поля) – поменять, can(кто) – может ли писать здесь, draft() – запомнить
 import { h, ic, sheet, field, btn, note, li, toggle, choose, toast, ava, colorOf } from './ui.js';
 import { T } from './texts.js';
 import { clean } from './edit.js';
 import { pickOne, readPhoto } from './photo.js';
-import { VOICE_SEC } from './media.js';
+import { VOICE_SEC, FACE_SIDE } from './media.js';
 import { MOODS } from './soundlist.js';
 import { BACKS, backCanvas, backFile } from './backs.js';
 import { playBtn, playSound, stopSound } from './player.js';
@@ -68,6 +68,20 @@ export function makeInsert(ctx) {
     cap.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); cap.input.blur(); } });
     paint(url ? 'ok' : 'no');
     if (file) take(file);
+  }
+
+  // Картинка героя или чата: выбрать → use(имя файла); say(слова) – что идёт не так, open() – шторка ещё здесь
+  function face(use, say, open) {
+    pickOne('image/*', async (f) => {
+      say(T.photoWait);
+      const r = await readPhoto(f, FACE_SIDE);
+      if (!open()) return;
+      if (!r.ok) { say(T.photoBad[r.code] || T.photoBad.other); return; }
+      const a = await shelf.add(E.story, 'фото', { bytes: r.bytes, type: 'image/jpeg', ext: 'jpg' });
+      if (!open()) return;
+      say(a.ok ? '' : badAdd(a));
+      if (a.ok) use(a.name);
+    });
   }
 
   // ---------- Звук ----------
@@ -236,7 +250,7 @@ export function makeInsert(ctx) {
     const here = (r) => (r === room ? h('span', { class: 'o-here' }, ic('ok', 21)) : null), row = (el, r) => { if (here(r)) { el.append(here(r)); el.setAttribute('aria-current', 'true'); } return el; };
     const all = row(li('group', T.whereAll, out ? T.whereOut : T.whereSee([me, ...others.filter((n) => !st.characters[n].outside)]), () => go('')), '');
     if (out) all.disabled = true;
-    const s = sheet(T.whereTitle, [out ? note(T.wherePick) : '', all, h('p', { class: 'o-grp' }, T.wherePair), ...others.map((n) => row(h('button', { type: 'button', class: 'o-li', onclick: () => go(n) }, ava(n, colorOf(st, n)), h('span', { class: 'm' }, h('b', {}, T.pair(me, n)), st.characters[n].stranger ? h('small', {}, T.stranger) : null)), n))].filter(Boolean));
+    const s = sheet(T.whereTitle, [out ? note(T.wherePick) : '', all, h('p', { class: 'o-grp' }, T.wherePair), ...others.map((n) => row(h('button', { type: 'button', class: 'o-li', onclick: () => go(n) }, ava(n, colorOf(st, n), '', ctx.face(n)), h('span', { class: 'm' }, h('b', {}, T.pair(me, n)), st.characters[n].stranger ? h('small', {}, T.stranger) : null)), n))].filter(Boolean));
   }
 
   // ---------- Удалили из чата, вернули ----------
@@ -250,5 +264,5 @@ export function makeInsert(ctx) {
   // Поменять то, что уже в ленте; null – такого экрана нет
   const EDIT = { photo, audio: (r) => voice(r), sound, bg: back, call, voice: door };
   const editOf = (row) => { if (!row || row.t !== 'item' || row.cond) return null; const k = row.media || (row.node && row.node.t); return EDIT[k] ? () => EDIT[k](row) : null; };
-  return { photo, sound, voice, back, call, door, where, inOut, editOf };
+  return { photo, face, sound, voice, back, call, door, where, inOut, editOf };
 }

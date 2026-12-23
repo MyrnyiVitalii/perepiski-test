@@ -35,7 +35,7 @@ export async function redraw(blob, side = PHOTO_SIDE) {
   } finally { URL.revokeObjectURL(url); }
 }
 // Файл с телефона → { ok, bytes, w, h, moving } или { ok: false, code }: big, heic, video, other, broken
-export async function readPhoto(file) {
+export async function readPhoto(file, side = PHOTO_SIDE) {
   if (file.size > MAX_RAW) return { ok: false, code: 'big' };
   let b;
   try { b = new Uint8Array(await file.arrayBuffer()); } catch (e) { return { ok: false, code: 'broken' }; } // файл в облаке, а сети нет
@@ -46,5 +46,5 @@ export async function readPhoto(file) {
   if (gif) { if ((b[6] | (b[7] << 8)) * (b[8] | (b[9] << 8)) > MAX_DOTS) return { ok: false, code: 'big' }; } else if (!head.fmt) return { ok: false, code: 'other' };
   if (cutOff(b)) return { ok: false, code: 'broken' }; // скачалась не вся: браузер показал бы её с серым низом
   const moving = gif || (head.fmt === 'webp' && String.fromCharCode(...b.subarray(12, 16)) === 'VP8X' && (b[20] & 2) > 0);
-  try { return Object.assign({ ok: true, moving }, await redraw(new Blob([b], { type: { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic' }[head.fmt] || 'image/gif' }))); } catch (e) { return { ok: false, code: head.fmt === 'heic' ? 'heic' : 'broken' }; }
+  try { return Object.assign({ ok: true, moving }, await redraw(new Blob([b], { type: { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic' }[head.fmt] || 'image/gif' }), side)); } catch (e) { return { ok: false, code: head.fmt === 'heic' ? 'heic' : 'broken' }; }
 }

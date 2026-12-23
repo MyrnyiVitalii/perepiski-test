@@ -9,14 +9,47 @@ const waitKey = (id, tab) => 'own-wait|' + id + (tab ? '|' + tab : '');
 const keysOf = (id) => { const out = [], one = waitKey(id); for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k === one || (k && k.startsWith(one + '|'))) out.push(k); } return out; };
 const read = (key) => { try { const w = JSON.parse(localStorage.getItem(key) || 'null'); return w && typeof w.text === 'string' ? Object.assign(w, { key }) : null; } catch (e) { return null; } };
 const all = (id) => { try { return keysOf(id).map(read).filter(Boolean).sort((a, b) => (b.at || 0) - (a.at || 0)); } catch (e) { return []; } };
+// Сколько строк держать на историю: брошенные вкладки копили бы их без конца. Лишние – самые старые; строку вкладки, которая
+// ещё открыта, не трогаем: в ней слова, которых больше нигде нет
+const KEEP = 5, LIVE = 'own-tab|', DAY = 24 * 3600 * 1000;
+const locks = () => (typeof navigator !== 'undefined' && navigator.locks && navigator.locks.query ? navigator.locks : null);
+// Пока у вкладки есть ждущие слова, она держит замок со своим именем; закрыли вкладку – браузер снимает его сам
+const waiting = new Map(); // вкладка → { ids: истории, free: отпустить }
+function hold(tab, id) {
+  let w = waiting.get(tab);
+  if (w) { w.ids.add(id); return; }
+  const l = locks();
+  if (!tab || !l) return;
+  waiting.set(tab, w = { ids: new Set([id]), free: null });
+  const till = new Promise((r) => { w.free = r; });
+  try { l.request(LIVE + tab, () => till).catch(() => {}); } catch (e) { /* замков нет – живых узнаём по времени */ }
+}
+function release(tab, id) {
+  const w = waiting.get(tab);
+  if (w && w.ids.delete(id) && !w.ids.size) { waiting.delete(tab); w.free(); }
+}
+// Убрать лишние строки истории. Кто открыт – спрашиваем у браузера; не умеет – своими считаем строки моложе суток
+export async function pruneWaits(id, l = locks()) {
+  try {
+    const rows = keysOf(id).map((key) => [key, read(key)]).sort((a, b) => ((b[1] || {}).at || 0) - ((a[1] || {}).at || 0));
+    if (rows.length <= KEEP) return;
+    let live = null;
+    if (l) { const q = await l.query(); live = new Set([...(q.held || []), ...(q.pending || [])].map((x) => x.name)); }
+    for (const [key, w] of rows.slice(KEEP)) {
+      if (w && (live ? live.has(LIVE + w.tab) : Date.now() - (w.at || 0) < DAY)) continue;
+      const now = read(key);
+      if (!now || (now.at || 0) === (w && w.at || 0)) localStorage.removeItem(key); // пока спрашивали, могли написать новее
+    }
+  } catch (e) { /* нет памяти */ }
+}
 // Слова этой вкладки записаны или больше не нужны; чужих не трогаем
-export const dropWait = (id, tab) => { try { localStorage.removeItem(waitKey(id, tab)); } catch (e) { /* нет памяти */ } };
+export const dropWait = (id, tab) => { release(tab, id); try { localStorage.removeItem(waitKey(id, tab)); } catch (e) { /* нет памяти */ } };
 // Историю удалили – слова всех вкладок
 export const dropWaits = (id) => { try { for (const k of keysOf(id)) localStorage.removeItem(k); } catch (e) { /* нет памяти */ } };
 // Найденные слова (readWait, leftWords) уже в базе; если та вкладка успела написать новее – её строка остаётся
 export const dropFound = (w) => { try { const now = read(w.key); if (now && now.text === w.text) localStorage.removeItem(w.key); } catch (e) { /* нет памяти */ } };
 // rev – номер записи, после которой правили; tab – чья вкладка. false – нет места, остаётся база
-export const keepWait = (id, text, rev, tab) => { try { localStorage.setItem(waitKey(id, tab), JSON.stringify({ text, rev, tab, at: Date.now() })); return true; } catch (e) { return false; } };
+export const keepWait = (id, text, rev, tab) => { try { localStorage.setItem(waitKey(id, tab), JSON.stringify({ text, rev, tab, at: Date.now() })); hold(tab, id); if (keysOf(id).length > KEEP) pruneWaits(id); return true; } catch (e) { return false; } };
 // Слова, с которых продолжать: только продолжение того, что лежит в базе, самое новое. Испорченные и уже записанные стираем
 export function readWait(id, rec) {
   let best = null;

@@ -31,6 +31,7 @@ export function sceneSize(sc, w, small, folded) {
   const all = sc.rows || [], long = all.length > FOLD_MIN, list = long && folded ? all.slice(0, FOLD_SHOW) : all, rows = [];
   let y = 42, was = null, out = '';
   if (!all.length) y += 24;
+  if (sc.more) y += 24;
   for (const r of list) {
     const s = r.sec ? r.sec.id : '';
     if (r.sec && (r.sec.out || '') !== out) { out = r.sec.out || ''; if (out) y += SEC + 8; } // «Аня вне чата»

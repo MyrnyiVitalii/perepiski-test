@@ -4,7 +4,7 @@
 import { lineEdit } from './rooms.js';
 import { optionBlock } from '../editor/shared/optionops.js';
 import { innerNode } from '../editor/shared/kinds.js';
-import { exitsOf } from '../editor/shared/mapmodel.js';
+import { outsOf } from '../editor/shared/mapmodel.js';
 
 export const TRUST = 'доверие', MIN = 0, MAX = 10, START = 5;
 const has = (o, k) => !!o && Object.prototype.hasOwnProperty.call(o, k);
@@ -79,18 +79,21 @@ export function trustAt(story, scene, who, use = { left: 2e5 }) {
       }
       if (n.t === 'end') { stop = true; break; }
     }
-    if (!stop) for (const t of exitsOf(story, k).targets) put(t, v);
+    if (!stop) for (const t of outsOf(story, k).targets) put(t, v);
   }
   return [...out].sort((a, b) => a - b);
 }
 // Кнопки, после которых герой верит больше, – те, что можно нажать до выбора в scene: [{ label, delta }]
 export function trustFrom(story, scene, who) {
-  const before = (k) => { const seen = new Set(), go = [k]; while (go.length) { const x = go.pop(); if (seen.has(x) || !has(story.scenes, x)) continue; seen.add(x); const e = exitsOf(story, x); go.push(...e.targets, ...e.cond.map((c) => c.target)); } return seen; };
+  // сцены, из которых можно дойти до этой, – одним обходом назад
+  const back = new Map(), ahead = new Set(has(story.scenes, scene) ? [scene] : []), go = [...ahead];
+  for (const k of Object.keys(story.scenes)) { const e = outsOf(story, k); for (const t of [...e.targets, ...e.first]) { if (!back.has(t)) back.set(t, []); back.get(t).push(k); } }
+  while (go.length) for (const k of back.get(go.pop()) || []) if (!ahead.has(k)) { ahead.add(k); go.push(k); }
   const out = [];
   for (const k of story.sceneOrder) for (const n0 of story.scenes[k].items) {
     const n = innerNode(n0);
     if (!n || n.t !== 'choice') continue;
-    for (const o of n.options) for (const g of trustOf(o).gives) if (g.who === who && g.delta > 0 && before(o.target).has(scene)) out.push({ label: o.label, delta: g.delta });
+    for (const o of n.options) for (const g of trustOf(o).gives) if (g.who === who && g.delta > 0 && ahead.has(o.target)) out.push({ label: o.label, delta: g.delta });
   }
   return out;
 }

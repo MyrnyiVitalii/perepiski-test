@@ -2,6 +2,7 @@
 import { parseStory2 } from '../js/narrative/format.js';
 import { sceneKey } from '../js/parser.js';
 import { pathMap } from './pathmap.js';
+import { chaptersOf, chapterName } from '../editor/shared/chapters.js';
 import { pathColor } from './feedview.js';
 import { jumpTo } from './write.js';
 import { screen, h, pageHead, note, go, back, toastNext } from './ui.js';
@@ -27,11 +28,18 @@ function lineSvg(lines, k, w) {
   return s;
 }
 
-function rowWords(r) {
-  if (r.t === 'start') return [T.mapStart, msgs(r.msgs)];
+// Какие главы в этой строке: «Глава 2», «Глава 2 · Лестница», «Главы 2–4». Номер пути рядом уже есть
+function chapter(r, all) {
+  const list = (r.scenes.length ? r.scenes : r.t === 'meet' ? [r.scene] : []).map((k) => all.get(k)).filter(Boolean), n = list.map((c) => c.n);
+  const a = n.reduce((x, y) => Math.min(x, y), Infinity), b = n.reduce((x, y) => Math.max(x, y), 0);
+  return !b ? '' : a === b ? chapterName({ n: a, path: 0, title: list.length === 1 ? list[0].title : '' }) : T.mapChapters(a, b);
+}
+function rowWords(r, all) {
+  const c = chapter(r, all), and = c ? c + ', ' : '';
+  if (r.t === 'start') return [c || T.mapStart, msgs(r.msgs)];
   if (r.t === 'pick') return [r.nested ? T.mapNested : T.pickTitle, buttons(r.n)];
-  if (r.t === 'way') { const label = `${r.opt + 1}. ${r.fresh ? T.emptyOpt : r.label}`; return r.empty ? [label, T.mapEmpty, 'em'] : [label, msgs(r.msgs) + (r.end ? ', ' + T.mapEnds : ''), '', r.open ? T.mapOpen : '']; }
-  if (r.t === 'meet') return [T.mapMeet, T.mapSame(r.msgs)];
+  if (r.t === 'way') { const label = `${r.opt + 1}. ${r.fresh ? T.emptyOpt : r.label}`; return r.empty ? [label, and + T.mapEmpty, 'em'] : [label, and + msgs(r.msgs) + (r.end ? ', ' + T.mapEnds : ''), '', r.open ? T.mapOpen : '']; }
+  if (r.t === 'meet') return [T.mapMeet, and + T.mapSame(r.msgs)];
   if (r.t === 'more') return ['Ещё ' + ways(r.n), T.mapApart];
   return [T.mapEnd, r.title ? `«${r.title}»` : ''];
 }
@@ -44,8 +52,9 @@ export async function openPaths(root, store, id, inner = '') {
   const map = pathMap(story, from), w = X(map.lanes - 1) + 18, edit = '#own/w/' + id;
   // где сейчас метка «новое встанет сюда»
   const here = draft.mark && draft.mark.scene ? map.rows.find((r) => r.scenes.includes(draft.mark.scene)) : null;
+  const all = chaptersOf(story);
   const list = map.rows.map((r, k) => {
-    const [b, small, cls, more] = rowWords(r), shape = r.t === 'pick' || r.t === 'meet' || r.t === 'more' ? 'fork' : r.t === 'end' ? 'end' : r.empty ? 'empty' : '';
+    const [b, small, cls, more] = rowWords(r, all), shape = r.t === 'pick' || r.t === 'meet' || r.t === 'more' ? 'fork' : r.t === 'end' ? 'end' : r.empty ? 'empty' : '';
     const color = r.t === 'way' ? pathColor(r.color) : NEUTRAL;
     return h('button', { type: 'button', class: 'o-mr' + (r === here ? ' here' : ''), style: `--lw:${w}px`, onclick: () => open(r) }, lineSvg(map.lines, k, w), h('i', { class: shape, style: `--x:${X(r.lane)}px;--pc:${color}` }),
       h('span', { class: 'm' }, h('b', {}, b), small ? h('small', { class: cls || '' }, small) : null, more ? h('small', { class: 'em' }, more) : null), r === here ? h('span', { class: 'hr' }, T.mapHere) : null);

@@ -6,13 +6,14 @@ import { clock } from './insert.js';
 import { wave } from './icons.js';
 import { T, msgs } from './texts.js';
 import { markRow, slotsFor, placeAt } from './model.js';
+import { pathColor as shared } from '../editor/shared/chapters.js';
 
-export const PATH_COLORS = ['#b8abff', '#53ccc6', '#e8ab5a', '#f08bb0'];
-export const pathColor = (i) => PATH_COLORS[((i % 4) + 4) % 4];
+// цвет пути по номеру кнопки с нуля – те же цвета, что в схеме на компьютере
+export const pathColor = (i) => shared(i + 1);
 const isMsg = (r) => !!r && (r.t === 'item' || r.t === 'opt') && r.look === 'msg';
 const same = (a, b) => isMsg(a) && isMsg(b) && a.who === b.who && a.lane === b.lane && a.room === b.room;
 
-// on – действия: file(имя) – фото или звук из телефона, tap(id), play(id), slot(место), way(id, n), pen(id, n), addWay(id), dropPick(id), join(id), endHere(id), morePick(id), edInput, edKey
+// on – действия: file(имя) – фото или звук из телефона, face(герой) – его картинка, tap(id), play(id), slot(место), way(id, n), pen(id, n), addWay(id), dropPick(id), join(id), endHere(id), morePick(id), edInput, edKey
 export function makeFeedView(box, on) {
   const kept = new Map(); // ключ → { el, sig, edit }
   let ed = null;          // поле в сообщении, которое правят
@@ -28,10 +29,10 @@ export function makeFeedView(box, on) {
     const color = r.me ? '' : colorOf(story, r.who);
     const name = () => (r.me ? null : h('span', { class: 'o-nm', style: `color:${color}` }, r.who));
     const cls = `o-r ${r.me ? 'out' : 'in'}${f.first ? ' first' : ''}${f.last ? ' last' : ''}${f.sel ? ' sel' : ''}${f.edit ? ' editing' : ''}${f.moving ? ' o-moving' : ''}`;
-    if (r.media) return h('div', { class: cls }, r.me ? null : ava(r.who, color, f.last ? '' : 'sp'), mediaEl(r, f.first ? name() : null));
+    if (r.media) return h('div', { class: cls }, r.me ? null : ava(r.who, color, f.last ? '' : 'sp', on.face(r.who)), mediaEl(r, f.first ? name() : null));
     const b = f.edit ? h('div', { class: 'o-b' }, name(), editor(r, r.words, T.words))
       : h('button', { type: 'button', class: 'o-b' + (r.dim ? ' dim' : ''), onclick: () => on.tap(r.id) }, f.first ? name() : null, h('span', { class: 'tx' }, r.text || ' '));
-    return h('div', { class: cls }, r.me ? null : ava(r.who, color, f.last ? '' : 'sp'), b);
+    return h('div', { class: cls }, r.me ? null : ava(r.who, color, f.last ? '' : 'sp', on.face(r.who)), b);
   }
   // фото и голосовое – как увидит читатель; нажатие выбирает сообщение, ▶ – слушает
   function mediaEl(r, name) {
@@ -103,7 +104,7 @@ export function makeFeedView(box, on) {
       const f = { sel: S.sel === r.id, edit: S.edit === r.id, moving: S.move === r.id };
       if (isMsg(r)) { f.first = !same(rows[j - 1], r); f.last = !same(r, rows[j + 1]); }
       const flags = JSON.stringify(f), add = (sig, make, more) => push(r.id, flags + sig, make, r.lane, Object.assign({ edit: f.edit, fresh: S.fresh === r.id }, more));
-      if (isMsg(r)) add(`${r.who}|${r.me}|${colorOf(story, r.who)}|${r.text}|${r.media ? r.file + r.hidden + !!on.file(r.file) : ''}`, () => msgEl(r, f, story), r.media ? null : { update: (el) => msgUpdate(el, r, f, story) });
+      if (isMsg(r)) add(`${r.who}|${r.me}|${colorOf(story, r.who)}|${r.me ? '' : on.face(r.who)}|${r.text}|${r.media ? r.file + r.hidden + !!on.file(r.file) : ''}`, () => msgEl(r, f, story), r.media ? null : { update: (el) => msgUpdate(el, r, f, story) });
       else if (r.t === 'item') add(`${r.look}|${r.icon}|${r.sound || ''}|${r.text}|${r.file || ''}`, () => (r.look === 'pill' ? pillEl(r, f) : stripEl(r, f)));
       else if (r.t === 'room') add(r.room, () => h('div', { class: 'o-room' }, ic('one', 21), h('span', {}, T.privateOf(story.me, r.room))));
       else if (r.t === 'end') add(r.title, () => endEl(r, f));

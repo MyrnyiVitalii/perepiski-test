@@ -1,24 +1,26 @@
 // Свои истории на телефоне: одно место, где их берут и кладут (техзадание 20, «Device store»).
 // База та же, что у приложения (js/storage.js), ключи только свои:
 //   stories  own|<id>            – история { id, text, rev, by, at, made, … }
-//   stories  own|<id>|v|<время>  – прошлые сохранения
+//   stories  own|<id>|v|<время>  – прошлые сохранения: без срока, раньше суток – одно за день. Кончилось место – уходят
+//                                  самые старые из них; саму историю, её фото и звуки здесь никто не стирает
 //   assets   own|<id>|<хеш>      – фото и звуки { name, type, size, hash, bytes }
 //   progress own|<id>            – где остановились, когда читали
 //   settings own|copy|<id>, own|draft|<id>, own|misc – копии, недописанные слова, напоминания
 // Чужие ключи не пишем и не стираем. Сохранилось – это когда база закончила запись, не раньше.
 import { storyInfo } from './info.js';
-import { packCopy, unpackCopy, hashOf, MAX_FILE, MAX_STORY, MAX_STORIES, MAX_MEDIA } from './copyfile.js';
-import { usedMedia, isSound } from './media.js';
+import { packCopy, unpackCopy, checkText, hashOf, MAX_FILE, MAX_STORY, MAX_STORIES, MAX_MEDIA } from './copyfile.js';
+import { usedMedia, isSound, MAX_BYTES } from './media.js';
 import { ownSoundSec } from './soundlen.js';
 import { parseStory2 } from '../js/narrative/format.js';
+import { soundName } from '../js/storysounds.js';
 
 export const PRE = 'own|';
 const ID_RE = /^o[a-z0-9]{12,24}$/;
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 export const STEP = 10 * MIN;   // одно прошлое сохранение на 10 минут работы
-export const KEEP_DAYS = 7;     // дальше суток – одно в день, семь дней
 export const TRASH = 30 * MIN;  // удалённую можно вернуть, потом она стирается насовсем
 export const MAX_TEXT = 2000000;
+export const OLD_BYTES = MAX_BYTES; // фото и звуки, которые из истории убрали, а прошлым сохранениям они нужны: сверх этого уходят самые старые
 
 export const keyOf = (id) => PRE + id;
 export const okId = (id) => typeof id === 'string' && ID_RE.test(id);
@@ -47,37 +49,72 @@ function randomId(rnd) {
 const lf = (s) => (typeof s === 'string' ? s.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n') : s);
 const cryptoBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
 
-// Какие прошлые сохранения оставить: за сутки – все (они и так не чаще 10 минут), раньше – последнее за каждый день
+// Какие прошлые сохранения оставить: за сутки – все (они и так не чаще 10 минут), раньше – последнее за каждый день, без срока
 export function keepVersions(times, now) {
   const keep = new Set(), days = new Map();
   for (const t of [...times].sort((a, b) => b - a)) {
-    const age = now - t;
-    if (age <= DAY) { keep.add(t); continue; }
-    if (age > KEEP_DAYS * DAY + DAY) continue;
+    if (now - t <= DAY) { keep.add(t); continue; }
     const d = new Date(t), k = d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
     if (!days.has(k)) { days.set(k, t); keep.add(t); }
   }
   return keep;
 }
 
-// db – { get, set, del, all, update } из js/storage.js; tab – имя этой вкладки
+// db – { get, set, del, all, keys, update } из js/storage.js; tab – имя этой вкладки
 // voice(байты) → наш wav или null: чем перевести голосовое прежней версии (author/oldvoice.js)
 export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persist = null, voice = null } = {}) {
   const tab = randomId(rnd);
   const read = async (id) => { const r = await db.get('stories', keyOf(id)); return r && typeof r === 'object' && typeof r.text === 'string' ? r : null; };
   const versionKey = (id, t) => `${keyOf(id)}|v|${t}`;
+  const keysOf = async (kind, pre) => (db.keys ? db.keys(kind, pre) : (await db.all(kind, pre)).map((x) => x.key));
+  // Сами истории, без прошлых сохранений: за год их сотни, читать все ради списка незачем
+  const heads = async () => { const out = []; for (const key of await keysOf('stories', PRE)) if (isOwnKey(key)) out.push(await db.get('stories', key)); return out.filter((v) => v && typeof v.text === 'string'); };
 
   async function putVersion(id, text, info, at) {
-    await db.set('stories', versionKey(id, at), { text, at, title: info.title, msgs: info.msgs, choices: info.choices });
-    const all = await versions(id), keep = keepVersions(all.map((v) => v.at), now());
-    for (const v of all) if (!keep.has(v.at)) await db.del('stories', versionKey(id, v.at));
+    await roomy(text.length * 2, () => db.set('stories', versionKey(id, at), { text, at, title: info.title, msgs: info.msgs, choices: info.choices }));
+    const all = await times(id), keep = keepVersions(all, now());
+    for (const t of all) if (!keep.has(t)) await db.del('stories', versionKey(id, t));
+  }
+
+  // Кончилось место: убираем самые старые прошлые сохранения (последнее у каждой истории не трогаем) и пробуем ещё раз –
+  // сначала одно, потом два, четыре… Предел браузер считает с запасом (журнал базы – до пары мегабайт).
+  // Освободили три мегабайта, а места всё нет – дело не в них: остальные бережём и десять минут ничего больше не убираем
+  let vain = 0;
+  async function roomy(need, fn) {
+    let freed = 0;
+    for (let n = 1; ; n *= 2) {
+      try { return await fn(); } catch (e) {
+        if (codeOf(e) !== 'space' || now() - vain < STEP) throw e;
+        if (freed > Math.max(2 * need, 3e6)) { vain = now(); throw e; }
+        const f = await squeeze(n).catch(() => 0);
+        if (!f) throw e;
+        freed += f;
+      }
+    }
+  }
+  // id → что на экране и в «Шаге назад» (media.tidy). Не знаем этого – файлы открытой истории не трогаем: экран, забыв
+  // свои тексты, отвечает на вопрос ошибкой, и tidyUp останавливается до первого удаления
+  const opened = new Map();
+  async function squeeze(n) {
+    const by = new Map(), old = [];
+    for (const key of await keysOf('stories', PRE)) { const m = /^own\|([a-z0-9]+)\|v\|(\d+)$/.exec(key); if (m) by.set(m[1], [...(by.get(m[1]) || []), +m[2]]); }
+    for (const [id, l] of by) old.push(...l.sort((a, b) => b - a).slice(1).map((t) => ({ id, t })));
+    let freed = 0;
+    const ids = new Set();
+    for (const { id, t } of old.sort((a, b) => a.t - b.t).slice(0, n)) {
+      const v = await db.get('stories', versionKey(id, t));
+      await db.del('stories', versionKey(id, t));
+      freed += v && typeof v.text === 'string' ? v.text.length * 2 : 1;
+      ids.add(id);
+    }
+    for (const id of ids) if (opened.has(id) || !writes.has(id)) freed += (await tidyUp(id, [], opened.get(id)).catch(() => ({}))).bytes || 0; // и файлы, которые были нужны только им
+    return freed;
   }
 
   // Все свои истории (и присланные друзьями – kind: 'friend'), новые сверху; удалённые старше получаса стираются
   async function list() {
     const out = [];
-    for (const { key, value } of await db.all('stories', PRE)) {
-      if (!isOwnKey(key) || !value || typeof value.text !== 'string') continue;
+    for (const value of await heads()) {
       if (value.gone) { if (now() - value.gone > TRASH) await wipe(value.id).catch(() => {}); continue; }
       out.push({ id: value.id, kind: value.kind || 'own', title: value.title, about: value.about || '', msgs: value.msgs, choices: value.choices, at: value.at, made: value.made, icon: value.icon || '' });
     }
@@ -85,8 +122,8 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   }
   // Удалённые, которые ещё можно вернуть: { id, title, left – сколько мс осталось }, последние сверху
   async function gone(kind = 'own') {
-    return (await db.all('stories', PRE)).filter(({ key, value: v }) => isOwnKey(key) && v && typeof v.text === 'string' && v.gone && (v.kind || 'own') === kind && now() - v.gone <= TRASH)
-      .map(({ value: v }) => ({ id: v.id, title: v.title, left: v.gone + TRASH - now() })).sort((a, b) => b.left - a.left);
+    return (await heads()).filter((v) => v.gone && (v.kind || 'own') === kind && now() - v.gone <= TRASH)
+      .map((v) => ({ id: v.id, title: v.title, left: v.gone + TRASH - now() })).sort((a, b) => b.left - a.left);
   }
 
   async function open(id) {
@@ -103,7 +140,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     let id;
     try {
       do id = randomId(rnd); while (await db.get('stories', keyOf(id)));
-      await db.set('stories', keyOf(id), { id, kind, icon, hint, text, rev: 1, by: tab, at: t, made: t, vAt: t, edits: 0, title: i.title, about: i.about, msgs: i.msgs, choices: i.choices });
+      await roomy(text.length * 2, () => db.set('stories', keyOf(id), { id, kind, icon, hint, text, rev: 1, by: tab, at: t, made: t, vAt: t, edits: 0, title: i.title, about: i.about, msgs: i.msgs, choices: i.choices }));
     } catch (e) { return { ok: false, code: codeOf(e) }; }
     if (persist) Promise.resolve().then(persist).catch(() => {});
     return { ok: true, id, rev: 1, at: t };
@@ -111,14 +148,22 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
 
   // Записать текст. base – номер записи, с которого правили. Другая вкладка успела раньше – не пишем: code 'other'.
   // Свои же записи идут подряд и друг друга не ждут: каждая уходит в базу сразу
-  async function save(id, text, base, info = null) {
+  // Места не было, освобождаем – а тут ушла более новая запись: старую вслед за ней не пишем, ответ даёт новая.
+  const writes = new Map(); // id → последняя запись { p }
+  function save(id, text, base, info = null) {
+    const w = { p: null };
+    writes.set(id, w);
+    w.p = saveOne(id, text, base, info, () => (writes.get(id) === w ? null : writes.get(id).p));
+    return w.p;
+  }
+  async function saveOne(id, text, base, info, newer) {
     text = lf(text);
     if (!okId(id)) return { ok: false, code: 'gone' };
     if (typeof text !== 'string' || text.length > MAX_TEXT) return { ok: false, code: 'big' };
     const i = info || storyInfo(text), t = now();
-    let res = { ok: false, code: 'gone' }, old = null;
+    let res = { ok: false, code: 'gone' }, old = null, tries = 0, later = null;
     try {
-      await db.update('stories', keyOf(id), (r) => {
+      await roomy(text.length * 2, () => (tries++ && (later = newer()) ? null : db.update('stories', keyOf(id), (r) => {
         if (!r || r.gone) return undefined;
         if (r.by !== tab && r.rev !== base) { res = { ok: false, code: 'other', rev: r.rev }; return undefined; }
         old = null;
@@ -127,20 +172,28 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
         if (due) old = { text: r.text, title: r.title, msgs: r.msgs, choices: r.choices, at: r.at };
         res = { ok: true, rev: r.rev + 1, at: t };
         return Object.assign({}, r, { text, rev: r.rev + 1, by: tab, at: t, vAt: due ? t : r.vAt, edits: (r.edits || 0) + 1, title: i.title, about: i.about, msgs: i.msgs, choices: i.choices });
-      });
+      })));
     } catch (e) { return { ok: false, code: codeOf(e) }; }
+    if (later) return later;
     // прошлое сохранение – отдельно: не вышло – сама история всё равно записана
     if (old) { try { await putVersion(id, old.text, old, old.at); } catch (e) { /* нет места на прошлые – не беда */ } }
     return res;
   }
 
+  // Когда были прошлые сохранения – новые сверху; само сохранение – version: за годы их много, читаем по одному
+  const times = async (id) => (okId(id) ? (await keysOf('stories', keyOf(id) + '|v|')).map((k) => +k.slice(k.lastIndexOf('|') + 1)).filter((t) => t > 0).sort((a, b) => b - a) : []);
+  async function version(id, at) {
+    const v = okId(id) ? await db.get('stories', versionKey(id, at)) : null;
+    return v && typeof v.text === 'string' && typeof v.at === 'number' ? v : null;
+  }
   async function versions(id) {
-    if (!okId(id)) return [];
-    return (await db.all('stories', keyOf(id) + '|v|')).map(({ value }) => value).filter((v) => v && typeof v.text === 'string' && typeof v.at === 'number').sort((a, b) => b.at - a.at);
+    const out = [];
+    for (const t of await times(id)) { const v = await version(id, t); if (v) out.push(v); }
+    return out;
   }
   // Вернуть прошлое сохранение; то, что есть сейчас, сначала само становится прошлым → { ok, text, rev }
   async function restore(id, at, base) {
-    const r = await open(id), v = (await versions(id)).find((x) => x.at === at);
+    const r = await open(id), v = await version(id, at);
     if (!r || !v) return { ok: false, code: 'gone' };
     try { await putVersion(id, r.text, r, r.at === at ? now() : r.at); } catch (e) { return { ok: false, code: codeOf(e) }; }
     const s = await save(id, v.text, base === undefined ? r.rev : base);
@@ -151,7 +204,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   async function remove(id) {
     if (!okId(id)) return { ok: false, code: 'gone' };
     let ok = false;
-    try { await db.update('stories', keyOf(id), (r) => { if (!r) return undefined; ok = true; return Object.assign({}, r, { gone: now() }); }); } catch (e) { return { ok: false, code: codeOf(e) }; }
+    try { await roomy(0, () => db.update('stories', keyOf(id), (r) => { if (!r) return undefined; ok = true; return Object.assign({}, r, { gone: now() }); })); } catch (e) { return { ok: false, code: codeOf(e) }; }
     return ok ? { ok: true, undo: () => unremove(id) } : { ok: false, code: 'gone' };
   }
   async function unremove(id) {
@@ -161,8 +214,8 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   }
   async function wipe(id) {
     if (!okId(id)) return;
-    for (const store of ['assets', 'stories']) for (const { key } of await db.all(store, keyOf(id) + '|')) await db.del(store, key);
-    for (const { key } of await db.all('assets', `av|${keyOf(id)}|`)) await db.del('assets', key); // фото героев, поставленные при чтении
+    for (const store of ['assets', 'stories']) for (const key of await keysOf(store, keyOf(id) + '|')) await db.del(store, key);
+    for (const key of await keysOf('assets', `av|${keyOf(id)}|`)) await db.del('assets', key); // фото героев, поставленные при чтении
     await db.del('progress', keyOf(id));
     await db.del('settings', 'own|copy|' + id);
     await db.del('settings', 'own|draft|' + id);
@@ -170,6 +223,35 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     forget(id);
   }
 
+  // Убрать то, чего нет ни в истории, ни в прошлых сохранениях, ни в черновике: старше суток. То, что нужно только прошлым
+  // сохранениям, – не больше OLD_BYTES: лишнее уходит с самых старых, слова в них остаются. keep – имена, которые нужны;
+  // open() → { names, texts } – то, чего в базе ещё нет: текст на экране, всё, к чему вернёт «Шаг назад», ждущее записи.
+  // Спрашиваем перед каждым удалением: пока база думала, человек мог вставить старый звук снова
+  async function tidyUp(id, keep = [], open = () => ({ names: [], texts: [] })) {
+    if (!okId(id)) return { n: 0, bytes: 0 };
+    const all = await db.all('assets', keyOf(id) + '|'), old = all.filter(({ value: m }) => m && now() - (m.at || 0) > DAY && !keep.includes(m.name));
+    const r = old.length ? await read(id) : null;
+    if (!r) return { n: 0, bytes: 0 };
+    const need = new Set(), seen = new Set(), look = (t) => { if (typeof t !== 'string' || seen.has(t)) return; seen.add(t); for (const m of usedMedia(parseStory2(t).story, old.map((x) => x.value))) need.add(m); };
+    look(r.text);
+    // разбираем только те сохранения, где имя файла есть в словах
+    const free = () => old.map((x) => x.value).filter((m) => !need.has(m)), said = (t, l) => { const s = String(t).normalize('NFC').toLowerCase(); return l.some((m) => s.includes(soundName(isSound(m) ? m.name.replace(/\.[^.]+$/, '') : m.name))); };
+    let room = OLD_BYTES;
+    for (const at of await times(id)) {
+      const l = free();
+      if (!l.length || room < 0) break;
+      const v = await version(id, at);
+      if (v && said(v.text, l)) for (const m of usedMedia(parseStory2(v.text).story, l)) { room -= m.size || 0; if (room >= 0) need.add(m); }
+    }
+    let n = 0, bytes = 0;
+    for (const { key, value } of old) {
+      const o = open();
+      o.texts.forEach(look);
+      if (need.has(value) || o.names.includes(value.name)) continue;
+      await db.del('assets', key); n++; bytes += value.size || 0;
+    }
+    return { n, bytes };
+  }
   // Фото и звуки истории
   const media = {
     // exact – имя менять нельзя (из файла). Иначе такое же фото второй раз не кладём: ответ name – под каким именем оно уже есть
@@ -184,31 +266,13 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
           if (exact) key += '|' + String(name);
           else { await db.set('assets', key, Object.assign({}, old, { at: now() })); return { ok: true, hash, name: old.name }; } // снова нужно: сутки – заново
         }
-        await db.set('assets', key, { name: String(name), type: String(type), size: buf.byteLength, hash, at: now(), bytes: buf });
+        await roomy(buf.byteLength, () => db.set('assets', key, { name: String(name), type: String(type), size: buf.byteLength, hash, at: now(), bytes: buf }));
       } catch (e) { return { ok: false, code: codeOf(e) }; }
       return { ok: true, hash, name: String(name) };
     },
     get: async (id, hash) => (okId(id) ? (await db.get('assets', `${keyOf(id)}|${hash}`)) || null : null),
     list: async (id) => (okId(id) ? (await db.all('assets', keyOf(id) + '|')).map(({ value }) => value).filter(Boolean) : []),
-    // Убрать то, чего нет ни в истории, ни в прошлых сохранениях, ни в черновике: старше суток. keep – имена, которые нужны;
-    // open() → { names, texts } – то, чего в базе ещё нет: текст на экране, всё, к чему вернёт «Шаг назад», ждущее записи.
-    // Спрашиваем перед каждым удалением: пока база думала, человек мог вставить старый звук снова
-    async tidy(id, keep = [], open = () => ({ names: [], texts: [] })) {
-      if (!okId(id)) return 0;
-      const all = await db.all('assets', keyOf(id) + '|'), old = all.filter(({ value: m }) => m && now() - (m.at || 0) > DAY && !keep.includes(m.name));
-      const r = old.length ? await read(id) : null;
-      if (!r) return 0;
-      const need = new Set(), seen = new Set(), look = (t) => { if (typeof t !== 'string' || seen.has(t)) return; seen.add(t); for (const m of usedMedia(parseStory2(t).story, old.map((x) => x.value))) need.add(m); };
-      for (const t of [r.text, ...(await versions(id)).map((v) => v.text)]) look(t);
-      let n = 0;
-      for (const { key, value } of old) {
-        const o = open();
-        o.texts.forEach(look);
-        if (need.has(value) || o.names.includes(value.name)) continue;
-        await db.del('assets', key); n++;
-      }
-      return n;
-    },
+    async tidy(id, keep, open) { if (open) opened.set(id, open); return (await tidyUp(id, keep, open)).n; },
   };
   // В файл идёт только то, что в истории сейчас стоит: убранное фото не должно уйти вместе с ней
   const mediaOf = async (id, text) => usedMedia(parseStory2(text).story, await media.list(id));
@@ -224,25 +288,26 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     }
     return { media: out, lost };
   }
-  // { name, text, lost } или { heavy: 'one' | 'all' } – такой файл само же приложение и не откроет
-  async function pack(list, lost, all) {
-    return heavy(list) ? { heavy: all ? 'all' : 'one' } : Object.assign(await packCopy(list, now()), { lost });
+  // { name, text, lost, shut, count } или { heavy: 'one' | 'all' } – такой файл само же приложение и не откроет.
+  // shut – истории, которые из этой копии потом не откроются: [{ id, title, code }]; говорим до скачивания (download.js)
+  async function pack(list, lost, all, url) {
+    return heavy(list) ? { heavy: all ? 'all' : 'one' } : Object.assign(await packCopy(list, now(), url), { lost, shut: list.map((s) => ({ id: s.id, title: s.title, code: checkText(s.text, { mine: true }).code })).filter((s) => s.code), count: list.length });
   }
   const heavy = (list) => list.length > MAX_STORIES || list.some((s) => s.text.length > MAX_STORY) || list.reduce((n, s) => n + s.media.length, 0) > MAX_MEDIA
     || list.reduce((n, s) => n + s.text.length + s.media.reduce((a, m) => a + (m.size || m.bytes.byteLength) * 1.36 + 400, 0), 0) > MAX_FILE * 0.98;
 
-  // Копия файлом: вся история с фото и звуками → { name, text }; отметка «копия была» – после того, как файл отдали (copied)
-  async function copyOut(id) {
+  // Копия файлом: вся история с фото и звуками → { name, text }; url – адрес приложения, когда файл шлют другу; отметка «копия была» – после того, как файл отдали (copied)
+  async function copyOut(id, url = '') {
     const r = await open(id);
     if (!r) return null;
     const m = await ours(await mediaOf(id, r.text));
-    return pack([{ title: r.title, icon: r.icon || '', text: r.text, media: m.media }], m.lost);
+    return pack([{ id, title: r.title, icon: r.icon || '', text: r.text, media: m.media }], m.lost, false, url);
   }
   // Копия того, что на экране (в базу не записалось): текст – свой, фото – какие есть
   async function packOne(s, id) {
     let m = { media: [], lost: 0 };
     try { m = await ours(await mediaOf(id, s.text)); } catch (e) { /* базы нет – хотя бы слова */ }
-    return pack([{ title: s.title, icon: s.icon || '', text: s.text, media: m.media }], m.lost);
+    return pack([{ id, title: s.title, icon: s.icon || '', text: s.text, media: m.media }], m.lost);
   }
   async function copyAll() {
     const all = [];
@@ -250,7 +315,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     for (const s of (await list()).filter((x) => x.kind === 'own')) {
       const r = await open(s.id), m = await ours(await mediaOf(s.id, r.text));
       lost += m.lost;
-      all.push({ title: r.title, icon: r.icon || '', text: r.text, media: m.media });
+      all.push({ id: s.id, title: r.title, icon: r.icon || '', text: r.text, media: m.media });
       if (heavy(all)) return { heavy: 'all' }; // дальше не читаем: память
     }
     return all.length ? pack(all, lost, true) : null;
@@ -303,5 +368,5 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   // «Герои выдуманы, фото можно показывать» – помним по одной истории
   const setFriendOk = (id, on) => patch(id, { friendOk: !!on });
 
-  return { tab, list, gone, open, create, save, versions, restore, remove, unremove, wipe, media, copyOut, packOne, copyAll, copied, copyMark, copyDue, copyIn, unpack: unpackCopy, draft, place, setKind, setFriendOk };
+  return { tab, list, gone, open, create, save, times, version, versions, restore, remove, unremove, wipe, media, copyOut, packOne, copyAll, copied, copyMark, copyDue, copyIn, unpack: unpackCopy, draft, place, setKind, setFriendOk };
 }

@@ -45,6 +45,8 @@
 
 /* лента */
 .o-feed { flex: 1; min-height: 0; overflow-y: auto; position: relative; padding: 8px 8px 12px; display: flex; flex-direction: column; scrollbar-width: none; overscroll-behavior: contain; overflow-anchor: none; -webkit-overflow-scrolling: touch; }
+/* лента в тысячи строк: браузер считает только те, что у экрана */
+.o-in0.huge > .o-w { content-visibility: auto; contain-intrinsic-size: auto 48px; }
 .o-feed::-webkit-scrollbar, .o-body::-webkit-scrollbar, .o-sheet::-webkit-scrollbar, .o-who::-webkit-scrollbar, .o-panel::-webkit-scrollbar { display: none; }
 .o-in0 { margin-top: auto; display: flex; flex-direction: column; }
 .o-w { display: flex; flex-direction: column; position: relative; }
@@ -346,3 +348,35 @@
   .own .o-acts button { font-size: .8125rem; }
 }
 .o-sh + .o-btn { margin-top: 12px; }
+
+.o-tip { background: #1c2b3a; color: #e6edf4; padding-right: 4px; }
+.o-tip .m { flex: 1; min-width: 0; }
+@media (max-width: 350px) { .o-tip { gap: 2px; padding-left: 10px; font-size: .86rem; line-height: 1.25; } .o-tip > svg { display: none; } }
+
+.own .o-pick1 { -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
+
+/* чат: первая строка над сообщениями, его шторка и шторка героя */
+.o-ttl .o-tt { display: block; width: 100%; min-width: 0; padding: 4px 0 0; margin-top: -4px; }
+.o-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.o-chat1 { display: flex; align-items: center; gap: 11px; flex: none; margin: auto 4px 8px; min-height: 56px; padding: 6px 12px 6px 8px; border-radius: 14px; background: var(--o-head); }
+.o-chat1 + .o-in0 { margin-top: 0; }
+.o-chat1 .o-ava { width: 40px; height: 40px; }
+.o-chat1 .m { flex: 1; min-width: 0; }
+.o-chat1 b { display: block; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.o-chat1 small { display: block; font-size: .9rem; color: var(--o-sub); }
+.o-chat1 svg { color: #a9b8c7; }
+.o-face { display: flex; align-items: center; gap: 14px; margin-top: 6px; }
+.o-face .o-ava.big { width: 72px; height: 72px; font-size: 1.9rem; }
+.o-face .bs { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.o-dots { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 4px; }
+.o-dots button { width: 40px; height: 40px; border-radius: 50%; background: var(--hc); color: #0c141d; display: grid; place-items: center; }
+.o-dots button.on { box-shadow: 0 0 0 3px #17212b, 0 0 0 5px var(--hc); }
+/* «⋯» у имени в «Кто пишет» */
+.o-chw { display: flex; align-items: stretch; flex: none; border-radius: 22px; background: #223140; }
+.o-chw.on { background: #1d2c3a; background: color-mix(in srgb, var(--hc) 22%, #17212b); box-shadow: inset 0 0 0 2px var(--hc); }
+.o-chw .o-chip, .o-chw .o-chip.on { background: none; border: 0; padding: 0 2px 0 8px; }
+.o-chw .o-chd { width: 36px; min-height: 44px; display: grid; place-items: center; color: #a9b8c7; border-radius: 0 22px 22px 0; }
+/* что уйдёт в чат – под текстом кнопки */
+.o-says { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 10px; }
+.o-says .o-note { margin: 6px 0 0; overflow-wrap: anywhere; }
+.own .o-says .o-lk { padding: 0; }

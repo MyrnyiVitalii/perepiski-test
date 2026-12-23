@@ -49,6 +49,20 @@ export function flagsRead(cond, out = new Set()) {
 
 const inner = (n) => { let x = n; while (x && x.t === 'cond') x = x.node; return x; };
 
+// Строк «если …» на сцену и на всю историю. Больше не бывает: чужой файл с таким не открываем (author/copyfile.js), а история,
+// которая уже лежит здесь, открывается, но дерево показывает из них не все (treecards.js)
+export const MAX_IF = 300, MAX_IF_ALL = 3000;
+export const isIf = (n) => n.t === 'cond' || (n.t === 'jump' && !!n.cond);
+const heavy = new WeakMap();
+export function tooManyIfs(story) {
+  if (!heavy.has(story)) {
+    let all = 0, one = 0;
+    for (const k of Object.keys(story.scenes)) { let n = 0; for (const x of story.scenes[k].items) if (isIf(x)) n++; all += n; one = Math.max(one, n); }
+    heavy.set(story, one > MAX_IF || all > MAX_IF_ALL);
+  }
+  return heavy.get(story);
+}
+
 // Куда ведёт сцена: { kind: 'choice'|'vote'|'jump'|'fall'|'end'|'none', targets, cond: [{ target, line, cond }], choice }
 export function exitsOf(story, key) {
   const sc = story.scenes[key];
@@ -63,6 +77,21 @@ export function exitsOf(story, key) {
   const i = story.sceneOrder.indexOf(key);
   const next = story.sceneOrder[i + 1];
   return next ? { kind: 'fall', targets: [next], cond } : { kind: 'none', targets: [], cond };
+}
+
+// То же для обходов: у сцены бывают тысячи стрелок «если …» в одни и те же сцены, для «куда дойдёшь» хватает одной.
+// first – цели «если …» по первой встрече, last – по последней (обход со стопкой берёт с конца). Разобранная история
+// не меняется, второй раз не считаем
+const outs = new WeakMap();
+export function outsOf(story, key) {
+  let m = outs.get(story);
+  if (!m) outs.set(story, m = new Map());
+  let e = m.get(key);
+  if (!e) {
+    const ex = exitsOf(story, key), to = ex.cond.map((c) => c.target);
+    m.set(key, e = { kind: ex.kind, choice: ex.choice, targets: ex.targets, first: [...new Set(to)], last: [...new Set(to.reverse())].reverse() });
+  }
+  return e;
 }
 
 // Голосование у карточки сцены key (панель сцены): то, что ведёт в эту сцену одной стрелкой (карточка «Голосование»),
@@ -118,7 +147,7 @@ function reach(story, start, isPlaced, stop, limit = 80) {
     if (seen.has(k) || !own(story.scenes, k) || isPlaced(k)) continue;
     seen.add(k);
     out.push(k);
-    if (k !== stop) q.push(...allExits(exitsOf(story, k)));
+    if (k !== stop) { const ex = outsOf(story, k); q.push(...ex.first, ...ex.targets); }
   }
   return out;
 }
@@ -134,9 +163,9 @@ function allReach(story, start, c, isPlaced, stop) {
     if (!own(story.scenes, k)) return false;
     if (isPlaced(k)) continue;
     if (k === stop || seen.size > 400) return false;
-    const ex = exitsOf(story, k);
+    const ex = outsOf(story, k);
     if (ex.kind === 'end' || ex.kind === 'none') return false;
-    st.push(...allExits(ex));
+    st.push(...ex.last, ...ex.targets);
   }
   return true;
 }
@@ -191,6 +220,23 @@ export function lineKeys(line) {
   return out;
 }
 
+// Сцена без кнопок, где строк «если … -> сцена» очень много: карточек – не больше ROWS, дальше – по одной на каждую новую
+// сцену, а на всю историю – не больше ALL_ROWS (потом по три на сцену). Сколько строк без карточки – пишет последняя (more)
+const ROWS = 40, ALL_ROWS = 1500;
+function rowPicker() {
+  let all = 0;
+  return (cond) => {
+    if (cond.length <= ROWS && all + cond.length <= ALL_ROWS) { all += cond.length; return { cond: cond.map((c, i) => [c, i]), more: 0, over: false }; }
+    const out = [], to = new Set();
+    let over = false;
+    cond.forEach((c, i) => {
+      const ok = all < ALL_ROWS || out.length < 3;
+      if (out.length < ROWS ? ok : ok && !to.has(c.target)) { all++; out.push([c, i]); to.add(c.target); } else if (!to.has(c.target)) over = true;
+    });
+    return { cond: out, more: cond.length - out.length, over };
+  };
+}
+
 // Главное: схема серии
 // → { title, episode, cards: Map(key → карточка), steps: [...], pockets: [...], vote, votes, replay, loose: [keys], edges, before }
 // Линия (steps) – шаги { key, kind: 'scene'|'vote', pocket }; карман – { kind: 'inline'|'scene'|'fork', from, to, rows };
@@ -202,6 +248,7 @@ export function buildEpisodeMap(story, { lines = null, errors = [] } = {}) {
   const sceneOfLine = (ln) => { let k = null; for (const key of order) { const s = story.scenes[key]; if (s && s.line <= ln) k = key; } return k; };
   for (const e of errors) if (e && e.line > 0) { const k = sceneOfLine(e.line); if (k) errorsByScene.set(k, (errorsByScene.get(k) || 0) + 1); }
   const cards = new Map(order.filter((k) => own(story.scenes, k)).map((k) => [k, card(story, k, errorsByScene)]));
+  const pick = rowPicker();
   const pockets = [];    // все карманы, и вложенные: { kind, from, to, rows: [{ ...optionRow, chain, sub, link, back }], replay, depth, keys }
   const edges = [];      // все стрелки: { from, to, kind }
   const placed = new Set();
@@ -241,7 +288,8 @@ export function buildEpisodeMap(story, { lines = null, errors = [] } = {}) {
       if (ex.kind === 'end' && !ex.cond.length) { line.end = { kind: 'end', to: null }; break; }
       if (ex.kind === 'none' && !ex.cond.length) { line.end = { kind: 'none', to: null }; break; }
       const ch = ex.kind === 'choice' ? ex.choice : null;
-      const branch = ch ? ch.options.map((o) => o.target) : (ex.cond.length ? ex.cond.map((c) => c.target).concat(ex.targets) : null);
+      const few = !ch && ex.cond.length ? pick(ex.cond) : null;
+      const branch = ch ? ch.options.map((o) => o.target) : few ? few.cond.map(([c]) => c.target).concat(ex.targets) : null;
       if (!branch) { step.via = ex.kind; cur = ex.targets[0]; continue; }
       const before = new Set(placed);
       const live = [...new Set(branch.filter((t) => t && own(story.scenes, t) && !placed.has(t)))];
@@ -250,11 +298,14 @@ export function buildEpisodeMap(story, { lines = null, errors = [] } = {}) {
       // строки кармана: кнопки выбора или «если …» / «иначе» (иначе – конец серии, если сцена кончается)
       const rows = ch ? ch.options.map((o, i) => optionRow(story, o, i, R))
         : branch.map((t, i) => {
-          const label = i < ex.cond.length ? 'если ' + (sayCond(ex.cond[i].cond, story) || 'условие') : 'иначе';
-          return { n: i + 1, label: cut(label, 28), full: label, text: '', target: t, line: i < ex.cond.length ? ex.cond[i].line : ex.line, badges: [], flags: [], ownLines: 0, vote: null };
+          const [c, at] = i < few.cond.length ? few.cond[i] : [null, ex.cond.length + i - few.cond.length];
+          const label = c ? 'если ' + (sayCond(c.cond, story) || 'условие') : 'иначе';
+          return { n: at + 1, label: cut(label, 28), full: label, text: '', target: t, line: c ? c.line : ex.line, badges: [], flags: [], ownLines: 0, vote: null };
         });
-      if (!ch && (ex.kind === 'end' || ex.kind === 'none')) rows.push({ n: rows.length + 1, label: 'иначе', full: 'иначе', text: '', target: null, line: 0, badges: [], flags: [], ownLines: 0, vote: null, end: true });
+      if (!ch && (ex.kind === 'end' || ex.kind === 'none')) rows.push({ n: ex.cond.length + 1, label: 'иначе', full: 'иначе', text: '', target: null, line: 0, badges: [], flags: [], ownLines: 0, vote: null, end: true });
+      if (few && few.more) rows[few.cond.length - 1].more = few.more;
       const p = { kind, from: cur, to: R, rows, replay: isReplay(ch), depth: 0, keys: [] };
+      if (few && few.over) p.over = true; // не у каждой сцены, куда ведут «если …», есть карточка
       pockets.push(p);
       step.pocket = p;
       if (p.replay && !replay) replay = { scene: cur, pocket: p };

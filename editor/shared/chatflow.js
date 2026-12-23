@@ -17,37 +17,49 @@ export const roomPart = (v) => String(v || '').split(OUT)[0];
 export const outOf = (v) => (String(v || '').split(OUT)[1] || '').split(WHO)[0];
 export const titleOf = (v) => roomPart(v).split(SEP)[0];
 const subOf = (v) => roomPart(v).split(SEP)[1] || '';
+// Правило строки «было → стало» – одно на одинаковые строки: счёт (bgflow.js) узнаёт его и второй раз не считает
+const rules = () => { const by = new Map(); return (key, fn) => { let f = by.get(key); if (!f) by.set(key, f = fn); return f; }; };
 // что строка делает с чатом: функция «было → стало» или null
-const move = (x) => {
-  if (x.t === 'room') return (v) => val(x) + (outOf(v) ? OUT + outOf(v) : '');
-  if (x.t === 'removed') return (v) => (outOf(v) ? v : OUT + (x.who || '?')); // второй раз не удаляют – и чат тот же
-  if (x.t === 'returned') return (v) => (outOf(v) ? '' : v);
-  return null;
+const moves = () => {
+  const one = rules();
+  return (x) => {
+    if (x.t === 'room') return one('r' + val(x), (v) => val(x) + (outOf(v) ? OUT + outOf(v) : ''));
+    if (x.t === 'removed') return one('d' + x.who, (v) => (outOf(v) ? v : OUT + (x.who || '?'))); // второй раз не удаляют – и чат тот же
+    if (x.t === 'returned') return one('b', (v) => (outOf(v) ? '' : v));
+    return null;
+  };
 };
 // Удалить можно, только если есть кому написать лично (js/narrative/runner.js, friends): иначе откроется общий чат – и всё.
 // Обычно такой герой есть всегда. Если нет – незнакомцы, погибшие – следим, кто уже написал и кто жив → правило или null
+const friendRules = new WeakMap(); // разобранная серия не меняется
 function friendsRule(story) {
+  if (!friendRules.has(story)) friendRules.set(story, makeFriends(story));
+  return friendRules.get(story);
+}
+function makeFriends(story) {
   const main = (n) => n === story.me || n === 'Я', all = (story.charOrder || []).filter((n) => story.characters[n].declared && !main(n)), die = new Set((story.before || []).filter((e) => e && e.op === 'kill').map((e) => e.who));
   const kills = (o) => (o.effects || []).filter((e) => e.op === 'kill').map((e) => e.who);
   let group = (story.before || []).some((e) => e && e.op === 'removed');
   for (const k of story.sceneOrder || []) for (const n of story.scenes[k].items) { const x = innerNode(n); if (!x) continue; if (x.t === 'removed') group = true; else if (x.t === 'kill') die.add(x.who); else if (x.t === 'choice') for (const o of x.options) for (const w of kills(o)) die.add(w); }
   const known = (n) => !story.characters[n].stranger || story.episode > 1; // дальше первой серии знакомство могло быть раньше
   if (!story.isGroup || !group || all.some((n) => known(n) && !die.has(n))) return null;
-  // список: «+имя» – написал сам, «-имя» – погиб
+  // список: «+номер» – написал сам, «-номер» – погиб. Имя могло бы быть длиной в тысячи знаков, а список лежит в каждом значении
+  const nums = new Map((story.charOrder || []).map((n, i) => [n, i])), num = (w) => { if (!nums.has(w)) nums.set(w, nums.size); return nums.get(w); };
   const list = (v) => { const s = String(v || '').split(WHO)[1]; return s ? s.split(SEP) : []; };
   const join = (room, who, l) => room + (who || l.length ? OUT + who : '') + (l.length ? WHO + l.join(SEP) : '');
+  const one = rules(), pals = all.map((n) => ({ sure: known(n), met: '+' + num(n), dead: '-' + num(n) }));
   const add = (w) => (v) => { const l = list(v); return l.includes(w) ? v : join(roomPart(v), outOf(v), l.concat(w).sort()); };
-  const friend = (v) => { const l = list(v); return all.some((n) => !l.includes('-' + n) && (known(n) || l.includes('+' + n))); };
+  const friend = (v) => { const l = new Set(list(v)); return pals.some((p) => !l.has(p.dead) && (p.sure || l.has(p.met))); };
   const rule = (x) => {
-    if (x.t === 'room') return (v) => join(val(x), outOf(v), list(v));
-    if (x.t === 'removed') return (v) => (outOf(v) ? v : join('', friend(v) ? x.who || '?' : '', list(v)));
-    if (x.t === 'returned') return (v) => (outOf(v) ? join('', '', list(v)) : v);
-    if (x.t === 'kill') return add('-' + x.who);
-    if (x.t === 'msg' && all.includes(x.who) && !known(x.who)) return (v) => (outOf(v) && !titleOf(v) ? v : add('+' + x.who)(v));
+    if (x.t === 'room') return one('r' + val(x), (v) => join(val(x), outOf(v), list(v)));
+    if (x.t === 'removed') return one('d' + x.who, (v) => (outOf(v) ? v : join('', friend(v) ? x.who || '?' : '', list(v))));
+    if (x.t === 'returned') return one('b', (v) => (outOf(v) ? join('', '', list(v)) : v));
+    if (x.t === 'kill') return one('k' + x.who, add('-' + num(x.who)));
+    if (x.t === 'msg' && all.includes(x.who) && !known(x.who)) { const w = add('+' + num(x.who)); return one('m' + x.who, (v) => (outOf(v) && !titleOf(v) ? v : w(v))); }
     return null;
   };
-  rule.opt = (o) => { const l = kills(o); return l.length ? (v) => l.reduce((a, w) => add('-' + w)(a), v) : null; };
-  rule.first = (v) => [...die].filter((w) => (story.before || []).some((e) => e && e.op === 'kill' && e.who === w)).reduce((a, w) => add('-' + w)(a), v);
+  rule.opt = (o) => { const l = [...new Set(kills(o))].map((w) => '-' + num(w)); return l.length ? one('o' + l.join(), (v) => l.reduce((a, w) => add(w)(a), v)) : null; };
+  rule.first = (v) => [...die].filter((w) => (story.before || []).some((e) => e && e.op === 'kill' && e.who === w)).reduce((a, w) => add('-' + num(w))(a), v);
   return rule;
 }
 // писать лично может быть некому: тогда и чужое первое сообщение, и гибель решают, сработает ли «удалили»
@@ -66,7 +78,7 @@ function runOf(story) {
   let r = runs.get(story);
   if (r) return r;
   const rule = friendsRule(story), exact = rule && flowOf(story, rule, '', rule.first(beforeOut(story)), true);
-  const f = exact && !exact.big ? exact : flowOf(story, move, '', beforeOut(story));
+  const f = exact && !exact.big ? exact : flowOf(story, moves(), '', beforeOut(story));
   r = { scenes: f.scenes, big: !!f.big || f !== exact && !!rule };
   runs.set(story, r);
   return r;
@@ -102,10 +114,10 @@ const IN_GROUP = ['msg', 'react', 'edit', 'pin'];
 export function hiddenRows(story, some = false) {
   const out = [];
   if (!story.isGroup) return out;
-  const fl = chatFlow(story);
+  const fl = chatFlow(story), hid = once((l) => l.length > 0 && l[some ? 'some' : 'every']((v) => outOf(v) && !titleOf(v)), false);
   for (const k of story.sceneOrder || []) story.scenes[k].items.forEach((n, i) => {
     const x = innerNode(n), l = fl.scenes.get(k).rows.get(i);
-    if (x && l && l.length && IN_GROUP.includes(x.t) && l[some ? 'some' : 'every']((v) => outOf(v) && !titleOf(v))) out.push({ key: k, item: i });
+    if (x && IN_GROUP.includes(x.t) && hid(l)) out.push({ key: k, item: i });
   });
   return out;
 }
@@ -167,33 +179,63 @@ export function planRemove(story, flow, key, i) {
 // Чаты остальных строк те же – и все вместе, и на каждом пути (samePaths)? map(номер пункта сцены key до правки) → номер после или null (убрали); key null – правка
 // в двух сценах: map(номер, сцена) → [сцена, номер] или null
 export function sameChats(a, b, key, map) {
+  const both = key === null ? map : (i, k) => { const j = k === key ? map(i) : i; return j === null ? null : [k, j]; };
+  if (steady(a, b, both)) return true;
   // только чат; вне общего чата или нет – решают строки «удалили» и «вернули», их ставят нарочно
-  const fa = chatFlow(a), fb = chatFlow(b), str = (l) => uniq((l || []).map(roomPart)).sort().join('\u0002');
+  const fa = chatFlow(a), fb = chatFlow(b), str = once((l) => uniq(l.map(roomPart)).sort().join('\u0002'), '');
   // закрытый общий чат, в котором ничего не показывают: кнопки и переходы под ним может подхватить личка
-  const shut = (l) => !!l && l.length > 0 && l.every((v) => outOf(v) && !titleOf(v));
+  const shut = once((l) => l.length > 0 && l.every((v) => outOf(v) && !titleOf(v)), false);
   for (const [k, s] of fa.scenes) {
     const t = fb.scenes.get(k);
     if (!t) return false;
     if (!shut(s.start) && str(s.start) !== str(t.start) && k !== a.sceneOrder[0]) return false;
     for (const [i, l] of s.rows) {
-      const n = innerNode(a.scenes[k].items[i]), to = key === null ? map(i, k) : [k, k === key ? map(i) : i], j = to && to[1];
-      if (j === null || (n && n.t === 'room')) continue;
+      const n = innerNode(a.scenes[k].items[i]), to = both(i, k);
+      if (!to || (n && n.t === 'room')) continue;
       if (shut(l) && !(n && IN_GROUP.includes(n.t))) continue;
-      if (str(l) !== str(fb.scenes.get(to[0]).rows.get(j))) return false;
+      if (str(l) !== str(fb.scenes.get(to[0]).rows.get(to[1]))) return false;
     }
   }
-  return samePaths(a, b, key === null ? map : (i, k) => { const j = k === key ? map(i) : i; return j === null ? null : [k, j]; });
+  return samePaths(a, b, both);
+}
+// ответ про набор чатов: у соседних строк набор – один и тот же объект, второй раз не считаем
+const once = (fn, none) => { const by = new Map(); return (l) => { if (!l) return none; let r = by.get(l); if (r === undefined) by.set(l, r = fn(l)); return r; }; };
+
+// Правка чатов не касается: всё, что открывает чат или уводит в другую сцену, стоит как стояло, а остальные строки остались
+// между теми же соседями. Тогда на любом пути чаты прежние, и ходить по путям незачем – так слова правятся и там, где путей
+// слишком много
+function steady(a, b, map) {
+  const head = (st) => JSON.stringify([!!st.isGroup, st.episode || 0, st.me, st.before || [], (st.charOrder || []).map((n) => [n, !!st.characters[n].declared, !!st.characters[n].stranger]), st.sceneOrder || []]);
+  if (head(a) !== head(b)) return false;
+  const side = (st, k) => {
+    const rule = friendsRule(st), out = [], slot = [];
+    st.scenes[k].items.forEach((n, i) => {
+      slot.push(out.length);
+      const x = innerNode(n);
+      if (!x) return;
+      const way = x.t === 'jump' ? [x.target] : x.t === 'choice' ? x.options.map((o) => [o.target, rule ? (o.effects || []).filter((e) => e.op === 'kill').map((e) => e.who) : 0]) : 0;
+      if (way || ['room', 'removed', 'returned', 'end'].includes(x.t) || (rule && rule(x))) out.push([i, JSON.stringify([n !== x || (x.t === 'jump' && !!x.cond), x.t, x.who || '', x.t === 'room' ? val(x) : '', way])]);
+    });
+    return { out, slot };
+  };
+  for (const k of a.sceneOrder || []) {
+    const A = side(a, k), B = side(b, k);
+    if (A.out.length !== B.out.length || !A.out.every(([i, s], j) => { const to = map(i, k); return s === B.out[j][1] && !!to && to[0] === k && to[1] === B.out[j][0]; })) return false;
+    if (!A.slot.every((s, i) => { const to = map(i, k); return !to || (to[0] === k && B.slot[to[1]] === s); })) return false;
+  }
+  return true;
 }
 
 // То же – по каждому пути отдельно: наборы чатов у строки могут совпасть, а на одном из путей она всё равно уехала. Идём по
 // старой и новой серии вместе, одной и той же дорогой, и помним только место и чат, поэтому похожие дороги второй раз не
 // проходим. map(номер, сцена) → [сцена, номер] после правки или null. «Если …» у одной и той же строки срабатывает
 // одинаково; где дороги разошлись (новая стрелка, другая кнопка), сравнивать нечего
-const MAX_STEPS = 400000, FEW_STEPS = 120000; // дальше – только злой файл; FEW – когда путей и так слишком много (tangled)
+const MAX_STEPS = 400000, FEW_STEPS = 120000; // дальше – только злой файл: проверить не успели – значит, нельзя; FEW – когда путей и так слишком много (tangled)
 const NOT_SHOWN = ['room', 'removed', 'returned', 'bg', 'jump', 'end'];
 export function samePaths(a, b, map) {
-  if (!tangled(a) && !tangled(b)) return walkBoth(a, b, map, friendsRule) === true;
-  // путей слишком много: строки «удалили» и «вернули» обязаны стоять, где стояли; остальное – точно, а не успели – простым правилом
+  if (steady(a, b, map)) return true;
+  if (!tangled(a) && !tangled(b)) return walkBoth(a, b, map, MAX_STEPS);
+  // путей слишком много: строки «удалили» и «вернули» обязаны стоять, где стояли; остальное – точно
   const events = (st) => (st.sceneOrder || []).flatMap((k) => st.scenes[k].items.map((n, i) => ({ k, i, n, x: innerNode(n) })).filter((q) => isEvent(q.x)));
   const was = events(a), now = new Map(events(b).map((q) => [q.k + SEP + q.i, q]));
   let left = 0;
@@ -201,20 +243,22 @@ export function samePaths(a, b, map) {
     if (!b.scenes[q.k]) { left++; continue; } // убрали всю ветку вместе с этой строкой
     const to = map(q.i, q.k), p = to && now.get(to[0] + SEP + to[1]); if (!p || p.x.t !== q.x.t || p.x.who !== q.x.who || (p.n === p.x) !== (q.n === q.x)) return false;
   }
-  if (was.length - left !== now.size) return false;
-  const r = walkBoth(a, b, map, friendsRule, FEW_STEPS);
-  return r === null ? walkBoth(a, b, map, () => null) === true : r;
+  return was.length - left === now.size && walkBoth(a, b, map, FEW_STEPS);
 }
-// → true, false или null – не хватило шагов
-function walkBoth(a, b, map, ruleOf, max = MAX_STEPS) {
+// → true, false; не хватило шагов – false
+function walkBoth(a, b, map, max) {
+  const names = [...new Set([...(a.sceneOrder || []), ...(b.sceneOrder || [])])], N = new Map(names.map((k, i) => [k, i])); // сцены и чаты – номерами
+  let steps = 0;
   const side = (st) => {
-    const rule = ruleOf(st), pick = rule || move, near = (v) => v.replace(/\u0004[^\u0005]+/, OUT + '1'); // кто удалил, для чата не важно
-    return { st, own: new Set(), first: near(rule ? rule.first(beforeOut(st)) : beforeOut(st)), next: new Map((st.sceneOrder || []).map((k, i, l) => [k, l[i + 1]])),
-      go: (x, v) => { const f = pick(x); return f ? near(f(v)) : v; }, opt: (o, v) => { const f = rule ? rule.opt(o) : null; return f ? near(f(v)) : v; } };
+    const rule = friendsRule(st), pick = rule || moves(), near = (v) => v.replace(/\u0004[^\u0005]+/, OUT + '1'); // кто удалил, для чата не важно
+    const ids = new Map(), vals = [], done = new Map(), id = (v) => { steps += v.length >> 4; let i = ids.get(v); if (i === undefined) { ids.set(v, i = vals.length); vals.push(v); } return i; };
+    const by = (f, i) => { if (!f) return i; let m = done.get(f); if (!m) done.set(f, m = new Map()); let r = m.get(i); if (r === undefined) m.set(i, r = id(near(f(vals[i])))); return r; };
+    return { st, vals, first: id(near(rule ? rule.first(beforeOut(st)) : beforeOut(st))), next: new Map((st.sceneOrder || []).map((k, i, l) => [k, l[i + 1]])),
+      own: new Map((st.sceneOrder || []).map((k) => [k, []])), go: (x, v) => by(pick(x), v), opt: (o, v) => by(rule ? rule.opt(o) : null, v) };
   };
-  const A = side(a), B = side(b), pairs = new Map(), at = (k, i) => k + SEP + i;
-  for (const k of a.sceneOrder || []) a.scenes[k].items.forEach((n, i) => { const to = map(i, k); if (to) { pairs.set(at(k, i), at(to[0], to[1])); B.own.add(at(to[0], to[1])); } });
-  const seen = new Set(), work = [], put = (ka, i, va, kb, j, vb) => { if (!ka || !kb || !a.scenes[ka] || !b.scenes[kb]) return; const q = [ka, i, va, kb, j, vb].join('\u0003'); if (!seen.has(q)) { seen.add(q); work.push([ka, i, va, kb, j, vb]); } };
+  const A = side(a), B = side(b), pairs = new Map(); // own – у каких строк новой серии есть старая
+  for (const k of a.sceneOrder || []) pairs.set(k, a.scenes[k].items.map((n, i) => { const to = map(i, k); if (to && B.own.has(to[0])) B.own.get(to[0])[to[1]] = true; return to; }));
+  const seen = new Set(), work = [], put = (ka, i, va, kb, j, vb) => { steps++; if (!ka || !kb || !a.scenes[ka] || !b.scenes[kb]) return; const q = `${N.get(ka)},${i},${va},${N.get(kb)},${j},${vb}`; if (!seen.has(q)) { seen.add(q); work.push([ka, i, va, kb, j, vb]); } };
   // шаг одной стороны, пока другая стоит: такой строки у неё нет → [[сцена, номер, чат]] – где эта сторона окажется
   const alone = (S, k, i, v) => {
     const n = S.st.scenes[k].items[i], x = innerNode(n), cond = !!n && (n !== x || (n.t === 'jump' && !!n.cond)), here = [k, i + 1, v];
@@ -226,21 +270,21 @@ function walkBoth(a, b, map, ruleOf, max = MAX_STEPS) {
     return cond && w !== v ? [here, [k, i + 1, w]] : [[k, i + 1, w]];
   };
   put(a.sceneOrder[0], 0, A.first, b.sceneOrder[0], 0, B.first);
-  for (let q = 0, steps = 0; q < work.length; q++) {
+  for (let q = 0; q < work.length; q++) {
     let [ka, i, va, kb, j, vb] = work[q];
     for (;;) {
-      if (++steps > max) return null;
+      if (++steps > max) return false;
       // конец сцены – дальше следующая по порядку
       if (i >= a.scenes[ka].items.length) { put(A.next.get(ka), 0, va, kb, j, vb); break; }
-      const pa = pairs.get(at(ka, i));
+      const pa = pairs.get(ka)[i];
       if (!pa) { const l = alone(A, ka, i, va); if (l.length === 1 && l[0][0] === ka && l[0][1] > i) { i++; va = l[0][2]; continue; } for (const [k, n, v] of l) put(k, n, v, kb, j, vb); break; }
       if (j >= b.scenes[kb].items.length) { put(ka, i, va, B.next.get(kb), 0, vb); break; }
-      if (!B.own.has(at(kb, j))) { const l = alone(B, kb, j, vb); if (l.length === 1 && l[0][0] === kb && l[0][1] > j) { j++; vb = l[0][2]; continue; } for (const [k, n, v] of l) put(ka, i, va, k, n, v); break; }
-      if (pa !== at(kb, j)) break; // дороги разошлись
+      if (!B.own.get(kb)[j]) { const l = alone(B, kb, j, vb); if (l.length === 1 && l[0][0] === kb && l[0][1] > j) { j++; vb = l[0][2]; continue; } for (const [k, n, v] of l) put(ka, i, va, k, n, v); break; }
+      if (pa[0] !== kb || pa[1] !== j) break; // дороги разошлись
       const n = a.scenes[ka].items[i], m = b.scenes[kb].items[j], x = innerNode(n), y = innerNode(m), cond = n !== x || (n.t === 'jump' && !!n.cond);
       if (!x || !y) { i++; j++; continue; }
-      const wa = A.go(x, va), wb = B.go(y, vb);
-      if (!NOT_SHOWN.includes(x.t) && roomPart(wa) !== roomPart(wb) && (IN_GROUP.includes(x.t) || !outOf(wa) || titleOf(wa))) return false;
+      const wa = A.go(x, va), wb = B.go(y, vb), sa = A.vals[wa];
+      if (!NOT_SHOWN.includes(x.t) && roomPart(sa) !== roomPart(B.vals[wb]) && (IN_GROUP.includes(x.t) || !outOf(sa) || titleOf(sa))) return false;
       if (x.t === 'jump' && y.t === 'jump') { if (x.target === y.target) put(x.target, 0, va, y.target, 0, vb); if (!cond) break; }
       else if (!cond && x.t === 'choice' && y.t === 'choice') { x.options.forEach((o, z) => { const p = y.options[z]; if (p && o.target === p.target) put(o.target, 0, A.opt(o, va), p.target, 0, B.opt(p, vb)); }); break; }
       else if (!cond && x.t === 'end') break;

@@ -5,13 +5,13 @@
 //   join { scene, choice: { scene, item } } – конец пути ведёт в общее «дальше» (нет его – заводится);
 //   end { scene, title }                    – здесь конец; title = open – снова «ещё не написано»;
 //   dropWay { scene, item, opt } / dropChoice { scene, item } – убрать кнопку или выбор вместе с их путями;
-//   head { title?, about?, chat?, group? }  – строки шапки; words { from, to } – имя внутри слов.
+//   head { title?, about?, chat?, avatar?, group? } – строки шапки (avatar – картинка чата); words { from, to } – имя внутри слов.
 // open – название конца, которого ещё нет (author/info.js OPEN_END): каждая сцена кончается явно, и ни один путь не
 // проваливается в соседний. Нетронутые сцены обязаны остаться теми же (проверка в конце), новых ошибок быть не должно.
 // Чистый модуль: без страницы и без node:*. Голосования канала здесь не правят.
 import { splitDoc, joinDoc } from './lines.js';
 import { sceneSpans, itemSpans } from './markup.js';
-import { exitsOf, isReplay } from './mapmodel.js';
+import { exitsOf, outsOf, isReplay } from './mapmodel.js';
 import { innerNode } from './kinds.js';
 import { branchScenes, MAX_OPTIONS, MIN_OPTIONS } from './tree-intents.js';
 import { stable } from './verify.js';
@@ -26,8 +26,8 @@ export function reached(story, from = story.sceneOrder[0]) {
     const k = go.pop();
     if (seen.has(k) || !own(story.scenes, k)) continue;
     seen.add(k);
-    const e = exitsOf(story, k);
-    go.push(...e.targets, ...e.cond.map((c) => c.target));
+    const e = outsOf(story, k);
+    go.push(...e.targets, ...e.last);
   }
   return seen;
 }
@@ -42,6 +42,18 @@ export function meetOf(story, scene) {
   if (!m.has(scene)) { m.set(scene, ''); m.set(scene, findMeet(story, scene)); }
   return m.get(scene);
 }
+// Сцены, из которых можно дойти до scene (и она сама): обход назад по стрелкам, список стрелок – один на историю
+const backs = new WeakMap();
+function leadsTo(story, scene) {
+  let back = backs.get(story);
+  if (!back) {
+    backs.set(story, back = new Map());
+    for (const k of Object.keys(story.scenes)) { const e = outsOf(story, k); for (const t of new Set([...e.targets, ...e.first])) { if (!back.has(t)) back.set(t, []); back.get(t).push(k); } }
+  }
+  const seen = new Set([scene]), go = [scene];
+  while (go.length) for (const k of back.get(go.pop()) || []) if (!seen.has(k)) { seen.add(k); go.push(k); }
+  return seen;
+}
 function findMeet(story, scene) {
   const ch = exitsOf(story, scene).choice;
   if (!ch) return '';
@@ -50,11 +62,12 @@ function findMeet(story, scene) {
     const inner = new Set([...mine].map((k) => meetOf(story, k)));
     for (const k of story.sceneOrder) if (mine.has(k) && COMMON.test(k) && !inner.has(k)) return k;
   }
-  const outs = (k) => { const e = exitsOf(story, k); return [...e.targets, ...e.cond.map((c) => c.target)]; };
+  const outs = (k) => { const e = outsOf(story, k); return [...e.targets, ...e.first]; };
+  const lead = leadsTo(story, scene);
   for (let i = 0; i < all.length; i++) {
     const mine = all[i], out = mine.has(ch.options[i].target) ? [] : [ch.options[i].target];
     for (const k of story.sceneOrder) if (mine.has(k)) out.push(...outs(k));
-    for (const k of out) if (!mine.has(k) && own(story.scenes, k) && !reached(story, k).has(scene)) return k;
+    for (const k of out) if (!mine.has(k) && own(story.scenes, k) && !lead.has(k)) return k;
   }
   return '';
 }
@@ -65,8 +78,8 @@ export function wayScenes(story, scene, n, meet = meetOf(story, scene)) {
     const k = go.pop();
     if (k === meet || out.has(k) || !mine.has(k)) continue;
     out.add(k);
-    const e = exitsOf(story, k);
-    go.push(...e.targets, ...e.cond.map((c) => c.target));
+    const e = outsOf(story, k);
+    go.push(...e.targets, ...e.last);
   }
   return out;
 }
@@ -162,6 +175,7 @@ export function pathOp(engine, text, x, open) {
     if (x.title !== undefined) rows.push(['Название', x.title]);
     if (x.about !== undefined) rows.push(['Описание', x.about]);
     if (x.chat !== undefined) rows.push(['Чат', x.chat]);
+    if (x.avatar !== undefined) rows.push(['Аватар чата', x.avatar]);
     if (x.group !== undefined) rows.push(['Тип', x.group ? 'группа' : 'личный']);
     const top = spans.size ? Math.min(...[...spans.values()].map((s) => s.header)) : doc.lines.length;
     for (const [key, val] of rows) {

@@ -5,7 +5,7 @@
 // Чистый модуль: без страницы и без node:*.
 import { w as our } from './words.js';
 import { innerNode } from './kinds.js';
-import { exitsOf } from './mapmodel.js';
+import { outsOf } from './mapmodel.js';
 import { condWords, nameOf } from './condwords.js';
 import { TRUST, FEAR, scaleOf, believers } from './scales.js';
 
@@ -69,7 +69,7 @@ const fits = (d, v) => Math.max(d.min, Math.min(d.max, v));
 const applied = (d, list, name, who, v) => { for (const e of list || []) if (e.var === name && (e.who || '') === who) v = fits(d, e.op === 'set' ? e.value : v + e.value); return v; };
 // Предел счёта: у числа «от 0 до миллиарда» и круга с «+1» значений без конца. MAX_WORK – на одно число одного героя,
 // MAX_ALL – на всю серию; дальше ответа нет (null) – подсказка молчит
-const MAX_WORK = 1e6, MAX_ALL = 6e6, memo = new WeakMap(); // разобранная серия не меняется: одно число считаем один раз
+const MAX_WORK = 1e6, MAX_ALL = 1e6, memo = new WeakMap(); // разобранная серия не меняется: одно число считаем один раз
 // чем серия начинается: первая – число из шапки и «До серии»; у следующих прошлое неизвестно – любое
 function starts(story, name, who) {
   const d = scaleOf(story, name);
@@ -85,16 +85,18 @@ function placeValues(story, key, item, name, who) {
   const m = memo.get(story), ch = own(story.scenes, key) ? story.scenes[key].items[item] : null, id = name + '\u0001' + who;
   if (!ch || ch.t !== 'choice') { const all = everyValue(story, name, who, m, key, item); return all && [...all.get(key + '\u0001' + item) || []].sort((a, b) => a - b); }
   if (!m.by.has(id)) m.by.set(id, everyValue(story, name, who, m));
-  const all = m.by.get(id);
-  return all && [...all.get(key + '\u0001' + item) || []].sort((a, b) => a - b);
+  const all = m.by.get(id), at = key + '\u0001' + item, v = all && (all.get(at) || []);
+  if (v instanceof Set) all.set(at, Array.from(Float64Array.from(v).sort())); // замков на одном выборе несколько: по порядку – один раз
+  return all && (all.get(at) || []);
 }
+const MOVES = new Set(['cond', 'jump', 'var', 'end', 'choice']);
 // Все выборы серии (или один пункт item сцены key) → Map(сцена и пункт → числа); null – предел
 function everyValue(story, name, who, m, key = null, item = -1) {
-  const d = scaleOf(story, name), seen = new Set(), work = [], out = new Map(), from = starts(story, name, who);
+  const d = scaleOf(story, name), seen = new Map(), work = [], out = new Map(), from = starts(story, name, who);
   let left = Math.min(MAX_WORK, m.left);
   const all = left;
   if (!from) return null;
-  const put = (k, v) => { if (!own(story.scenes, k)) return; const id = k + '\u0001' + v; if (!seen.has(id)) { seen.add(id); work.push([k, v]); } };
+  const put = (k, v) => { if (!own(story.scenes, k)) return; let s = seen.get(k); if (!s) seen.set(k, s = new Set()); if (!s.has(v)) { s.add(v); work.push([k, v]); } };
   for (const v of from) put(story.sceneOrder[0], v);
   while (work.length) {
     const [k, v0] = work.pop(), items = story.scenes[k].items;
@@ -102,6 +104,7 @@ function everyValue(story, name, who, m, key = null, item = -1) {
     for (let i = 0; i < items.length && cur.size; i++) {
       if ((left -= cur.size) < 0) { m.left -= all; return null; }
       if (key === null ? items[i].t === 'choice' : k === key && i === item) { const p = k + '\u0001' + i; if (!out.has(p)) out.set(p, new Set()); for (const v of cur) out.get(p).add(v); }
+      if (!MOVES.has(items[i].t)) continue; // слова и звуки число не трогают
       const next = new Set();
       let go = false;
       for (const v of cur) {
@@ -122,16 +125,27 @@ function everyValue(story, name, who, m, key = null, item = -1) {
       cur = next;
       if (go && !cur.size) stop = true;
     }
-    if (!stop) { const e = exitsOf(story, k); if (e.kind === 'fall') for (const t of e.targets) for (const v of cur) put(t, v); }
+    if (!stop) { const e = outsOf(story, k); if (e.kind === 'fall') for (const t of e.targets) for (const v of cur) put(t, v); }
   }
   m.left -= all - left;
   return out;
 }
 
 // Сцены, из которых можно дойти до key (и она сама – если в неё возвращаются)
+const ways = new WeakMap(); // сцена → откуда до неё доходят: замков на одном выборе бывает много
 function before(story, key) {
-  const back = new Map(), out = new Set(), work = [key];
-  for (const k of story.sceneOrder) { const e = exitsOf(story, k); for (const t of e.targets.concat(e.cond.map((c) => c.target))) { if (!back.has(t)) back.set(t, []); back.get(t).push(k); } }
+  if (!ways.has(story)) ways.set(story, new Map());
+  const m = ways.get(story);
+  if (!m.has(key)) m.set(key, findBefore(story, key));
+  return m.get(key);
+}
+function backOf(story) {
+  const back = new Map();
+  for (const k of story.sceneOrder) { const e = outsOf(story, k); for (const t of e.targets.concat(e.first)) { if (!back.has(t)) back.set(t, []); back.get(t).push(k); } }
+  return back;
+}
+function findBefore(story, key) {
+  const m = ways.get(story), back = m.back || (m.back = backOf(story)), out = new Set(), work = [key];
   while (work.length) for (const p of back.get(work.pop()) || []) if (!out.has(p)) { out.add(p); work.push(p); }
   return out;
 }

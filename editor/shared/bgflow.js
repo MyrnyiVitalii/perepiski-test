@@ -16,76 +16,121 @@ export const bgFlow = (story) => flowOf(story, (x) => (x.t === 'bg' ? x.file || 
 // lost – значение в сценах, куда от начала не дойти (null – неизвестно).
 // Предел: у места не больше MAX_VALUES значений, и работы – не больше MAX_WORK. Сочетаний «кто написал, кто погиб» может быть
 // миллион на сто строк – такой файл повесил бы страницу. Не поместилось – big: true, и это уже не все значения.
+// Работа – не число строк, а всё, что складываем и копируем: каждый новый набор стоит столько, сколько в нём значений, длинная
+// строка – дороже короткой. Один и тот же набор – один объект (pool), второй раз та же строка над ним ничего не стоит.
 // firm – big сразу бросает счёт (тот, кто звал, посчитает проще)
-export const MAX_VALUES = 256, MAX_WORK = 1e6;
+export const MAX_VALUES = 512, MAX_WORK = 2e6;
 export function flowOf(story, pick, lost, first = '', firm = false) {
   const order = story.sceneOrder || [], scenes = story.scenes || {};
-  const start = new Map(), out = new Map(), files = [];
-  const seen = new Set(), use = { left: MAX_WORK, big: false, firm };
+  const start = new Map(), out = new Map(), files = [], steps = new Map();
+  const seen = new Set(), use = { left: MAX_WORK, big: false }, P = pool(use);
   const note = (f) => { if (f && !seen.has(f)) { seen.add(f); files.push(f); } };
+  const stepsOf = (k) => { let r = steps.get(k); if (!r) steps.set(k, r = compile(scenes, order, k, pick)); return r; };
   // фоны, что приходят в сцену: растут, пока не перестанут меняться
   const grow = (k, set) => {
     if (!k || !has(scenes, k)) return false;
-    const was = start.get(k) || new Set();
-    let more = !start.has(k);
-    for (const f of set) if (!was.has(f)) { if (was.size >= MAX_VALUES) { use.big = true; break; } was.add(f); more = true; }
-    start.set(k, was);
-    return more;
+    let was = start.get(k);
+    const more = !was;
+    if (!was) start.set(k, was = { all: new Set(), from: new Set(), n: 0 });
+    if (was.from.has(set)) return more;
+    was.from.add(set);
+    use.left -= set.ids.length;
+    for (const f of set.ids) if (!was.all.has(f)) { if (was.all.size >= MAX_VALUES) { use.big = true; break; } was.all.add(f); }
+    const n = was.n;
+    was.n = was.all.size;
+    return more || was.n > n;
   };
   const work = [];
-  if (order.length) { grow(order[0], new Set([first])); work.push(order[0]); }
+  if (order.length) { grow(order[0], P.set([P.id(first)])); work.push(order[0]); }
   let guard = 0;
   while (work.length && !(firm && use.big)) {
     if (guard++ >= 20000 || use.left <= 0) { use.big = true; break; }
-    const k = work.shift(), r = walk(scenes, order, k, start.get(k), pick, use);
-    out.set(k, r);
+    const k = work.shift(), r = walk(stepsOf(k), P.set([...start.get(k).all]), P, use);
+    out.set(k, true);
     for (const [to, set] of r.outs) if (grow(to, set) && !work.includes(to)) work.push(to);
   }
-  // сцены, куда не дойти от начала: фон до первой строки «фон» неизвестен
-  if (firm && use.big) return { scenes: new Map(), files, big: true };
-  for (const k of order) if (!out.has(k)) { if (lost !== null) start.set(k, new Set([lost])); out.set(k, walk(scenes, order, k, start.get(k) || new Set(), pick, use)); }
+  if (firm && (use.big || use.left <= 0)) return { scenes: new Map(), files, big: true };
   const res = new Map();
   for (const k of order) {
-    const r = out.get(k);
-    for (const f of start.get(k) || []) note(f);
+    // сцены, куда не дойти от начала: фон до первой строки «фон» неизвестен
+    const reached = out.has(k), was = start.get(k), from = !reached && lost !== null ? P.set([P.id(lost)]) : P.set(was ? [...was.all] : []);
+    const r = walk(stepsOf(k), from, P, use, true);
+    for (const f of from.vals) note(f);
     for (const f of r.sets.values()) note(f);
-    res.set(k, { start: [...(start.get(k) || [])], rows: r.rows, sets: r.sets, end: [...r.end], last: r.last });
+    res.set(k, { start: from.vals, rows: r.rows, sets: r.sets, end: r.end, last: r.last });
   }
-  return { scenes: res, files, big: use.big };
+  return { scenes: res, files, big: use.big || use.left <= 0 };
 }
 
-function walk(scenes, order, k, from, pick, use) {
-  const sc = scenes[k], rows = new Map(), sets = new Map(), outs = [];
-  let cur = new Set(from || []), stop = false, last = false, list = [...cur]; // list – те же значения строкой ниже: пока не поменялись, он общий
-  for (const [i, n] of (sc ? sc.items : []).entries()) {
-    if (use.firm && (use.big || use.left <= 0)) { use.big = true; break; }
-    const x = inner(n), cond = n !== x || (n.t === 'jump' && !!n.cond);
-    const f = x ? pick(x) : null;
-    if (f !== null) {
-      const now = typeof f === 'function' ? list.map(f) : [f];
-      use.left -= now.length;
-      if (cond ? now.some((v) => !cur.has(v)) : now.length !== list.length || now.some((v, j) => v !== list[j])) {
-        cur = new Set(cond ? [...cur, ...now] : now);
-        if (cur.size > MAX_VALUES) { use.big = true; cur = new Set([...cur].slice(0, MAX_VALUES)); }
-        list = [...cur];
-      }
-      if (typeof f !== 'function') sets.set(i, f);
+// Наборы значений: значение – номер, набор – список номеров по порядку появления, у одинаковых наборов – один объект
+function pool(use) {
+  const ids = new Map(), vals = [], sets = new Map(), done = new Map();
+  const id = (v) => { use.left -= 1 + (v.length >> 4); let i = ids.get(v); if (i === undefined) { ids.set(v, i = vals.length); vals.push(v); } return i; };
+  const set = (list) => {
+    use.left -= list.length;
+    const key = list.join();
+    let s = sets.get(key);
+    if (!s) sets.set(key, s = { ids: list, vals: list.map((i) => vals[i]), on: new Map(), may: new Map() });
+    return s;
+  };
+  const apply = (f, i) => { let m = done.get(f); if (!m) done.set(f, m = new Map()); let r = m.get(i); if (r === undefined) m.set(i, r = id(f(vals[i]))); return r; };
+  // что стало с набором после строки: f – новое значение или правило «было → стало», may – строка «если …», сработает не всегда
+  const step = (s, f, may) => {
+    use.left--;
+    const memo = may ? s.may : s.on;
+    let r = memo.get(f);
+    if (r) return r;
+    if (may && s.ids.length >= MAX_VALUES) { use.big = true; return s; } // больше не помещается
+    if (use.left <= 0) { use.big = true; if (may || !s.ids.length) return s; return set([typeof f === 'function' ? apply(f, s.ids[0]) : id(f)]); } // счёт кончился: дальше – по одному пути
+    const now = typeof f === 'function' ? s.ids.map((i) => apply(f, i)) : [id(f)];
+    use.left -= now.length;
+    if (may) { const was = now.length > 4 ? new Set(s.ids) : null, add = [...new Set(now)].filter((i) => !(was ? was.has(i) : s.ids.includes(i))); use.left -= add.length && s.ids.length; r = add.length ? s.ids.concat(add) : null; } else r = now.length !== s.ids.length || now.some((v, j) => v !== s.ids[j]) ? [...new Set(now)] : null;
+    if (r && r.length > MAX_VALUES) { use.big = true; r.length = MAX_VALUES; }
+    r = r ? set(r) : s;
+    memo.set(f, r);
+    return r;
+  };
+  return { id, set, step };
+}
+
+// Сцена – только то, что двигает значение или уводит в другую сцену: остальные строки при счёте не трогаем
+function compile(scenes, order, k, pick) {
+  const sc = scenes[k], list = [];
+  let stop = false, last = false, near = new Set(); // near – куда уже ведёт «если … -> …» с тем же значением
+  const items = sc ? sc.items : [];
+  let n = items.length;
+  for (let i = 0; i < items.length; i++) {
+    const q = items[i], x = inner(q), cond = q !== x || (q.t === 'jump' && !!q.cond), f = x ? pick(x) : null, s = { i, f, cond, outs: null };
+    if (f !== null) near = new Set();
+    if (x && x.t === 'jump') {
+      if (!near.has(x.target)) s.outs = [[x.target, null]];
+      near.add(x.target);
+      if (!cond) stop = true;
+    } else if (x && x.t === 'choice' && !cond) { s.outs = x.options.map((o) => [o.target, pick.opt ? pick.opt(o) : null]); stop = true; } else if (x && x.t === 'end' && !cond) { stop = true; last = true; }
+    if (f !== null || s.outs) list.push(s);
+    if (stop) { n = i + 1; break; }
+  }
+  const next = stop ? null : order[order.indexOf(k) + 1];
+  if (!stop && !next) last = true;
+  return { list, n, next, last };
+}
+// Одна сцена от набора from; full – и что видно у каждой строки
+function walk(C, from, P, use, full = false) {
+  const rows = new Map(), sets = new Map(), outs = [], was = new Map(); // was – куда этот набор уже ушёл
+  const go = (to, set) => { let w = was.get(to); if (!w) was.set(to, w = new Set()); if (!w.has(set)) { w.add(set); outs.push([to, set]); } };
+  let cur = from, i = 0;
+  const fill = (to) => { if (full) for (; i < to; i++) rows.set(i, cur.vals); };
+  for (const s of C.list) {
+    fill(s.i);
+    if (s.f !== null) {
+      cur = P.step(cur, s.f, s.cond);
+      if (full && typeof s.f !== 'function') sets.set(s.i, s.f);
     }
-    rows.set(i, list);
-    if (!x) continue;
-    if (x.t === 'jump') {
-      outs.push([x.target, new Set(cur)]);
-      if (!cond) { stop = true; break; }
-    } else if (x.t === 'choice' && !cond) {
-      for (const o of x.options) { const f = pick.opt ? pick.opt(o) : null; outs.push([o.target, new Set(f ? [...cur].map(f) : cur)]); }
-      stop = true; break;
-    } else if (x.t === 'end' && !cond) { stop = true; last = true; break; }
+    if (s.outs) for (const [to, f] of s.outs) { use.left--; go(to, f ? P.step(cur, f, false) : cur); }
   }
-  if (!stop) {
-    const next = order[order.indexOf(k) + 1];
-    if (next) outs.push([next, new Set(cur)]); else last = true;
-  }
-  return { rows, sets, outs, end: cur, last };
+  fill(C.n);
+  if (C.next) go(C.next, cur);
+  return { rows, sets, outs, end: cur.vals, last: C.last };
 }
 
 // Полоса фонов слева от дерева – как дорожка в монтажной программе: один фон – один кусок своей высоты.
@@ -108,8 +153,8 @@ export function bgBlocks(L, flow, story) {
     const rows = (n.rows || []).slice().sort((a, b) => a.item - b.item), last = rows[rows.length - 1];
     const yAt = (i) => { const q = rows.find((r) => r.item >= i); return q ? n.y + q.y : last ? n.y + last.y + last.h : n.y + n.h / 2; };
     const items = [...s.rows.keys()].sort((a, b) => a - b), pts = [{ y: n.y, set: s.start }];
-    let was = s.start.join('\u0001');
-    for (const i of items) { const now = s.rows.get(i).join('\u0001'); if (now !== was) { pts.push({ y: yAt(i), set: s.rows.get(i) }); was = now; } }
+    let was = s.start;
+    for (const i of items) { const now = s.rows.get(i); if (now !== was && now.join('\u0001') !== was.join('\u0001')) pts.push({ y: yAt(i), set: now }); was = now; }
     pts.forEach((p, i) => { const to = pts[i + 1] ? pts[i + 1].y : n.y + n.h; for (const f of p.set) put(f, p.y, to, n.id, n.cx); });
     for (const [i, f] of s.sets) {
       const node = story ? story.scenes[k].items[i] : null;
@@ -117,24 +162,36 @@ export function bgBlocks(L, flow, story) {
       starts.get(f).push({ key: k, item: i, y: yAt(i), node: n.id, cond: !!node && node.t === 'cond' });
     }
   }
-  // стрелки: фон конца сцены идёт дальше, если он есть и в начале следующей
+  // стрелки: фон конца сцены идёт дальше, если он есть и в начале следующей. Стрелок бывают тысячи: у одинаковых пар
+  // «конец → начало» куски складываем – полосе важно только, где они начинаются и кончаются вместе
+  const joins = new Map(), whole = [];
   for (const a of L.arrows) {
     if (a.kind === 'far' || !a.a || !a.b) continue;
     for (const from of Array.isArray(a.from) ? a.from : [a.from]) {
       const s = flow.scenes.get(sceneOf(L.byId.get(from))), to = L.byId.get(a.to), t = to && to.id.startsWith('s:') ? flow.scenes.get(to.key) : null;
       if (!s) continue;
       const src = L.byId.get(from), y1 = Math.min(a.a.y, src.y + src.h), y2 = to ? Math.max(a.b.y, to.y) : a.b.y;
-      for (const f of s.end) if (!t || t.start.includes(f)) put(f, y1, y2);
+      if (!s.end.length || y2 <= y1) continue;
+      const key = t ? t.start : whole;
+      if (!joins.has(s.end)) joins.set(s.end, new Map());
+      const by = joins.get(s.end);
+      if (!by.has(key)) by.set(key, []);
+      by.get(key).push([y1, y2]);
     }
+  }
+  for (const [end, by] of joins) for (const [start, list] of by) {
+    const on = new Set(start), files = start === whole ? end : end.filter((f) => on.has(f)), sum = [];
+    for (const [y1, y2] of files.length ? list.sort((a, b) => a[0] - b[0]) : []) { const l = sum[sum.length - 1]; if (l && y1 <= l[1] + 2) l[1] = Math.max(l[1], y2); else sum.push([y1, y2]); }
+    for (const [y1, y2] of sum) for (const f of files) put(f, y1, y2);
   }
   const blocks = [];
   for (const [f, list] of parts) {
     list.sort((a, b) => a.y1 - b.y1);
-    let b = null;
+    let b = null, has = null;
     for (const p of list) {
-      if (!b || p.y1 > b.y2 + 2) { b = { id: '', file: f, ci: gi.get(f) || 0, y1: p.y1, y2: p.y2, track: 0, tracks: 1, nodes: [], spans: [], starts: [], x: Infinity }; blocks.push(b); }
+      if (!b || p.y1 > b.y2 + 2) { b = { id: '', file: f, ci: gi.get(f) || 0, y1: p.y1, y2: p.y2, track: 0, tracks: 1, nodes: [], spans: [], starts: [], x: Infinity }; has = new Set(); blocks.push(b); }
       b.y2 = Math.max(b.y2, p.y2);
-      if (p.node) { if (!b.nodes.includes(p.node)) b.nodes.push(p.node); b.spans.push({ node: p.node, y1: p.y1, y2: p.y2 }); b.x = Math.min(b.x, p.x); }
+      if (p.node) { if (!has.has(p.node)) { has.add(p.node); b.nodes.push(p.node); } b.spans.push({ node: p.node, y1: p.y1, y2: p.y2 }); b.x = Math.min(b.x, p.x); }
     }
   }
   for (const b of blocks) b.starts = (starts.get(b.file) || []).filter((s) => s.y >= b.y1 - 1 && s.y <= b.y2 + 1).sort((p, q) => p.y - q.y);

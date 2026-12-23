@@ -6,9 +6,11 @@ import { makeEdit, clean, otherName } from './edit.js';
 import { buildFeed, goodMark, placeAt, startRoom } from './model.js';
 import { storyInfo, NO_TITLE } from './info.js';
 import { makeFeedView, pathColor } from './feedview.js';
-import { h, ic, screen, alive, leaveScreen, onLeave, onSize, viewH, go, back, sheet, hasSheet, toast, hideToast, showNext, toastNext, btn, iconBtn, li, note, field, toggle, stepper, choose, stripe, ava, colorOf, takeFocus } from './ui.js';
+import { h, ic, screen, alive, leaveScreen, onLeave, onSize, viewH, go, back, sheet, hasSheet, toast, hideToast, showNext, toastNext, btn, iconBtn, li, note, field, toggle, stepper, choose, stripe, ava, colorOf, colorHex, takeFocus } from './ui.js';
+import { COLOR_NAMES } from '../editor/shared/newstory.js';
 import { T, whyNot, hhmm, agoAt } from './texts.js';
 import { saveCopy } from './download.js';
+import { iconParts, mayWipe, askOnce } from './keepicon.js';
 import { makeShelf } from './shelf.js';
 import { usedMedia } from './media.js';
 import { makeInsert } from './insert.js';
@@ -18,6 +20,7 @@ import { strangerProblem } from './heroops.js';
 import { dropWait, dropWaits, dropFound, keepWait, leftWords, readWait, waitTexts } from './wait.js';
 
 const FALLBACK = 'own-draft'; // недописанное в миг закрытия: в базу уже не успеть, в localStorage – сразу
+const HUGE = 3000; // строк ленты: у живых историй – сотни
 const desktop = () => !!window.matchMedia && matchMedia('(hover: hover) and (pointer: fine)').matches;
 export { dropWaits };
 // Откуда вернулись: из переписки или с карты – { row, picks } (место в истории и открытые кнопки)
@@ -51,19 +54,23 @@ export async function openWrite(root, store, id) {
 
   // ---------- Каркас ----------
   const title = h('b', {}), st = h('span', { class: 'st' }), undoB = iconBtn('undo', T.undo, () => undo());
-  const bar = h('header', { class: 'o-bar' }, iconBtn('back', T.toMine, () => leave()), h('div', { class: 'o-ttl' }, title, st), undoB, iconBtn('dots', T.more, () => menu()));
+  const bar = h('header', { class: 'o-bar' }, iconBtn('back', T.toMine, () => leave()), h('div', { class: 'o-ttl', onclick: (e) => { if (saved.bad && st.contains(e.target)) failSheet(); else chatSheet(); } }, h('button', { type: 'button', class: 'o-tt', 'aria-haspopup': 'dialog' }, title), st), undoB, iconBtn('dots', T.more, () => menu()));
   const pathsB = h('button', { type: 'button', class: 'o-ways', onclick: () => { settle(); go('#own/p/' + id); } }, ic('fork', 21), T.paths);
   const modes = h('nav', { class: 'o-modes' }, h('div', { class: 'o-seg', role: 'group' }, h('button', { type: 'button', onclick: () => toRead() }, T.read), h('button', { type: 'button', class: 'on ed', 'aria-pressed': 'true' }, T.edit)), pathsB);
-  const net = h('div', {}), pathbar = h('div', {});
-  const box = h('div', { class: 'o-in0' }), feedEl = h('main', { class: 'o-feed', onclick: (e) => { if (!e.target.closest('button, textarea, .o-pick, .o-fin')) tapAway(); } }, box);
+  const net = h('div', {}), tipB = h('div', {}), pathbar = h('div', {});
+  const chatB = h('button', { type: 'button', class: 'o-chat1', onclick: () => chatSheet() }); // чат – первой строкой, над сообщениями
+  const box = h('div', { class: 'o-in0' }), feedEl = h('main', { class: 'o-feed', onclick: (e) => { if (!e.target.closest('button, textarea, .o-pick, .o-fin')) tapAway(); } }, chatB, box);
   const who = h('div', { class: 'o-who', role: 'group', 'aria-label': T.who });
   const msg = h('textarea', { rows: '1', enterkeyhint: 'send', maxlength: '4000', autocomplete: 'off' });
   const plusB = iconBtn('plus', T.add, () => togglePanel(), '', 26), sendB = h('button', { type: 'button', class: 'o-send', 'aria-label': T.send, onclick: () => send() }, ic('send', 21));
   const inp = h('div', { class: 'o-inp' }, plusB, msg, sendB), comp = h('div', {}, who, inp), acts = h('div', { class: 'o-hide' });
   const foot = h('div', { class: 'o-foot' }, comp, acts), panel = h('div', { class: 'o-panel o-hide', role: 'group' });
-  const bgEl = h('div', { class: 'o-bgl', 'aria-hidden': 'true' }), me = screen(root, bgEl, bar, modes, net, pathbar, feedEl, foot, panel);
+  const bgEl = h('div', { class: 'o-bgl', 'aria-hidden': 'true' }), me = screen(root, bgEl, bar, modes, net, tipB, pathbar, feedEl, foot, panel);
+  // картинка из этой истории: только своя, из телефона; нет её – буква
+  const picOf = (name) => { const m = name ? shelf.get(name) : null; return m && m.w ? m.url : ''; };
+  const faceOf = (n) => picOf((E.story.characters[n] || {}).avatar);
   const view = makeFeedView(box, {
-    tap: (rid) => tap(rid), file: (name) => shelf.get(name),
+    tap: (rid) => tap(rid), file: (name) => shelf.get(name), face: faceOf,
     play: async (rid) => {
       const r = rowOf(rid), m = r && r.file ? shelf.get(r.file) : null, url = m ? m.url : r ? shelf.soundUrl(r.sound) : '';
       if (!url || !(await playSound(m ? 'в:' + r.file : 'л:' + rid, url, 3))) toast(T.soundNone);
@@ -102,7 +109,7 @@ export async function openWrite(root, store, id) {
     if (S.who === E.story.me && c && c.stranger && !place().met.includes(p)) S.who = p; // незнакомец пишет первым
     drawFoot(); draftSoon();
   }
-  const ins = makeInsert({ E, S, shelf, mark, feed: () => feed, room, can, setRoom, hero: () => heroSheet(), draft: () => putDraft(),
+  const ins = makeInsert({ E, S, shelf, face: faceOf, mark, feed: () => feed, room, can, setRoom, hero: () => heroSheet(), draft: () => putDraft(),
     put: (node, { chat: own = true } = {}) => add((at) => E.insert(node, at, own ? (node.t === 'msg' ? chat() : null) : null)),
     change: (row, x) => { S.sel = null; if (act(() => E.change(row, x, mark()))) draw(row.id); else draw('keep'); },
     call: (node) => { const r = act(() => E.call(node, mark(), [T.callYes, T.callNo])); if (!r) return; if (!r.pick) { S.fresh = `i:${r.at.scene}:${r.at.i}`; draw(S.fresh); return; } S.picks[r.at.scene] = 0; S.mark = wayEnd(r.at.scene, 0); S.room = null; draw('p:' + r.at.scene, true); },
@@ -122,7 +129,6 @@ export async function openWrite(root, store, id) {
     else if (saved.busy) set('', '', T.saving);
     else set('', 'ok', saved.now && Date.now() - saved.at < 60000 ? T.savedNow : T.savedAt(hhmm(saved.at)));
   }
-  st.addEventListener('click', () => { if (saved.bad) failSheet(); });
   let turn = 0, rev = rec.base;
   async function save() {
     const n = ++turn, text = E.text;
@@ -139,11 +145,21 @@ export async function openWrite(root, store, id) {
     if (r.ok) { dropWait(id, store.tab); if (wait) dropFound(wait); tidy(); }
     if (r.ok) { saved.at = r.at || Date.now(); saved.now = true; }
     if (closed) return r;
+    if (r.ok) tipIcon();
     showSaved();
     window.onbeforeunload = saved.bad ? (e) => { e.preventDefault(); e.returnValue = ''; } : null;
     if (!r.ok && !was) failSheet();
     if (r.ok && was) toast(T.savedAgain);
     return r;
+  }
+  // Айфон, приложение открыто не с иконки: после первых сообщений – один раз и без шторки, курсор остаётся в поле
+  function tipIcon() {
+    if (tipB.firstChild || !mayWipe() || storyInfo(E.text, E.parsed()).msgs < 3 || !askOnce()) return;
+    const drop = () => { tipB.replaceChildren(); };
+    tipB.replaceChildren(h('div', { class: 'o-stripe o-tip', role: 'status' }, ic('home'), h('span', { class: 'm' }, T.iconAsk), h('button', { type: 'button', class: 'o-lk', onclick: async () => {
+      const n = (await store.list().catch(() => [])).filter((x) => x.kind === 'own').length;
+      if (alive(me) && !hasSheet()) { drop(); msg.blur(); sheet(T.iconTitle, iconParts(store, n)); } // без клавиатуры видны все три шага
+    } }, T.iconHow), iconBtn('x', T.iconLater, drop)));
   }
   const tick = setInterval(showSaved, 15000);
   // Лишние фото и звуки – один раз за открытие и только когда текст с экрана уже в базе. past – все тексты с открытия:
@@ -251,6 +267,8 @@ export async function openWrite(root, store, id) {
     const f0 = feedEl.getBoundingClientRect();
     const held = how === 'keep' ? [...box.children].filter((x) => { const r = x.getBoundingClientRect(); return r.bottom > f0.top && r.top < f0.bottom; }).map((el) => ({ el, y: el.getBoundingClientRect().top })) : [];
     feed = buildFeed(E.story, S.picks);
+    const huge = feed.rows.length > HUGE;
+    box.classList.toggle('huge', huge);
     if (S.mark) {
       S.mark = goodMark(E.story, feed, S.mark);
       if (S.mark && S.mark.scene === feed.tail.scene && S.mark.after >= feed.tail.after) S.mark = null;
@@ -259,7 +277,10 @@ export async function openWrite(root, store, id) {
     const empty = !feed.rows.some((r) => r.t !== 'item' || r.look !== 'pill'), hint = rec.hint || {};
     view.draw(feed, E.story, S, empty ? [hint.odd ? `${T.hintFirst} Например: «${hint.odd}»` : T.hintFirst, ...(hint.odd ? [] : [T.hintSample]), ...(hint.ban ? [T.hintBan(hint.ban)] : [])] : null);
     S.fresh = null;
-    if (how === 'end') feedEl.scrollTop = feedEl.scrollHeight;
+    if (how === 'end') {
+      feedEl.scrollTop = feedEl.scrollHeight;
+      if (huge) requestAnimationFrame(() => { if (!closed) { feedEl.scrollTop = feedEl.scrollHeight; measure(); } }); // высота строк у низа стала настоящей
+    }
     else if (how === 'keep') { const a = held.find((x) => x.el.isConnected); if (a) feedEl.scrollTop += a.el.getBoundingClientRect().top - a.y; }
     else { const el = view.el(how); if (el && top) feedEl.scrollTop += el.getBoundingClientRect().top - feedEl.getBoundingClientRect().top - 8; else showEl(el); }
     measure();
@@ -271,6 +292,7 @@ export async function openWrite(root, store, id) {
   const kb = () => (document.activeElement === msg || (!!view.ed && document.activeElement === view.ed)) && !kbDown;
   function drawHead() {
     title.textContent = E.story.title || NO_TITLE;
+    drawChat();
     undoB.disabled = !E.canUndo;
     showSaved();
     modes.classList.toggle('off', S.panel || (kb() && !desktop()));
@@ -289,8 +311,21 @@ export async function openWrite(root, store, id) {
       h('button', { type: 'button', onclick: () => { settle(); draw(pid, true); } }, T.toPick), h('button', { type: 'button', class: 'oth', onclick: () => openWay(rowOf(pid), next) }, T.way(next + 1))));
   }
 
+  // Чат этой истории: на двоих картинка – у второго героя, в группе – своя
+  const second = () => (E.story.isGroup ? '' : E.story.others[0] || '');
+  const chatAva = (cls = '') => { const st = E.story, n = second(); return n ? ava(n, colorOf(st, n), cls, faceOf(n)) : ava(st.chatTitle || '?', '#5c6bc0', cls, picOf(st.chatAvatar)); };
+  const inChat = () => E.story.charOrder.filter((n) => !E.story.isGroup || !E.story.characters[n].outside);
+  function drawChat() {
+    const st = E.story, n = second(), k = JSON.stringify([st.chatTitle, st.isGroup, n, n && colorOf(st, n), n ? faceOf(n) : picOf(st.chatAvatar), inChat().length]);
+    if (chatB.dataset.k === k) return;
+    chatB.dataset.k = k;
+    chatB.setAttribute('aria-label', `${T.chatTitle}: ${st.chatTitle}`);
+    chatB.replaceChildren(chatAva(), h('span', { class: 'm' }, h('b', {}, st.chatTitle), h('small', {}, T.chatKind(st.isGroup, inChat().length))), ic('edit', 20));
+  }
+
   // ---------- Низ: кто пишет ----------
-  const chips = (cur, fn, list = E.story.charOrder) => list.map((n) => { const c = colorOf(E.story, n); return h('button', { type: 'button', class: 'o-chip' + (n === cur ? ' on' : ''), style: `--hc:${c}`, 'aria-pressed': String(n === cur), onclick: () => fn(n) }, ava(n, c), h('span', { class: 't' }, n)); });
+  // у каждого имени – «⋯»: имя, картинка и цвет героя
+  const chips = (cur, fn, list = E.story.charOrder) => list.map((n) => { const c = colorOf(E.story, n), on = n === cur ? ' on' : ''; return h('span', { class: 'o-chw' + on, style: `--hc:${c}` }, h('button', { type: 'button', class: 'o-chip' + on, 'aria-pressed': String(n === cur), onclick: () => fn(n) }, ava(n, c, '', faceOf(n)), h('span', { class: 't' }, n)), h('button', { type: 'button', class: 'o-chd', 'aria-label': T.heroMore(n), onclick: () => heroEdit(n) }, ic('dots', 19))); });
   const showChip = (row) => { const on = row.querySelector('.on'); if (on) { const a = on.getBoundingClientRect(), b = row.getBoundingClientRect(); if (a.right > b.right - 8) row.scrollLeft += a.right - b.right + 12; else if (a.left < b.left) row.scrollLeft += a.left - b.left - 8; } };
   function drawFoot() {
     const mode = S.move ? 'move' : S.sel ? 'sel' : 'write';
@@ -300,7 +335,7 @@ export async function openWrite(root, store, id) {
       if (S.room && !E.story.charOrder.includes(S.room)) S.room = null;
       const here = inRoom(), r = room(), part = E.story.isGroup || !!r;
       if (!here.includes(S.who)) S.who = r && here.includes(r) ? r : E.story.me;
-      const k = JSON.stringify([S.who, part && r, part, here.map((n) => [n, colorOf(E.story, n)])]);
+      const k = JSON.stringify([S.who, part && r, part, here.map((n) => [n, colorOf(E.story, n), faceOf(n)])]);
       if (who.dataset.k !== k) {
         who.dataset.k = k;
         const x = who.scrollLeft;
@@ -518,12 +553,20 @@ export async function openWrite(root, store, id) {
   function optSheet(scene, n, typed = null) {
     settle(); draw('keep');
     const r = rowOf('p:' + scene), node = innerNode(E.story.scenes[scene].items[r.i]), o = node.options[n], fresh = r.options[n].fresh;
-    const own = o.msgs && o.msgs.length ? o.msgs[0].text : '';
+    const own = o.msgs && o.msgs.length ? o.msgs[0].text : '', more = o.msgs ? o.msgs.length - 1 : 0, hero = E.story.me;
     const w = field(T.optWords, { value: typed ? typed.label : fresh ? '' : o.label + (o.desc ? ` (${o.desc})` : ''), enterkeyhint: 'done', maxlength: '120' });
-    const s2 = field(T.optSays(E.story.me), { value: typed ? typed.says : own, placeholder: T.optSame, rows: '1', enterkeyhint: 'done', maxlength: '4000' }, 'textarea');
+    const s2 = field(T.optSays(hero), { value: typed ? typed.says : own, placeholder: T.optSame, rows: '1', enterkeyhint: 'done', maxlength: '4000' }, 'textarea');
+    // поле одно: что уйдёт в чат – тихой строкой, второе поле открывают, когда нужны другие слова
+    let two = !!typed && (typed.open || clean(typed.says) !== own);
+    const quiet = h('div', { class: 'o-says' }, h('p', { class: 'o-note' }, own ? T.optGoes(own, more) : o.msgs && !o.msgs.length && !fresh ? T.optNone : T.optSameAs(hero)),
+      h('button', { type: 'button', class: 'o-lk', onclick: () => { two = true; paintTwo(); keep(); focus(s2.input); tall(); } }, own ? T.change : T.optOther));
+    const paintTwo = () => { s2.el.classList.toggle('o-hide', !two); quiet.classList.toggle('o-hide', two); };
+    const tall = () => { s2.input.style.height = 'auto'; s2.input.style.height = s2.input.scrollHeight + 2 + 'px'; };
+    const keep = () => { if (S.opt) { Object.assign(S.opt, { label: w.input.value, says: s2.input.value, open: two, typed: true }); draftSoon(); } };
+    paintTwo();
     let drop = false;
     const tr = r.call ? null : trustPart(scene, r, n);
-    const s = sheet(T.optTitle(n + 1), [w.el, s2.el, ...(tr ? tr.els : []), btn(T.done, 'pri', () => s.close()), btn(T.optDrop, 'txt rd', () => { drop = true; s.close(); dropWay(scene, n); })], {
+    const s = sheet(T.optTitle(n + 1), [w.el, quiet, s2.el, ...(tr ? tr.els : []), btn(T.done, 'pri', () => s.close()), btn(T.optDrop, 'txt rd', () => { drop = true; s.close(); dropWay(scene, n); })], {
       onClose: () => {
         S.opt = null; draftSoon();
         if (drop) return;
@@ -533,10 +576,11 @@ export async function openWrite(root, store, id) {
         draw('keep');
       },
     });
-    S.opt = { scene, n, was: o.label, label: w.input.value, says: s2.input.value, typed: !!typed };
-    for (const x of [w.input, s2.input]) x.addEventListener('input', () => { if (S.opt) { Object.assign(S.opt, { label: w.input.value, says: s2.input.value, typed: true }); draftSoon(); } });
-    for (const x of [w.input, s2.input]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (x === w.input && !clean(s2.input.value)) focus(s2.input); else s.close(); } });
-    s2.input.addEventListener('input', () => { s2.input.style.height = 'auto'; s2.input.style.height = s2.input.scrollHeight + 2 + 'px'; });
+    S.opt = { scene, n, was: o.label, label: w.input.value, says: s2.input.value, open: two, typed: !!typed };
+    for (const x of [w.input, s2.input]) x.addEventListener('input', keep);
+    for (const x of [w.input, s2.input]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (x === w.input && two && !clean(s2.input.value)) focus(s2.input); else s.close(); } });
+    s2.input.addEventListener('input', tall);
+    if (two) tall();
     if (fresh) focus(w.input);
   }
   // «Открывается не всем» и «Меняет доверие» в шторке кнопки → { els, get() → { lock, gives } }
@@ -624,9 +668,9 @@ export async function openWrite(root, store, id) {
       h('h3', {}, T.gStory), h('div', { class: 'o-kinds' }, k('clock', T.gTime, () => timeSheet()), k('text', T.gAuthor, () => authorSheet()), E.story.isGroup ? k('exit', T.gInOut, () => inOutSheet()) : null, E.story.isGroup ? k(out ? 'group' : 'gone', out ? T.gIn : T.gOut, shut(() => ins.inOut(!out))) : null,
         E.canEnd(at) ? k('flag', T.gEnd, () => { S.panel = false; drawPanel(); const m = mark(); if (act(() => E.end(m.scene, T.endName, m))) { draw('end'); } }) : null));
   }
-  function form(titleText, body, ok, fn) {
+  function form(titleText, body, ok, fn, onClose = null) {
     const f = () => { const r = fn(); if (r !== false) s.close(); };
-    const s = sheet(titleText, [...body, btn(ok, 'pri', f)]);
+    const s = sheet(titleText, [...body, btn(ok, 'pri', f)], { onClose });
     for (const x of s.panel.querySelectorAll('input')) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); f(); } });
     return s;
   }
@@ -658,7 +702,7 @@ export async function openWrite(root, store, id) {
   }
 
   // ---------- Герои ----------
-  function heroSheet() {
+  function heroSheet(then = null) {
     if (S.panel) { S.panel = false; drawPanel(); }
     const f = field(T.heroName, { placeholder: T.heroHint, maxlength: '30', enterkeyhint: 'done' }), warn = h('p', { class: 'o-warnline' });
     form(T.heroNew, [f.el, warn], T.heroAdd, () => {
@@ -668,35 +712,72 @@ export async function openWrite(root, store, id) {
       if (!r.ok) { warn.textContent = r.code === 'people' ? T.heroFull : whyNot(r.code); return false; }
       hideToast(); save(); S.who = n; draw('keep');
       return true;
-    });
+    }, then && (() => setTimeout(() => { if (alive(me)) then(); }, 0)));
     focus(f.input);
   }
-  function heroesSheet() {
-    const f = field(T.storyName, { value: E.story.title === NO_TITLE ? '' : E.story.title, placeholder: NO_TITLE, maxlength: '80' });
-    const c = E.story.isGroup ? field(T.chatName, { value: E.story.chatTitle, maxlength: '60' }) : null;
-    const put = () => { const t = clean(f.input.value) || NO_TITLE; if (t !== E.story.title) act(() => E.title(t, mark())); if (c && clean(c.input.value) && clean(c.input.value) !== E.story.chatTitle) act(() => E.chat(c.input.value, mark())); draw('keep'); };
-    const s = sheet(T.heroesTitle, [f.el, c ? c.el : '', h('p', { class: 'o-grp' }, T.heroes),
-      ...E.story.charOrder.map((n) => h('button', { type: 'button', class: 'o-li', onclick: () => { s.close(); renameSheet(n); } }, ava(n, colorOf(E.story, n)), h('span', { class: 'm' }, h('b', {}, n), n === E.story.me ? h('small', {}, T.main) : null), ic('edit', 20))),
-      btn(T.done, 'pri', () => s.close()), btn(T.heroNew, 'txt', () => { s.close(); heroSheet(); }, 'plus')].filter(Boolean), { onClose: put });
+  // Картинка героя или чата в шторке: кружок и кнопки. draw_() – кружок, has() – своя картинка есть, put(имя файла или '')
+  function facePart(label, draw_, has, put, sheetOpen) {
+    const pic = h('div', { class: 'o-face', role: 'group', 'aria-label': label }), say = h('p', { class: 'o-warnline', role: 'status' });
+    const small = (words, fn) => h('button', { type: 'button', class: 'o-small', onclick: fn }, words);
+    const set = (name) => { if (put(name)) { paint(); draw('keep'); } };
+    const paint = () => pic.replaceChildren(draw_(), h('div', { class: 'bs' }, small(T.faceSet, () => ins.face(set, (x) => { say.textContent = x; }, sheetOpen)), has() ? small(T.faceDrop, () => set('')) : null));
+    paint();
+    return { els: [pic, say], paint };
   }
-  function renameSheet(n) {
-    const f = field(T.heroName, { value: n, maxlength: '30', enterkeyhint: 'done' }), warn = h('p', { class: 'o-warnline' });
-    const rename = (to, words) => { if (!act(() => E.renameHero(n, to, words, mark()))) return; if (S.who === n) S.who = to; draw('keep'); };
-    let odd = !!E.story.characters[n].stranger;
-    const alien = n === E.story.me ? null : toggle(T.stranger, T.strangerText(E.story.me), odd, (v) => { const why = v ? strangerProblem(E.story, n, buildFeed(E.story, S.picks).rows) : ''; warn.textContent = why ? T.strangerNo[why] : ''; if (why) return false; odd = v; return true; });
-    const s = form(T.heroEdit, [f.el, alien ? alien.el : '', warn].filter(Boolean), T.done, () => {
-      const to = clean(f.input.value);
-      if (alien && odd !== !!E.story.characters[n].stranger && !E.heroProblem(to, n)) { if (!act(() => E.stranger(n, odd, mark()))) return false; draw('keep'); }
-      if (to === n) return true;
-      const bad = E.heroProblem(to, n);
-      if (bad) { warn.textContent = T.nameBad[bad]; return false; }
-      const k = E.nameIn(n);
-      if (!k) { rename(to, false); return true; }
-      setTimeout(() => { const q = sheet(T.renameAsk(k), [btn(T.renameYes, 'pri', () => { q.close(); rename(to, true); }), btn(T.renameNo, '', () => { q.close(); rename(to, false); })]); }, 0);
-      return true;
-    });
-    if (!E.heroUsed(n) && E.story.charOrder.length > 2) s.panel.append(btn(T.heroDrop, 'txt', () => { s.close(); if (act(() => E.dropHero(n, mark()))) { draw('keep'); toast(T.heroDropped, { label: T.giveBack, act: undo, keep: true }); } }));
-    focus(f.input);
+  // Настройка чата: картинка, название, кто в нём; сюда же – нажатием на шапку
+  function chatSheet() {
+    if (hasSheet()) return;
+    settle(); msg.blur(); draw('keep');
+    const st = E.story, n2 = second(), named = E.chatNamed, group = st.isGroup;
+    const c = field(T.chatName, { value: group || named ? st.chatTitle : '', placeholder: n2 || st.chatTitle, maxlength: '60', enterkeyhint: 'done' });
+    const f = field(T.storyName, { value: st.title === NO_TITLE ? '' : st.title, placeholder: NO_TITLE, maxlength: '80', enterkeyhint: 'done' });
+    const face = facePart(T.chatFace, () => chatAva('big'), () => !!(n2 ? faceOf(n2) : picOf(E.story.chatAvatar)), (name) => act(() => (n2 ? E.look(n2, { avatar: name }, mark()) : E.chatFace(name, mark()))), () => s.open);
+    const put = () => {
+      const v = clean(c.input.value), t = clean(f.input.value) || NO_TITLE;
+      if (v ? v !== E.story.chatTitle : named && !group) act(() => E.chat(v, mark()));
+      if (t !== E.story.title) act(() => E.title(t, mark()));
+      draw('keep');
+    };
+    const then = (fn) => () => { s.close(); fn(); };
+    const s = sheet(T.chatTitle, [...face.els, c.el, named || group || !n2 ? '' : note(T.chatFollows(n2)), h('p', { class: 'o-grp' }, `${T.heroes}: ${T.chatKind(group, inChat().length).toLowerCase()}`),
+      ...st.charOrder.map((n) => h('button', { type: 'button', class: 'o-li', onclick: then(() => heroEdit(n, chatSheet)) }, ava(n, colorOf(st, n), '', faceOf(n)), h('span', { class: 'm' }, h('b', {}, n), n === st.me ? h('small', {}, T.main) : st.characters[n].stranger ? h('small', {}, T.stranger) : null), ic('edit', 20))),
+      btn(T.heroNew, 'txt', then(() => heroSheet(chatSheet)), 'plus'), f.el, btn(T.done, 'pri', () => s.close())].filter(Boolean), { onClose: put });
+    for (const x of [c, f]) x.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); x.input.blur(); } });
+  }
+  // Герой: картинка, имя, цвет. Закрыли – записали; then – что открыть потом (список, из которого пришли)
+  function heroEdit(n, then = null) {
+    if (hasSheet()) return;
+    if (S.panel) { S.panel = false; drawPanel(); }
+    if (S.edit) { commit(); S.edit = null; draw('keep'); }
+    const typing = document.activeElement === msg && !then;
+    msg.blur();
+    const st = E.story, f = field(T.heroName, { value: n, maxlength: '30', enterkeyhint: 'done' }), warn = h('p', { class: 'o-warnline', role: 'status' });
+    const face = facePart(n, () => ava(n, colorOf(E.story, n), 'big', faceOf(n)), () => !!faceOf(n), (name) => act(() => E.look(n, { avatar: name }, mark())), () => s.open);
+    const dots = h('div', { class: 'o-dots', role: 'group', 'aria-label': T.heroColor });
+    const paintDots = () => dots.replaceChildren(...COLOR_NAMES.map((x) => { const on = colorHex(x) === colorOf(E.story, n); return h('button', { type: 'button', class: on ? 'on' : '', style: `--hc:${colorHex(x)}`, 'aria-label': x, 'aria-pressed': String(on), onclick: () => { if (!on && act(() => E.look(n, { color: x }, mark()))) { paintDots(); face.paint(); draw('keep'); } } }, on ? ic('ok', 21) : null); }));
+    paintDots();
+    let odd = !!st.characters[n].stranger, over = false;
+    const alien = n === st.me ? null : toggle(T.stranger, T.strangerText(st.me), odd, (v) => { const why = v ? strangerProblem(E.story, n, buildFeed(E.story, S.picks).rows) : ''; warn.textContent = why ? T.strangerNo[why] : ''; if (why) return false; odd = v; return true; });
+    const rename = (to, words) => { if (!act(() => E.renameHero(n, to, words, mark()))) return; if (S.who === n) S.who = to; if (S.room === n) S.room = to; draw('keep'); };
+    const after = () => { if (then && alive(me)) then(); };
+    const put = () => {
+      if (over) return;
+      const to = clean(f.input.value), named = !E.heroProblem(to, n);
+      if (alien && odd !== !!E.story.characters[n].stranger) { act(() => E.stranger(n, odd, mark())); draw('keep'); }
+      const k = named && to !== n ? E.nameIn(n) : 0;
+      if (named && to !== n && !k) rename(to, false);
+      if (!k && typing) focus(msg);
+      setTimeout(() => {
+        if (!alive(me)) return;
+        if (!k) { after(); return; }
+        const q = sheet(T.renameAsk(k), [btn(T.renameYes, 'pri', () => { rename(to, true); q.close(); }), btn(T.renameNo, '', () => { rename(to, false); q.close(); })], { onClose: () => setTimeout(after, 0) });
+      }, 0);
+    };
+    // «Готово» с плохим именем – говорим, что не так, и не закрываем
+    const ok = () => { const to = clean(f.input.value), bad = to === n ? '' : E.heroProblem(to, n); if (bad) { warn.textContent = T.nameBad[bad]; return; } s.close(); };
+    const s = sheet(T.heroTitle(n), [...face.els, f.el, h('p', { class: 'o-grp' }, T.heroColor), dots, alien ? alien.el : '', warn, btn(T.done, 'pri', ok)].filter(Boolean), { onClose: put });
+    f.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+    if (!E.heroUsed(n) && E.story.charOrder.length > 2) s.panel.append(btn(T.heroDrop, 'txt', () => { over = true; s.close(); if (act(() => E.dropHero(n, mark()))) { draw('keep'); toast(T.heroDropped, { label: T.giveBack, act: undo, keep: true }); } else setTimeout(after, 0); }));
   }
 
   // ---------- Меню истории ----------
@@ -710,7 +791,7 @@ export async function openWrite(root, store, id) {
       li('warn', T.check, T.checkText, then(async () => { await save(); go('#own/c/' + id); })),
       li('clock', T.versTitle, T.menuVers, then(async () => { await save(); go('#own/v/' + id); })),
       li('save', T.menuCopy, m ? T.menuCopyAt(agoAt(m.at)) : T.menuCopyNo, then(() => copy())),
-      li('one', T.heroesTitle, '', then(() => heroesSheet())),
+      li('one', T.chatTitle, '', then(() => chatSheet())),
       E.canRedo ? li('redo', T.redo, '', then(redo)) : '',
       li('trash', T.menuDel, '', then(() => askThen(T.deleteAsk(E.story.title || NO_TITLE), T.deleteText, T.deleteYes, async () => {
         const r = await store.remove(id);
@@ -723,8 +804,8 @@ export async function openWrite(root, store, id) {
   }
   async function copy() {
     await save();
-    const ok = await saveCopy(await store.copyOut(id));
-    if (ok) await store.copied(id).catch(() => {});
+    const f = await store.copyOut(id), ok = await saveCopy(f);
+    if (ok && !f.shut.length) await store.copied(id).catch(() => {});
     return ok;
   }
 
@@ -752,10 +833,9 @@ export async function openWrite(root, store, id) {
     settle();
     if (saved.bad) { failSheet(); return; }
     putDraft();
-    const icon = !!navigator.standalone || (!!window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-    const due = await store.copyDue(id, icon).catch(() => null);
+    const due = await store.copyDue(id, !mayWipe()).catch(() => null);
     if (!due || !alive(me)) { back('#own'); return; }
-    const s = sheet(T.keepTitle, [note(icon ? T.keepIcon : T.keepText), note(due.at ? T.keepLast(agoAt(due.at), due.more) : T.keepNever),
+    const s = sheet(T.keepTitle, [note(mayWipe() ? T.keepText : T.keepIcon), note(due.at ? T.keepLast(agoAt(due.at), due.more) : T.keepNever),
       btn(T.menuCopy, 'pri', async () => { s.close(); await copy(); back('#own'); }), btn(T.later, 'txt', () => { s.close(); back('#own'); })]);
   }
 
@@ -788,7 +868,7 @@ export async function openWrite(root, store, id) {
   takeFocus(msg);
   if (jump && jump.sel && rowOf(jump.sel)) tap(jump.sel);
   // набирали слова кнопки – шторка снова открыта с ними
-  if (left.opt && !jump && typeof left.opt.label === 'string' && typeof left.opt.says === 'string') { const x = left.opt, r = rowOf('p:' + x.scene); if (r && !r.locked && r.options[x.n] && r.options[x.n].label === x.was) setTimeout(() => { if (alive(me) && !hasSheet()) optSheet(x.scene, x.n, { label: x.label.slice(0, 120), says: x.says.slice(0, 4000) }); }, 0); }
+  if (left.opt && !jump && typeof left.opt.label === 'string' && typeof left.opt.says === 'string') { const x = left.opt, r = rowOf('p:' + x.scene); if (r && !r.locked && r.options[x.n] && r.options[x.n].label === x.was) setTimeout(() => { if (alive(me) && !hasSheet()) optSheet(x.scene, x.n, { label: x.label.slice(0, 120), says: x.says.slice(0, 4000), open: !!x.open }); }, 0); }
   if (jump && jump.pen !== undefined && rowOf(jump.top)) { const r = rowOf(jump.top); setTimeout(() => { if (alive(me)) optSheet(r.scene, jump.pen); }, 0); }
   if (jump && jump.row) { const el = view.el(jump.row); if (el) { feedEl.scrollTop += el.getBoundingClientRect().bottom - feedEl.getBoundingClientRect().bottom + 12; measure(); } } else if (jump && jump.top === 'first') { feedEl.scrollTop = 0; measure(); } else if (jump && jump.top) draw(jump.top, true);
   else if (S.mark) showMark();

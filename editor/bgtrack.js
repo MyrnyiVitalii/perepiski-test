@@ -13,6 +13,7 @@ import { rowOps, placeOk, wrapLike } from './shared/rowacts.js';
 import { isFace } from './shared/mediause.js';
 
 const WIDE = 120, SLIM = 84, NARROW_HOST = 700, THIN = 62; // уже THIN – кусок узкий: имя вдоль, картинка – в окошке рядом
+const MAX_BLOCKS = 4000; // столько кусков у живой истории не бывает: дальше не рисуем, иначе страница встанет
 const short = (f) => named(f) || String(f || '').replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
 
 // tree – дерево (tree.js), m: { url(файл), edit – io правок или null, moveRow(откуда, куда) }
@@ -35,7 +36,7 @@ export function bgTrack(tree, m) {
   function built() {
     setW();
     const { L, story } = tree.get();
-    blocks = bgBlocks(L, bgFlow(story), story).blocks;
+    blocks = bgBlocks(L, bgFlow(story), story).blocks.slice(0, MAX_BLOCKS);
     const old = new Map(els.map((x) => [x.sig, x.el])), next = [];
     for (const b of blocks) {
       const cond = b.starts.length && b.starts.every((s) => s.cond) ? condOf(b.starts[0]) : '', sig = [b.file, b.ci, cond, b.id].join('|');

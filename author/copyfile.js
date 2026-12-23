@@ -4,13 +4,15 @@
 // имена – только слова для показа. Здесь ничего не сохраняется: разобрали – отдали, решает человек.
 // Чистый модуль: без страницы.
 import { kindOfBytes, imageHead } from '../editor/shared/mediause.js';
+import { MAX_IF, MAX_IF_ALL, isIf } from '../editor/shared/mapmodel.js';
+import { innerNode } from '../editor/shared/kinds.js';
 import { parseStory2, detectFormat } from '../js/narrative/format.js';
 import { mp4Sound, ownSoundSec } from './soundlen.js';
 import { SOUND_SEC } from './media.js';
 
 export const FILE_VERSION = 1;
 export const MARK = 'Вымышленная история из приложения «Переписки с Ирой».';
-const HOW = 'Открой приложение, нажми «Читать», потом «Открыть историю друга» и выбери этот файл.';
+const how = (url) => `Открой приложение${url ? ' ' + url : ''}, нажми «Читать», потом «Открыть историю друга» и выбери этот файл.`;
 const VER = 'Файл истории, версия ';
 const LIMIT = 'дальше ничего не меняй, иначе файл не откроется';
 // Пределы чужого файла. То, что делает само приложение, в них помещается всегда (тест T37)
@@ -18,8 +20,11 @@ export const MAX_FILE = 60 * 1024 * 1024, WARN_FILE = 15 * 1024 * 1024;
 export const MAX_STORIES = 60, MAX_STORY = 500000, MAX_MEDIA = 200, MAX_ONE = 16 * 1024 * 1024, MAX_MEDIA_NAME = 80, MAX_PIXELS = 20e6;
 export const MAX_LINES = 1500000, MAX_ALL_PIXELS = 520e6, MAX_SOUND = 4 * 1024 * 1024;
 export const MAX_LINE = 6000; // длиннее строка бывает только в нарочно испорченном файле: такая вешает разбор
-const MAX_SCENES = 400, MAX_ITEMS = 20000, MAX_HEROES = 40, MAX_DEEP = 8;
+const OWN_ITEMS = 20000; // своя копия: такие длинные истории раньше писать было можно – открываем, но предупреждаем
+const MAX_SCENES = 400, MAX_ITEMS = 6000, MAX_HEROES = 40, MAX_DEEP = 8;
 const MAX_VARS = 100, MAX_FLAGS = 1000, MAX_PARTS = 300, MAX_SAID = 2500; // числа, флаги; у одной кнопки – условия с переменами и её сообщения
+// Форма истории: в самой большой из серий канала строк «если …» на сцену – 8, на историю – меньше ста, личных чатов – 5
+const MAX_HERO = 80, MAX_WORDS = 200, MAX_WAYS = 100, MAX_WAYS_ALL = 1500, MAX_OPTS_ALL = 3000, MAX_ROOMS = 200, MAX_BACKS = 400, MAX_EVENTS = 500;
 const GAP = /[^\S\n]{100}/; // сто пробелов подряд человек не пишет, а разбор на них медленный
 const ICONS = ['cam', 'key', 'spk', 'mine'];
 
@@ -72,9 +77,9 @@ export function typeOf(buf) {
   return s === 'RIFF' ? 'audio/wav' : s === 'OggS' ? 'audio/ogg' : String.fromCharCode(...b.subarray(4, 8)) === 'ftyp' ? 'audio/mp4' : 'audio/mpeg';
 }
 
-// stories: [{ title, icon, text, media: [{ name, bytes, hash }] }] → { name, text }
-export async function packCopy(stories, at) {
-  const L = [MARK, HOW, '', VER + FILE_VERSION + '; ' + LIMIT, 'Историй: ' + stories.length];
+// stories: [{ title, icon, text, media: [{ name, bytes, hash }] }] → { name, text }; url – адрес приложения для того, кому шлют
+export async function packCopy(stories, at, url = '') {
+  const L = [MARK, how(url), '', VER + FILE_VERSION + '; ' + LIMIT, 'Историй: ' + stories.length];
   for (const [i, s] of stories.entries()) {
     const rows = s.text.split('\n');
     L.push('', `##### История ${i + 1}`, 'Строк: ' + rows.length, 'Значок: ' + (ICONS.includes(s.icon) ? s.icon : 'mine'), 'Отпечаток: ' + await hashOf(s.text), 'Файлов: ' + s.media.length, '#####', ...rows, `##### Конец истории ${i + 1}`);
@@ -155,21 +160,61 @@ export async function unpackCopy(src, { mine = false } = {}) {
   }
 }
 
+// Разобралась, но такой её никто не писал: на тысячах «если …» и стрелок встали бы и дерево, и телефон
+function tooMany(st) {
+  if (st.charOrder.some((n) => n.length > MAX_HERO) || st.chatTitle && st.chatTitle.length > MAX_WORDS) return true;
+  const rooms = new Set(), backs = new Set();
+  let ifs = 0, ways = 0, opts = 0, events = 0;
+  for (const k of st.sceneOrder) {
+    if (k.length > MAX_WORDS) return true;
+    let one = 0, out = 0;
+    for (const n of st.scenes[k].items) {
+      const x = innerNode(n) || n;
+      if (isIf(n)) { one++; if (x.t === 'jump') out++; }
+      if (x.t === 'room') { const t = (x.title || '') + '·' + (x.sub || ''); if (t.length > 2 * MAX_WORDS) return true; rooms.add(t); }
+      if (x.t === 'bg' && x.file) backs.add(x.file);
+      if (x.t === 'removed' || x.t === 'returned') events++;
+      if (x.t === 'choice') opts += x.options.length;
+    }
+    ifs += one; ways += out;
+    if (one > MAX_IF || out > MAX_WAYS) return true;
+  }
+  return ifs > MAX_IF_ALL || ways > MAX_WAYS_ALL || opts > MAX_OPTS_ALL || rooms.size > MAX_ROOMS || backs.size > MAX_BACKS || events > MAX_EVENTS;
+}
+
 // Текст чужой истории: можно ли её открыть → { ok, parsed } или { ok: false, code }: 'long' – строка-чудовище (её даже
-// не разбираем), 'gaps' – сотни пробелов подряд, 'broken' – не разобралась или нарочно огромная внутри
-export function checkText(text) {
+// не разбираем), 'gaps' – сотни пробелов подряд, 'many' – имена, условия или стрелки, каких у живой истории не бывает,
+// 'broken' – не разобралась или нарочно огромная внутри. mine – своя копия: строк до OWN_ITEMS, big – больше обычного.
+// Остальные пределы те же: «свою» копию человек выбирает сам, и прислать её мог кто угодно
+export function checkText(text, { mine = false } = {}) {
   if (text.split('\n').some((l) => l.length > MAX_LINE)) return fail('long');
   if (GAP.test(text)) return fail('gaps');
   if (/[\r\u2028\u2029]/.test(text)) return fail('broken'); // переносы, которых приложение не пишет
   try {
     if (detectFormat(text) !== 2) return fail('broken');
     const p = parseStory2(text), st = p.story;
-    if (p.errors.length || !st.sceneOrder.length || st.sceneOrder.length > MAX_SCENES || st.charOrder.length > MAX_HEROES || st.sceneOrder.reduce((n, k) => n + st.scenes[k].items.length, 0) > MAX_ITEMS) return fail('broken');
+    if (p.errors.length || !st.sceneOrder.length) return fail('broken');
+    if (st.sceneOrder.length > MAX_SCENES || st.charOrder.length > MAX_HEROES || itemsIn(st) > (mine ? OWN_ITEMS : MAX_ITEMS)) return fail('many');
     if (Object.keys(st.vars || {}).length > MAX_VARS || (st.flagList || []).length > MAX_FLAGS || (st.before || []).length > MAX_PARTS) return fail('long');
     const parts = (c) => (c && c.parts ? c.parts.length : 1);
     for (const k of st.sceneOrder) for (const n of st.scenes[k].items) if (n.t === 'choice') for (const o of n.options) if (o.flags.length + o.effects.length + (o.sounds || []).length + parts(o.need) > MAX_PARTS || (o.msgs || []).length > MAX_SAID) return fail('long');
     // «если: если: если: …» тысячу раз подряд
     for (const k of st.sceneOrder) for (const n of st.scenes[k].items) { let x = n, d = 0; while (x && x.t === 'cond') { if (++d > MAX_DEEP) return fail('broken'); x = x.node; } }
-    return { ok: true, parsed: p };
+    return tooMany(st) ? fail('many') : { ok: true, parsed: p, big: itemsIn(st) > MAX_ITEMS };
   } catch (e) { return fail('broken'); }
 }
+const itemsIn = (st) => st.sceneOrder.reduce((n, k) => n + st.scenes[k].items.length, 0);
+
+// Правка своей истории: останется ли файл с ней таким, что откроется, → '' или код отказа. История уже за пределом –
+// слова править и сокращать можно, растить дальше нельзя
+export function pastLimit(was, now) {
+  const c = checkText(now);
+  if (c.ok) return '';
+  if (checkText(was).ok) return c.code;
+  if (c.code !== 'many') return '';
+  const size = (t) => { const st = parseStory2(t).story, all = st.sceneOrder.flatMap((k) => st.scenes[k].items); return [all.length, st.sceneOrder.length, st.charOrder.length, all.reduce((n, x) => n + (x.t === 'choice' ? x.options.length : 0), 0)]; };
+  const a = size(was);
+  return size(now).some((n, i) => n > a[i]) ? c.code : '';
+}
+// Название из шапки – и у текста, который не открылся
+export const titleIn = (text) => { const m = /^[ \t]*Название[ \t]*:[ \t]*(\S.{0,79})/im.exec(text.slice(0, 4000)); return m ? cleanName(m[1]) : ''; };

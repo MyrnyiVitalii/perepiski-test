@@ -82,7 +82,7 @@ export function makeDevice({ engine, win }) {
     if (shut(r.text) > shut(text)) return { ok: false, code: 'allshut', msg: whyNot('allshut') };
     // такой файл потом не открылся бы ни у друга, ни из копии
     const c = checkText(r.text);
-    if (!c.ok && checkText(text).ok) return { ok: false, code: c.code, msg: c.code === 'gaps' ? D.gaps : c.code === 'long' ? D.long : D.cantOpen };
+    if (!c.ok && checkText(text).ok) return { ok: false, code: c.code, msg: c.code === 'gaps' ? D.gaps : c.code === 'many' ? D.many : c.code === 'long' ? D.long : D.cantOpen };
     return r.parsed ? r : Object.assign(r, { parsed: E.parseStory2(r.text) });
   }
 
