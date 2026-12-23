@@ -2,6 +2,8 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <!-- Защита от чужого кода в историях: свои файлы – и только. Поменяли код ниже – поменяйте и sha256 (тест T38 скажет какой) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-JfpOwynpf9lXgaUqn4mArg3BMZN6WUcfi4stUuyVaYU='; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' blob: data:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#17212b">
   <meta name="mobile-web-app-capable" content="yes">
@@ -16,7 +18,7 @@
   <div id="app"><div id="boot" style="position:fixed;inset:0;background:#0e1621;color:#8fa3b8;font:16px -apple-system,Segoe UI,Arial,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center">
     <div style="color:#e8edf2;font-size:20px;font-weight:600">Переписки с Ирой</div>
     <div id="boot-msg">Загрузка…</div>
-    <button id="boot-btn" type="button" onclick="location.reload()" style="display:none;background:#3d7fd8;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:16px">Перезапустить</button>
+    <button id="boot-btn" type="button" style="display:none;background:#3d7fd8;color:#fff;border:0;border-radius:10px;padding:12px 22px;font-size:16px">Перезапустить</button>
   </div></div>
   <script>
     // Экран загрузки вместо белого (08.12.2026): если приложение не запустилось – видно, что случилось, и есть кнопка.
@@ -32,10 +34,11 @@
       setTimeout(function () { show('Долго грузится. Проверьте интернет и нажмите «Перезапустить»'); }, 20000);
       window.addEventListener('error', function (e) { if (document.getElementById('boot')) show('Ошибка запуска: ' + (e.message || 'файл не загрузился')); });
       window.addEventListener('unhandledrejection', function (e) { if (document.getElementById('boot')) show('Ошибка запуска: ' + ((e.reason && e.reason.message) || e.reason)); });
-      window.__bootFail = function () { show('Не загрузился код приложения. Нужен интернет для первого запуска – нажмите «Перезапустить»'); };
+      document.addEventListener('error', function (e) { if (e.target && e.target.tagName === 'SCRIPT') show('Не загрузился код приложения. Нужен интернет для первого запуска – нажмите «Перезапустить»'); }, true);
+      document.getElementById('boot-btn').addEventListener('click', function () { location.reload(); });
     })();
   </script>
-  <script type="module" src="js/app.js" onerror="window.__bootFail && window.__bootFail()"></script>
   <div aria-hidden="true" style="position:fixed;top:env(safe-area-inset-top,0);left:50%;transform:translateX(-50%);z-index:2147483647;background:#e53935;color:#fff;font:700 11px -apple-system,Segoe UI,Arial,sans-serif;letter-spacing:1px;padding:2px 10px;border-radius:0 0 6px 6px;pointer-events:none">ТЕСТ</div>
+  <script type="module" src="js/app.js"></script>
 </body>
 </html>

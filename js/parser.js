@@ -23,6 +23,16 @@ const HEADER_KEYS = {
   'звуки': 'soundSet', // «Звуки: плата» – свой набор звуков сериала (sounds.js → SOUND_SETS)
 };
 
+// Название сцены из строки «== … ==» (уже без пробелов по краям) или null. То же, что /^==\s*(.+?)\s*==$/, но без
+// перебора: на строке из тысяч пробелов то выражение вешало страницу (файл друга, 22.12.2026; тест T36)
+export function sceneTitle(line) {
+  if (line.length < 5 || !line.startsWith('==') || !line.endsWith('==')) return null;
+  const inside = line.slice(2, -2), name = inside.trim();
+  if (name) return /[\n\r\u2028\u2029]/.test(name) ? null : name;
+  const gap = [...inside].filter((c) => !/[\n\r\u2028\u2029]/.test(c)); // одни пробелы: названием был последний из них
+  return gap.length ? gap[gap.length - 1] : null;
+}
+
 // ext – расширение формата 2 (js/narrative/format.js → makeExt(), этап 1 сюжетного движка). Без него (null) и без
 // строки «Формат: 2» в шапке разбор такой же, как раньше, байт в байт (тест T1 в тесты_движка.mjs)
 export function parseStory(text, ext = null) {
@@ -57,13 +67,13 @@ export function parseStory(text, ext = null) {
     if (!line || line.startsWith('//')) continue;
 
     // Новая сцена
-    const sm = line.match(/^==\s*(.+?)\s*==$/);
-    if (sm) {
-      const key = sceneKey(sm[1]);
-      scene = { key, name: sm[1], items: [], line: ln };
-      if (BAD_NAMES.indexOf(key) >= 0) err(ln, `Сцену нельзя назвать «${sm[1]}»: это служебное слово программы`); // строки сцены не попадут в историю
+    const sceneName = sceneTitle(line);
+    if (sceneName !== null) {
+      const key = sceneKey(sceneName);
+      scene = { key, name: sceneName, items: [], line: ln };
+      if (BAD_NAMES.indexOf(key) >= 0) err(ln, `Сцену нельзя назвать «${sceneName}»: это служебное слово программы`); // строки сцены не попадут в историю
       else {
-        if (ownKey(story.scenes, key)) err(ln, `Сцена «${sm[1]}» уже есть выше`);
+        if (ownKey(story.scenes, key)) err(ln, `Сцена «${sceneName}» уже есть выше`);
         story.scenes[key] = scene;
         story.sceneOrder.push(key);
       }
@@ -75,7 +85,7 @@ export function parseStory(text, ext = null) {
     if (mode !== 'scene') {
       // формат 2: «Формат: 2», «Переменные:», «Флаги:», «До серии:»
       if (ext && ext.headerLine(line, ln, story, err)) continue;
-      if (/^персонажи\s*:?\s*$/i.test(line)) { mode = 'chars'; continue; }
+      if (/^персонажи(?:\s*:)?\s*$/i.test(line)) { mode = 'chars'; continue; }
       if (mode === 'chars' && line.startsWith('-')) {
         const parts = line.replace(/^-\s*/, '').split('|').map((p) => p.trim());
         const name = parts.shift();
@@ -122,14 +132,14 @@ export function parseStory(text, ext = null) {
 
     // Кнопка выбора
     if (line.startsWith('?')) {
-      const m = line.slice(1).match(/^\s*(.+?)\s*->\s*(.+)$/);
+      const m = line.slice(1).match(/^\s*(\S(?:.*?\S)??|[^\S\n\r\u2028\u2029](?=[\n\r\u2028\u2029]*->))\s*->\s*(.+)$/);
       if (!m) { err(ln, 'У кнопки выбора нет перехода: нужно «? текст -> сцена»'); continue; }
       let last = scene.items[scene.items.length - 1];
       if (!last || last.t !== 'choice') { last = { t: 'choice', options: [], line: ln }; push(last); }
       if (last.options.length >= 4) err(ln, 'Больше 4 кнопок выбора подряд');
       // «Текст кнопки (пояснение)» – пояснение в скобках показывается мелко под кнопкой
       let label = m[1], desc = '';
-      const pm = label.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
+      const pm = label.match(/^(.*?\S)\s*\(([^()]+)\)\s*$/);
       if (pm && pm[1]) { label = pm[1]; desc = pm[2].trim(); }
       last.options.push({ label, desc, text: label, target: sceneKey(m[2]), trust: [], flags: [], line: ln });
       lastMsg = null;
@@ -155,7 +165,7 @@ export function parseStory(text, ext = null) {
       else if (k === 'пояснение') opt.desc = v;
       else if (k === 'доверие') {
         for (const part of v.split(',')) {
-          const tm = part.trim().match(/^(.+?)\s*([+-]\d+)$/);
+          const tm = part.trim().match(/^(\S(?:.*?\S)??)\s*([+-]\d+)$/);
           if (tm) opt.trust.push({ who: tm[1].trim(), delta: parseInt(tm[2], 10) });
           else err(ln, `Не понял доверие «${part.trim()}» (нужно «Имя +1»)`);
         }
@@ -220,7 +230,7 @@ export function parseStory(text, ext = null) {
 
   // Серии: «Сериал: Светлый» + «Серия: 2», или название вида «Светлый. Серия 2: Вежливые»
   if (!story.series || !story.episode) {
-    const sm2 = story.title.match(/^(.*?)[\s.,:—-]*серия\s*(\d+)/i);
+    const sm2 = story.title.match(/^((?:.*?[^\s.,:—-])??)[\s.,:—-]*серия\s*(\d+)/i);
     if (sm2 && sm2[1].trim()) {
       story.series = story.series || sm2[1].trim();
       story.episode = story.episode || sm2[2];
@@ -238,7 +248,7 @@ const clamp = (n) => Math.max(0, Math.min(10, n));
 function parseCond(s, ln, err, ext) {
   s = s.trim();
   if (ext) { const c = ext.cond(s, ln, err); if (c) return c; }
-  const tm = s.match(/^доверие\s+(.+?)\s*(>=|<=|>|<|=)\s*(-?\d+)$/i);
+  const tm = s.match(/^доверие\s+(\S(?:.*?\S)??|[^\S\n\r\u2028\u2029](?=[\n\r\u2028\u2029]*[><=]))\s*(>=|<=|>|<|=)\s*(-?\d+)$/i);
   if (tm) return { type: 'trust', who: tm[1].trim(), op: tm[2], value: parseInt(tm[3], 10) };
   const nm = s.match(/^не\s+(\S+)$/i);
   if (nm) return { type: 'flag', name: nm[1], neg: true };
@@ -247,6 +257,8 @@ function parseCond(s, ln, err, ext) {
   return { type: 'flag', name: s, neg: false };
 }
 
+// Выражения ниже записаны так, чтобы строка из тысяч пробелов не вешала страницу (файл друга, тест T40): кусок текста
+// начинается и кончается не пробелом – «\S(?:.*?\S)??», а не «.+?\s*». Разбор тот же, что у прежних выражений
 function parseSceneLine(line, ln, err, ext) {
   // Переход
   let m = line.match(/^->\s*(.+)$/);
@@ -271,7 +283,8 @@ function parseSceneLine(line, ln, err, ext) {
   }
 
   // Команда в квадратных скобках
-  m = line.match(/^\[\s*([^\s\]]+)\s*(.*?)\s*\]$/);
+  // без «]» в конце – не команда: сразу дальше, иначе строка из тысяч «[» вешает страницу (T36)
+  m = line.endsWith(']') && line.match(/^\[\s*([^\s\]]+)\s*((?:\S(?:.*?\S)??)??)\s*\]$/);
   if (m) {
     const cmd = m[1].toLowerCase(), arg = m[2];
     // формат 2: [погиб …], [страх Вики +2], [голосование …] и другие; undefined – команда не из формата 2
@@ -286,14 +299,14 @@ function parseSceneLine(line, ln, err, ext) {
       // [звонок Мама ❤️ · 1986] – входящий звонок сверху экрана, как на iPhone: имя, номер, вибрация.
       // Следующий выбор показывается кнопками звонка: 1-й вариант – зелёная «принять», 2-й – красная «отклонить».
       case 'звонок': {
-        const [name, ...rest] = arg.split(/\s+·\s+/);
+        const [name, ...rest] = arg.split(/\s·\s+/).map((x) => x.trimEnd());
         return { t: 'call', name: name || '', number: rest.join(' · '), line: ln };
       }
       // [голос 🚪 За дверью · голос мамы | файл.mp3 | Текст] – голос, который герои СЛЫШАТ (не сообщение):
       // чёрное облако посередине, текст проявляется по буквам. Звука нет (решение 01.12.2026: голоса Ира озвучивает сама);
       // файл в строке можно написать, но он не играет.
       case 'голос': {
-        const parts = arg.split(/\s+\|\s+/);
+        const parts = arg.split(/\s\|\s+/).map((x) => x.trimEnd());
         if (parts.length < 2) { err(ln, 'Голос: нужно «[голос Где · чей | файл.mp3 | текст]» или «[голос Где | текст]»'); return null; }
         const label = parts.shift();
         const file = /\.(mp3|ogg|wav|m4a)$/i.test(parts[0]) && parts.length > 1 ? parts.shift() : '';
@@ -303,7 +316,7 @@ function parseSceneLine(line, ln, err, ext) {
       case 'звук': return { t: 'sound', name: arg.toLowerCase(), line: ln };
       case 'эффект': return { t: 'effect', name: arg.toLowerCase(), line: ln };
       case 'доверие': {
-        const tm = arg.match(/^(.+?)\s*([+-]\d+)$/);
+        const tm = arg.match(/^(\S(?:.*?\S)??)\s*([+-]\d+)$/);
         if (!tm) { err(ln, 'Нужно «[доверие Имя +1]»'); return null; }
         return { t: 'trust', who: tm[1].trim(), delta: parseInt(tm[2], 10), line: ln };
       }
@@ -337,7 +350,7 @@ function parseSceneLine(line, ln, err, ext) {
       }
       case 'реакция': {
         // [реакция Аня 😱] – последний «кусок» строки это эмодзи, перед ним имя
-        const rm = arg.match(/^(.+?)\s+(\S+)$/u);
+        const rm = arg.match(/^(\S(?:.*?\S)??)\s+(\S+)$/u);
         if (!rm) { err(ln, 'Нужно «[реакция Имя 😱]»'); return null; }
         return { t: 'react', who: rm[1].trim(), emoji: rm[2], line: ln };
       }
@@ -355,29 +368,29 @@ function parseSceneLine(line, ln, err, ext) {
     const msg = { t: 'msg', who, kind: 'text', text: body, file: '', line: ln };
     // Пометки в начале сообщения (можно несколько): [ответ Имя], [переслано Имя], [изменено]
     for (;;) {
-      let pm = body.match(/^\[\s*ответ\s+([^\]]+?)\s*\]\s*/i);
+      let pm = body.match(/^\[\s*ответ\s+([^\]\s](?:[^\]]*[^\]\s])?|\s(?=\]))\s*\]\s*/i);
       if (pm) { msg.replyTo = pm[1]; body = body.slice(pm[0].length); continue; }
-      pm = body.match(/^\[\s*переслано(?:\s+от)?\s+([^\]]+?)\s*\]\s*/i);
+      pm = body.match(/^\[\s*переслано(?:\s+от)?\s+([^\]\s](?:[^\]]*[^\]\s])?|\s(?=\]))\s*\]\s*/i);
       if (pm) { msg.forwarded = pm[1]; body = body.slice(pm[0].length); continue; }
       pm = body.match(/^\[\s*изменено\s*\]\s*/i);
       if (pm) { msg.edited = true; body = body.slice(pm[0].length); continue; }
       // [удалит] или [удалит 3] – сообщение видно N секунд (по умолчанию 2), потом на его месте «Сообщение удалено»
-      pm = body.match(/^\[\s*удалит(?:ь)?(?:\s+через)?(?:\s+(\d+(?:[.,]\d+)?))?\s*(?:с|сек)?\.?\s*\]\s*/i);
+      pm = body.match(/^\[\s*удалит(?:ь)?(?:\s+через)?(?:\s+(\d+(?:[.,]\d+)?))?(?:\s*(?:(?:с|сек)\.?|\.))?\s*\]\s*/i);
       if (pm) { msg.vanish = pm[1] ? parseFloat(pm[1].replace(',', '.')) : 2; body = body.slice(pm[0].length); continue; }
       break;
     }
     msg.text = body;
     // [фото скрыто файл] – размытое фото, открывается нажатием; [фото скрыто! файл] – страшное открытие
-    let bm = body.match(/^\[\s*фото\s+скрыто(!?)\s+([^\]]+?)\s*\]\s*(.*)$/i);
+    let bm = body.match(/^\[\s*фото\s+скрыто(!?)\s+([^\]\s](?:[^\]]*[^\]\s])?|\s(?=\]))\s*\]\s*(.*)$/i);
     if (bm) { msg.kind = 'photo'; msg.hidden = bm[1] ? 'scary' : 'soft'; msg.file = bm[2]; msg.text = bm[3]; return msg; }
-    bm = body.match(/^\[\s*фото\s+([^\]]+?)\s*\]\s*(.*)$/i);
+    bm = body.match(/^\[\s*фото\s+([^\]\s](?:[^\]]*[^\]\s])?|\s(?=\]))\s*\]\s*(.*)$/i);
     if (bm) { msg.kind = 'photo'; msg.file = bm[1]; msg.text = bm[2]; return msg; }
     // [аудио файл.mp3] или [голосовое файл.mp3] – голосовое сообщение (кнопка ▶, полоски, длительность)
-    bm = body.match(/^\[\s*(?:аудио|голосовое)\s+([^\]]+?)\s*\]\s*(.*)$/i);
+    bm = body.match(/^\[\s*(?:аудио|голосовое)\s+([^\]\s](?:[^\]]*[^\]\s])?|\s(?=\]))\s*\]\s*(.*)$/i);
     if (bm) { msg.kind = 'audio'; msg.file = bm[1]; msg.text = bm[2]; return msg; }
-    bm = body.match(/^\[\s*видео\s+([^\]]+?)\s*\]\s*(.*)$/i);
+    bm = body.match(/^\[\s*видео\s+([^\]\s](?:[^\]]*[^\]\s])?|\s(?=\]))\s*\]\s*(.*)$/i);
     if (bm) { msg.kind = 'video'; msg.file = bm[1]; msg.text = bm[2]; return msg; }
-    bm = body.match(/^\[\s*стикер\s+([^\]]+?)\s*\]\s*$/i);
+    bm = body.match(/^\[\s*стикер\s+([^\]\s](?:[^\]]*[^\]\s])?|\s(?=\]))\s*\]\s*$/i);
     if (bm) { msg.kind = 'sticker'; msg.file = bm[1]; msg.text = ''; return msg; }
     if (/^\[\s*удалено\s*\]$/i.test(body)) { msg.kind = 'deleted'; msg.text = ''; return msg; }
     if (!body) { err(ln, `Пустое сообщение у «${who}»`); return null; }

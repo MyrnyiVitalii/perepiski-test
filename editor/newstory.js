@@ -1,0 +1,254 @@
+// Экраны «Новая история» и «Новая серия» (R6, R14; макет 04A – одним экраном). Название, кто держит телефон, кто
+// ему пишет (имя, цвет, фото), личный или общий чат. «Создать» – помощник пишет новый файл и коммит (helper/newstory.mjs);
+// фото героев потом уходят тем же путём, что свои картинки (K8), и одной правкой героев встают в «Персонажи:».
+// Всё – через textContent.
+import { h, clear } from './dom.js';
+import { NT } from './new-texts.js';
+import { COLORS, autoColor, formProblem, SAMPLE, MAX_PEOPLE } from './shared/newstory.js';
+
+const hexOf = (name) => (COLORS.find((c) => c.name === name) || COLORS[2]).hex;
+
+// Фото героя: квадрат 512, JPG до 1 МБ (сведения о снимке и месте при перерисовке пропадают) → { blob, url } или null
+async function squarePhoto(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { return null; }
+  try {
+    const side = Math.min(bmp.width, bmp.height), size = Math.min(512, side);
+    if (!size) return null;
+    const c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, size, size);
+    for (const q of [0.86, 0.75, 0.6]) {
+      const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', q));
+      if (blob && blob.size <= 1024 * 1024) return { blob, url: URL.createObjectURL(blob) };
+    }
+    return null;
+  } finally { bmp.close(); }
+}
+
+// Кружок героя: фото или первая буква на цвете имени
+export function face(name, color, url, big) {
+  const el = h('span', { className: 'ns-face' + (big ? ' big' : ''), 'aria-hidden': 'true' });
+  el.style.background = hexOf(color);
+  if (url) { const img = h('img', { className: 'ns-face-img' }); img.alt = ''; img.src = url; el.append(img); } else el.textContent = (String(name || '?').trim()[0] || '?').toUpperCase();
+  return el;
+}
+
+// Цвета имени: кружки, один выбран
+export function swatches(cur, onPick, label) {
+  const box = h('div', { className: 'ns-colors', role: 'radiogroup', 'aria-label': label });
+  for (const c of COLORS) {
+    const b = h('button', { className: 'ns-color' + (c.name === cur ? ' on' : ''), type: 'button', role: 'radio', 'aria-checked': c.name === cur ? 'true' : 'false', 'data-color': c.name, title: NT.color(c.name), 'aria-label': NT.color(c.name) });
+    b.style.background = c.hex;
+    b.addEventListener('click', () => onPick(c.name));
+    box.append(b);
+  }
+  return box;
+}
+
+// Выбор фото с вопросом «ваше ли оно»; pd.pic – { blob, url, source, from } или null
+export function photoPart(pd, redraw, note) {
+  const input = h('input', { type: 'file', className: 'ns-file', 'data-act': 'ns-photo-input', 'aria-label': NT.photo });
+  input.accept = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp';
+  input.addEventListener('change', async () => {
+    const f = input.files[0];
+    input.value = '';
+    if (!f) return;
+    const r = f.size <= 25 * 1024 * 1024 ? await squarePhoto(f) : null;
+    if (!r) { note(NT.badPhoto); return; }
+    pd.pic = { blob: r.blob, url: r.url, source: '', from: '' };
+    redraw();
+  });
+  const pick = h('button', { className: 'md-link ns-photo-btn', type: 'button', 'data-act': 'ns-photo', text: pd.pic ? NT.photoOther : NT.photo, onClick: () => input.click() });
+  const out = [pick, input];
+  if (pd.pic) {
+    out.push(h('button', { className: 'md-link', type: 'button', 'data-act': 'ns-photo-drop', text: NT.photoDrop, onClick: () => { pd.pic = null; redraw(); } }));
+    const name = 'ns-whose-' + Math.random().toString(36).slice(2);
+    const radio = (v, label) => {
+      const r = h('input', { type: 'radio', 'data-act': 'ns-whose-' + v, 'aria-label': label });
+      r.name = name; r.checked = pd.pic.source === v;
+      r.addEventListener('change', () => { pd.pic.source = v; redraw(); });
+      return h('label', { className: 'md-radio' }, r, h('span', { text: label }));
+    };
+    const whose = h('div', { className: 'ns-whose', role: 'radiogroup', 'aria-label': NT.whose }, h('span', { className: 'ns-l', text: NT.whose }), radio('own', NT.mine), radio('allowed', NT.allowed));
+    out.push(whose);
+    if (pd.pic.source === 'allowed') {
+      const from = h('input', { className: 'ns-in', type: 'text', 'data-act': 'ns-photo-from', 'aria-label': NT.from });
+      from.placeholder = NT.fromPh; from.value = pd.pic.from; from.maxLength = 200;
+      from.addEventListener('input', () => { pd.pic.from = from.value; });
+      out.push(h('label', { className: 'ns-f ns-f-col' }, h('span', { className: 'ns-l', text: NT.from }), from));
+    }
+  }
+  return out;
+}
+// Фото без ответа «ваше ли» – что сказать, или ''
+const photoProblem = (name, pic) => (!pic ? '' : !pic.source ? NT.needWhose(name) : pic.source === 'allowed' && !pic.from.trim() ? NT.needFrom(name) : '');
+
+// ---- «Новая история» ----
+// p: { onCreate(form, pics) → Promise, onCancel(), note(text, warn) } → { close() }
+export function drawNewStory(host, p) {
+  const st = { title: '', episode: NT.episodeDef, me: '', meColor: 'фиолетовый', people: [{ name: '', color: autoColor(0), pic: null }], type: 'private', typeSet: false, chat: '', chatSet: false, busy: false, err: '' };
+  const urls = [];
+  const note = (t) => { st.err = t; paintErr(); };
+  clear(host);
+  const err = h('p', { className: 'ns-err', role: 'status', 'data-act': 'ns-err' });
+  const paintErr = () => { err.textContent = st.err; };
+  const field = (label, input, sub) => h('label', { className: 'ns-f' }, h('span', { className: 'ns-l', text: label }), input, sub ? h('span', { className: 'ns-sub', text: sub }) : null);
+  const textIn = (act, value, ph, max, on) => {
+    const i = h('input', { className: 'ns-in', type: 'text', 'data-act': act, 'aria-label': ph });
+    i.value = value; i.placeholder = ph; i.maxLength = max;
+    i.addEventListener('input', () => { on(i.value); st.err = ''; paintErr(); paintPreview(); });
+    return i;
+  };
+  const autoType = () => { if (st.people.length > 1) st.type = 'group'; else if (!st.typeSet) st.type = 'private'; };
+
+  const titleIn = textIn('ns-title', st.title, NT.titlePh, 80, (v) => { st.title = v; if (!st.chatSet) { st.chat = v; if (chatIn) chatIn.value = v; } });
+  const epIn = textIn('ns-episode', st.episode, NT.episodeDef, 80, (v) => { st.episode = v; });
+  const meIn = textIn('ns-me', st.me, NT.mePh, 30, (v) => { st.me = v; });
+  let chatIn = null;
+  const peopleBox = h('div', { className: 'ns-people' }), chatBox = h('div', { className: 'ns-chat' });
+  const createBtn = h('button', { className: 'tb main ns-create', type: 'button', 'data-act': 'ns-create', text: NT.create });
+  const cancelBtn = h('button', { className: 'md-link', type: 'button', 'data-act': 'ns-cancel', text: NT.cancel, onClick: () => p.onCancel() });
+  const phone = h('div', { className: 'ns-phone', 'aria-hidden': 'true' });
+
+  function drawPeople() {
+    clear(peopleBox);
+    st.people.forEach((pd, i) => {
+      const nameIn = textIn('ns-person', pd.name, NT.otherPh(i), 30, (v) => { pd.name = v; });
+      const row = h('div', { className: 'ns-person', 'data-i': String(i) },
+        face(pd.name, pd.color, pd.pic && pd.pic.url),
+        h('div', { className: 'ns-person-main' }, nameIn,
+          swatches(pd.color, (c) => { pd.color = c; drawPeople(); paintPreview(); }, NT.color(pd.name || '')),
+          h('div', { className: 'ns-photo' }, photoPart(pd, () => { if (pd.pic && !urls.includes(pd.pic.url)) urls.push(pd.pic.url); st.err = ''; paintErr(); drawPeople(); paintPreview(); }, note))),
+        st.people.length > 1 ? h('button', { className: 'md-x', type: 'button', 'data-act': 'ns-person-x', title: NT.removePerson, 'aria-label': NT.removePerson, text: '×', onClick: () => { st.people.splice(i, 1); autoType(); drawPeople(); drawChat(); paintPreview(); } }) : null);
+      peopleBox.append(row);
+    });
+    if (st.people.length < MAX_PEOPLE) {
+      peopleBox.append(h('button', { className: 'ns-add', type: 'button', 'data-act': 'ns-add-person', text: '+ ' + NT.addPerson, onClick: () => {
+        st.people.push({ name: '', color: autoColor(st.people.length), pic: null });
+        autoType(); drawPeople(); drawChat(); paintPreview();
+        const ins = peopleBox.querySelectorAll('[data-act="ns-person"]');
+        if (ins.length) ins[ins.length - 1].focus();
+      } }));
+    }
+  }
+  function drawChat() {
+    clear(chatBox);
+    const one = st.people.length === 1;
+    const radio = (v, label, sub, off) => {
+      const r = h('input', { type: 'radio', 'data-act': 'ns-type-' + v, 'aria-label': label });
+      r.name = 'ns-type'; r.checked = st.type === v; r.disabled = !!off;
+      r.addEventListener('change', () => { st.type = v; st.typeSet = true; drawChat(); paintPreview(); });
+      return h('label', { className: 'ns-radio' + (off ? ' off' : '') }, r, h('span', null, h('b', { text: label }), h('span', { className: 'ns-sub', text: off ? NT.privateOff : sub })));
+    };
+    chatBox.append(radio('private', NT.private, NT.privateSub, !one), radio('group', NT.group, NT.groupSub, false));
+    if (st.type === 'group') {
+      chatIn = textIn('ns-chat-name', st.chat, NT.titlePh, 60, (v) => { st.chat = v; st.chatSet = true; });
+      chatBox.append(field(NT.chatName, chatIn));
+    } else chatIn = null;
+  }
+  // телефон справа: шапка чата и первое сообщение – как увидят зрители
+  function paintPreview() {
+    clear(phone);
+    const first = st.people[0] || {}, group = st.type === 'group';
+    const title = group ? (st.chat || st.title || NT.group) : (first.name || NT.otherPh(0));
+    phone.append(h('div', { className: 'ns-ph-head' }, face(title, group ? 'фиолетовый' : first.color, group ? null : first.pic && first.pic.url),
+      h('div', null, h('div', { className: 'ns-ph-t', text: title }), h('div', { className: 'ns-ph-s', text: group ? NT.previewMembers(st.people.length + 1) : NT.previewOnline }))),
+    h('div', { className: 'ns-ph-chat' }, h('div', { className: 'ns-ph-row' }, group ? face(first.name, first.color, first.pic && first.pic.url) : null,
+      h('div', { className: 'ns-ph-msg' }, group ? h('div', { className: 'ns-ph-who', text: first.name || '…' }) : null, h('div', { text: SAMPLE })))),
+    h('div', { className: 'ns-ph-input', text: NT.previewInput }));
+    const who = phone.querySelector('.ns-ph-who');
+    if (who) who.style.color = hexOf(first.color);
+  }
+
+  async function create() {
+    if (st.busy) return;
+    const form = { title: st.title.trim(), episode: st.episode.trim() || NT.episodeDef, me: st.me.trim(), meColor: st.meColor, people: st.people.map((x) => ({ name: x.name.trim(), color: x.color })), type: st.type, chat: (st.chat || st.title).trim() };
+    if (form.type === 'private') form.chat = '';
+    const bad = formProblem(form) || st.people.map((x) => photoProblem(x.name.trim(), x.pic)).find(Boolean) || '';
+    if (bad) { note(bad); return; }
+    st.busy = true; createBtn.disabled = true; createBtn.textContent = NT.creating; note('');
+    try {
+      await p.onCreate(form, st.people.filter((x) => x.pic).map((x) => ({ name: x.name.trim(), blob: x.pic.blob, source: x.pic.source, from: x.pic.from.trim() })));
+    } catch (e) {
+      st.busy = false; createBtn.disabled = false; createBtn.textContent = NT.create;
+      note((e && e.message) || '');
+    }
+  }
+  createBtn.addEventListener('click', create);
+  host.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type === 'text') { e.preventDefault(); create(); } });
+
+  drawPeople(); drawChat(); paintPreview();
+  host.append(h('div', { className: 'ns' },
+    h('div', { className: 'ns-form' },
+      h('div', { className: 'ns-head' }, h('h2', { text: NT.newStory }), h('span', { className: 'ns-sub', text: NT.sub })),
+      h('section', { className: 'ns-card' }, field(NT.title, titleIn), field(NT.episode, epIn)),
+      h('section', { className: 'ns-card' }, h('h3', { text: NT.me }), h('p', { className: 'ns-sub', text: NT.meSub }), meIn),
+      h('section', { className: 'ns-card' }, h('h3', { text: NT.others }), h('p', { className: 'ns-sub', text: NT.othersSub }), peopleBox),
+      h('section', { className: 'ns-card' }, h('h3', { text: NT.chat }), chatBox),
+      h('div', { className: 'ns-foot' }, err, cancelBtn, createBtn)),
+    h('div', { className: 'ns-side' }, h('p', { className: 'ns-sub', text: NT.preview }), phone)));
+  titleIn.focus();
+  return { close() { for (const u of urls) URL.revokeObjectURL(u); } };
+}
+
+// ---- «Новая серия» ----
+// p: { series, n, prev, people: [{ name, color, outside }], onCreate(title) → Promise, onCancel() }
+export function drawNewEpisode(host, p) {
+  clear(host);
+  const err = h('p', { className: 'ns-err', role: 'status', 'data-act': 'ns-err' });
+  const titleIn = h('input', { className: 'ns-in', type: 'text', 'data-act': 'ns-ep-title', 'aria-label': NT.epTitle });
+  titleIn.value = `Серия ${p.n}`; titleIn.maxLength = 80;
+  const btn = h('button', { className: 'tb main ns-create', type: 'button', 'data-act': 'ns-create', text: NT.create });
+  let busy = false;
+  const go = async () => {
+    if (busy) return;
+    const t = titleIn.value.trim();
+    if (!t) { err.textContent = NT.epTitle; return; }
+    busy = true; btn.disabled = true; btn.textContent = NT.creating; err.textContent = '';
+    try { await p.onCreate(t); } catch (e) { busy = false; btn.disabled = false; btn.textContent = NT.create; err.textContent = (e && e.message) || ''; }
+  };
+  btn.addEventListener('click', go);
+  titleIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  host.append(h('div', { className: 'ns' }, h('div', { className: 'ns-form' },
+    h('div', { className: 'ns-head' }, h('h2', { text: NT.newEpisode }), h('span', { className: 'ns-sub', text: p.series })),
+    h('section', { className: 'ns-card' }, h('label', { className: 'ns-f' }, h('span', { className: 'ns-l', text: NT.epTitle }), titleIn), h('p', { className: 'ns-sub', text: NT.epInfo(p.n, p.prev) }),
+      h('div', { className: 'ns-chips' }, p.people.map((x) => h('span', { className: 'ns-chip' }, face(x.name, x.color, null), h('span', { text: x.name }))))),
+    h('div', { className: 'ns-foot' }, err, h('button', { className: 'md-link', type: 'button', 'data-act': 'ns-cancel', text: NT.cancel, onClick: () => p.onCancel() }), btn))));
+  titleIn.focus(); titleIn.select();
+  return { close() {} };
+}
+
+// Создать историю и поставить фото героям: новый файл (коммит), фото – свои картинки серии, одна правка героев → { id, warn }
+// api: { get, post, upload, token, engineSha }
+export async function createStory(api, form, pics) {
+  const r = await api.post('/api/new-story', api.token, { engineSha: api.engineSha, form });
+  return { id: r.id, warn: pics.length ? await setPhotos(api, r.id, pics) : '' };
+}
+// Фото героя – своя картинка серии; имя файла занято – «Имя фото», «Имя фото 2»… → имя файла
+// pic: { blob, source: 'own' | 'allowed', from }
+export async function uploadPhoto(api, id, name, pic) {
+  for (const n of [name, name + ' фото', name + ' фото 2', name + ' фото 3']) {
+    try {
+      const q = new URLSearchParams(Object.assign({ id, kind: 'picture', name: n }, pic.source === 'own' ? { source: 'own' } : { source: 'allowed', from: pic.from }));
+      return (await api.upload('/api/upload?' + q, api.token, pic.blob)).key;
+    } catch (e) { if (!(e && e.status === 409)) throw e; }
+  }
+  throw new Error(NT.photoBusy);
+}
+export async function setPhotos(api, id, pics) {
+  const ops = [];
+  let warn = '';
+  for (const x of pics) {
+    try { ops.push({ op: 'people', at: {}, act: 'set', who: x.name, avatar: await uploadPhoto(api, id, x.name, x) }); } catch (e) { warn = NT.photoFail(x.name, (e && e.message) || ''); }
+  }
+  if (ops.length) {
+    try {
+      const f = await api.get('/api/file?id=' + encodeURIComponent(id), api.token);
+      await api.post('/api/save', api.token, { id, baseSha: f.sha, engineSha: api.engineSha, ops });
+    } catch (e) { warn = NT.photoFail(ops[0].who, (e && e.message) || ''); }
+  }
+  return warn;
+}

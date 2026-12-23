@@ -1,0 +1,271 @@
+// Свои истории на телефоне: одно место, где их берут и кладут (техзадание 20, «Device store»).
+// База та же, что у приложения (js/storage.js), ключи только свои:
+//   stories  own|<id>            – история { id, text, rev, by, at, made, … }
+//   stories  own|<id>|v|<время>  – прошлые сохранения
+//   assets   own|<id>|<хеш>      – фото и звуки { name, type, size, hash, bytes }
+//   progress own|<id>            – где остановились, когда читали
+//   settings own|copy|<id>, own|draft|<id>, own|misc – копии, недописанные слова, напоминания
+// Чужие ключи не пишем и не стираем. Сохранилось – это когда база закончила запись, не раньше.
+import { storyInfo } from './info.js';
+import { packCopy, unpackCopy, hashOf, MAX_FILE, MAX_STORY, MAX_STORIES, MAX_MEDIA } from './copyfile.js';
+import { usedMedia } from './media.js';
+import { parseStory2 } from '../js/narrative/format.js';
+
+export const PRE = 'own|';
+const ID_RE = /^o[a-z0-9]{12,24}$/;
+const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+export const STEP = 10 * MIN;   // одно прошлое сохранение на 10 минут работы
+export const KEEP_DAYS = 7;     // дальше суток – одно в день, семь дней
+export const TRASH = 30 * MIN;  // удалённую можно вернуть, потом она стирается насовсем
+export const MAX_TEXT = 2000000;
+
+export const keyOf = (id) => PRE + id;
+export const okId = (id) => typeof id === 'string' && ID_RE.test(id);
+const isOwnKey = (k) => typeof k === 'string' && k.startsWith(PRE) && okId(k.slice(PRE.length));
+
+// Что пошло не так: место кончилось или база не ответила
+const codeOf = (e) => (e && /quota|space/i.test(String(e.name) + ' ' + String(e.message)) ? 'space' : 'db');
+
+function randomId(rnd) {
+  const abc = 'abcdefghijkmnpqrstuvwxyz23456789';
+  let s = 'o';
+  for (const b of rnd(16)) s += abc[b % abc.length];
+  return s;
+}
+// Текст своих историй – всегда с \n: так копия файлом возвращается байт в байт, что бы мессенджер ни сделал со строками
+const lf = (s) => (typeof s === 'string' ? s.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n') : s);
+const cryptoBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
+
+// Какие прошлые сохранения оставить: за сутки – все (они и так не чаще 10 минут), раньше – последнее за каждый день
+export function keepVersions(times, now) {
+  const keep = new Set(), days = new Map();
+  for (const t of [...times].sort((a, b) => b - a)) {
+    const age = now - t;
+    if (age <= DAY) { keep.add(t); continue; }
+    if (age > KEEP_DAYS * DAY + DAY) continue;
+    const d = new Date(t), k = d.getFullYear() + '-' + d.getMonth() + '-' + d.getDate();
+    if (!days.has(k)) { days.set(k, t); keep.add(t); }
+  }
+  return keep;
+}
+
+// db – { get, set, del, all, update } из js/storage.js; tab – имя этой вкладки
+export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persist = null } = {}) {
+  const tab = randomId(rnd);
+  const read = async (id) => { const r = await db.get('stories', keyOf(id)); return r && typeof r === 'object' && typeof r.text === 'string' ? r : null; };
+  const versionKey = (id, t) => `${keyOf(id)}|v|${t}`;
+
+  async function putVersion(id, text, info, at) {
+    await db.set('stories', versionKey(id, at), { text, at, title: info.title, msgs: info.msgs, choices: info.choices });
+    const all = await versions(id), keep = keepVersions(all.map((v) => v.at), now());
+    for (const v of all) if (!keep.has(v.at)) await db.del('stories', versionKey(id, v.at));
+  }
+
+  // Все свои истории (и присланные друзьями – kind: 'friend'), новые сверху; удалённые старше получаса стираются
+  async function list() {
+    const out = [];
+    for (const { key, value } of await db.all('stories', PRE)) {
+      if (!isOwnKey(key) || !value || typeof value.text !== 'string') continue;
+      if (value.gone) { if (now() - value.gone > TRASH) await wipe(value.id).catch(() => {}); continue; }
+      out.push({ id: value.id, kind: value.kind || 'own', title: value.title, about: value.about || '', msgs: value.msgs, choices: value.choices, at: value.at, made: value.made, icon: value.icon || '' });
+    }
+    return out.sort((a, b) => b.at - a.at);
+  }
+  // Удалённые, которые ещё можно вернуть: { id, title, left – сколько мс осталось }, последние сверху
+  async function gone(kind = 'own') {
+    return (await db.all('stories', PRE)).filter(({ key, value: v }) => isOwnKey(key) && v && typeof v.text === 'string' && v.gone && (v.kind || 'own') === kind && now() - v.gone <= TRASH)
+      .map(({ value: v }) => ({ id: v.id, title: v.title, left: v.gone + TRASH - now() })).sort((a, b) => b.left - a.left);
+  }
+
+  async function open(id) {
+    if (!okId(id)) return null;
+    const r = await read(id);
+    return r && !r.gone ? Object.assign({}, r, { base: r.rev }) : null;
+  }
+
+  // Новая история → { ok, id, rev }
+  async function create(text, { kind = 'own', icon = '', info = null, hint = null } = {}) {
+    text = lf(text);
+    if (typeof text !== 'string' || text.length > MAX_TEXT) return { ok: false, code: 'big' };
+    const i = info || storyInfo(text), t = now();
+    let id;
+    try {
+      do id = randomId(rnd); while (await db.get('stories', keyOf(id)));
+      await db.set('stories', keyOf(id), { id, kind, icon, hint, text, rev: 1, by: tab, at: t, made: t, vAt: t, edits: 0, title: i.title, about: i.about, msgs: i.msgs, choices: i.choices });
+    } catch (e) { return { ok: false, code: codeOf(e) }; }
+    if (persist) Promise.resolve().then(persist).catch(() => {});
+    return { ok: true, id, rev: 1, at: t };
+  }
+
+  // Записать текст. base – номер записи, с которого правили. Другая вкладка успела раньше – не пишем: code 'other'.
+  // Свои же записи идут подряд и друг друга не ждут: каждая уходит в базу сразу
+  async function save(id, text, base, info = null) {
+    text = lf(text);
+    if (!okId(id)) return { ok: false, code: 'gone' };
+    if (typeof text !== 'string' || text.length > MAX_TEXT) return { ok: false, code: 'big' };
+    const i = info || storyInfo(text), t = now();
+    let res = { ok: false, code: 'gone' }, old = null;
+    try {
+      await db.update('stories', keyOf(id), (r) => {
+        if (!r || r.gone) return undefined;
+        if (r.by !== tab && r.rev !== base) { res = { ok: false, code: 'other', rev: r.rev }; return undefined; }
+        old = null;
+        if (r.text === text) { res = { ok: true, rev: r.rev, at: r.at, same: true }; return undefined; }
+        const due = t - (r.vAt || 0) >= STEP;
+        if (due) old = { text: r.text, title: r.title, msgs: r.msgs, choices: r.choices, at: r.at };
+        res = { ok: true, rev: r.rev + 1, at: t };
+        return Object.assign({}, r, { text, rev: r.rev + 1, by: tab, at: t, vAt: due ? t : r.vAt, edits: (r.edits || 0) + 1, title: i.title, about: i.about, msgs: i.msgs, choices: i.choices });
+      });
+    } catch (e) { return { ok: false, code: codeOf(e) }; }
+    // прошлое сохранение – отдельно: не вышло – сама история всё равно записана
+    if (old) { try { await putVersion(id, old.text, old, old.at); } catch (e) { /* нет места на прошлые – не беда */ } }
+    return res;
+  }
+
+  async function versions(id) {
+    if (!okId(id)) return [];
+    return (await db.all('stories', keyOf(id) + '|v|')).map(({ value }) => value).filter((v) => v && typeof v.text === 'string' && typeof v.at === 'number').sort((a, b) => b.at - a.at);
+  }
+  // Вернуть прошлое сохранение; то, что есть сейчас, сначала само становится прошлым → { ok, text, rev }
+  async function restore(id, at, base) {
+    const r = await open(id), v = (await versions(id)).find((x) => x.at === at);
+    if (!r || !v) return { ok: false, code: 'gone' };
+    try { await putVersion(id, r.text, r, r.at === at ? now() : r.at); } catch (e) { return { ok: false, code: codeOf(e) }; }
+    const s = await save(id, v.text, base === undefined ? r.rev : base);
+    return s.ok ? Object.assign(s, { text: v.text }) : s;
+  }
+
+  // Удалить: полчаса можно вернуть (undo). Стереть насовсем – wipe
+  async function remove(id) {
+    if (!okId(id)) return { ok: false, code: 'gone' };
+    let ok = false;
+    try { await db.update('stories', keyOf(id), (r) => { if (!r) return undefined; ok = true; return Object.assign({}, r, { gone: now() }); }); } catch (e) { return { ok: false, code: codeOf(e) }; }
+    return ok ? { ok: true, undo: () => unremove(id) } : { ok: false, code: 'gone' };
+  }
+  async function unremove(id) {
+    let ok = false;
+    try { await db.update('stories', keyOf(id), (r) => { if (!r || !r.gone) return undefined; ok = true; const x = Object.assign({}, r); delete x.gone; return x; }); } catch (e) { return { ok: false, code: codeOf(e) }; }
+    return { ok };
+  }
+  async function wipe(id) {
+    if (!okId(id)) return;
+    for (const store of ['assets', 'stories']) for (const { key } of await db.all(store, keyOf(id) + '|')) await db.del(store, key);
+    for (const { key } of await db.all('assets', `av|${keyOf(id)}|`)) await db.del('assets', key); // фото героев, поставленные при чтении
+    await db.del('progress', keyOf(id));
+    await db.del('settings', 'own|copy|' + id);
+    await db.del('settings', 'own|draft|' + id);
+    await db.del('stories', keyOf(id));
+  }
+
+  // Фото и звуки истории
+  const media = {
+    // exact – имя менять нельзя (из файла). Иначе такое же фото второй раз не кладём: ответ name – под каким именем оно уже есть
+    async put(id, bytes, { name, type, exact = false }) {
+      if (!okId(id)) return { ok: false, code: 'gone' };
+      const buf = bytes instanceof ArrayBuffer ? bytes : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const hash = await hashOf(buf);
+      let key = `${keyOf(id)}|${hash}`;
+      try {
+        const old = await db.get('assets', key);
+        if (old && old.name !== String(name)) {
+          if (exact) key += '|' + String(name);
+          else { await db.set('assets', key, Object.assign({}, old, { at: now() })); return { ok: true, hash, name: old.name }; } // снова нужно: сутки – заново
+        }
+        await db.set('assets', key, { name: String(name), type: String(type), size: buf.byteLength, hash, at: now(), bytes: buf });
+      } catch (e) { return { ok: false, code: codeOf(e) }; }
+      return { ok: true, hash, name: String(name) };
+    },
+    get: async (id, hash) => (okId(id) ? (await db.get('assets', `${keyOf(id)}|${hash}`)) || null : null),
+    list: async (id) => (okId(id) ? (await db.all('assets', keyOf(id) + '|')).map(({ value }) => value).filter(Boolean) : []),
+    // Убрать то, чего нет ни в истории, ни в прошлых сохранениях, ни в черновике: старше суток. keep – имена, которые нужны;
+    // open() → { names, texts } – то, чего в базе ещё нет: текст на экране, всё, к чему вернёт «Шаг назад», ждущее записи.
+    // Спрашиваем перед каждым удалением: пока база думала, человек мог вставить старый звук снова
+    async tidy(id, keep = [], open = () => ({ names: [], texts: [] })) {
+      if (!okId(id)) return 0;
+      const all = await db.all('assets', keyOf(id) + '|'), old = all.filter(({ value: m }) => m && now() - (m.at || 0) > DAY && !keep.includes(m.name));
+      const r = old.length ? await read(id) : null;
+      if (!r) return 0;
+      const need = new Set(), seen = new Set(), look = (t) => { if (typeof t !== 'string' || seen.has(t)) return; seen.add(t); for (const m of usedMedia(parseStory2(t).story, old.map((x) => x.value))) need.add(m); };
+      for (const t of [r.text, ...(await versions(id)).map((v) => v.text)]) look(t);
+      let n = 0;
+      for (const { key, value } of old) {
+        const o = open();
+        o.texts.forEach(look);
+        if (need.has(value) || o.names.includes(value.name)) continue;
+        await db.del('assets', key); n++;
+      }
+      return n;
+    },
+  };
+  // В файл идёт только то, что в истории сейчас стоит: убранное фото не должно уйти вместе с ней
+  const mediaOf = async (id, text) => usedMedia(parseStory2(text).story, await media.list(id));
+  const heavy = (list) => list.length > MAX_STORIES || list.some((s) => s.text.length > MAX_STORY) || list.reduce((n, s) => n + s.media.length, 0) > MAX_MEDIA
+    || list.reduce((n, s) => n + s.text.length + s.media.reduce((a, m) => a + (m.size || m.bytes.byteLength) * 1.36 + 400, 0), 0) > MAX_FILE * 0.98;
+
+  // Копия файлом: вся история с фото и звуками → { name, text }; отметка «копия была» – после того, как файл отдали (copied)
+  async function copyOut(id) {
+    const r = await open(id);
+    return r ? packCopy([{ title: r.title, icon: r.icon || '', text: r.text, media: await mediaOf(id, r.text) }], now()) : null;
+  }
+  // Копия того, что на экране (в базу не записалось): текст – свой, фото – какие есть
+  async function packOne(s, id) {
+    let m = [];
+    try { m = await mediaOf(id, s.text); } catch (e) { /* базы нет – хотя бы слова */ }
+    return packCopy([{ title: s.title, icon: s.icon || '', text: s.text, media: m }], now());
+  }
+  async function copyAll() {
+    const all = [];
+    for (const s of (await list()).filter((x) => x.kind === 'own')) { const r = await open(s.id); all.push({ title: r.title, icon: r.icon || '', text: r.text, media: await mediaOf(s.id, r.text) }); }
+    if (heavy(all)) return { heavy: true }; // такой файл само же приложение и не откроет
+    return all.length ? packCopy(all, now()) : null;
+  }
+  async function copied(id) {
+    const r = await open(id);
+    if (r) await db.set('settings', 'own|copy|' + id, { at: now(), edits: r.edits || 0, msgs: r.msgs });
+  }
+  const copyMark = async (id) => { const m = okId(id) ? await db.get('settings', 'own|copy|' + id) : null; return m && typeof m.at === 'number' ? m : null; };
+  // Пора ли напомнить про копию: 20 правок и 3 дня без неё; не чаще раза в день (с иконки – раза в неделю)
+  async function copyDue(id, icon) {
+    const r = await open(id);
+    if (!r) return null;
+    const m = await copyMark(id), misc = (await db.get('settings', 'own|misc')) || {};
+    if ((r.edits || 0) - (m ? m.edits : 0) < 20 || now() - (m ? m.at : r.made) < 3 * DAY) return null;
+    if (now() - (misc.asked || 0) < (icon ? 7 : 1) * DAY) return null;
+    await db.set('settings', 'own|misc', Object.assign({}, misc, { asked: now() }));
+    return { at: m ? m.at : 0, more: Math.max(0, r.msgs - (m ? m.msgs : 0)) };
+  }
+
+  // Открыть файл: разобранные истории кладём в базу → { ok, ids }. Не вышло хоть одну – убираем и остальные
+  async function copyIn(stories, { kind = 'own' } = {}) {
+    const ids = [];
+    for (const s of stories) {
+      const c = await create(s.text, { kind, icon: s.icon });
+      if (!c.ok) { for (const id of ids) await wipe(id).catch(() => {}); return c; }
+      ids.push(c.id);
+      for (const m of s.media) {
+        const p = await media.put(c.id, m.bytes, { name: m.name, type: m.type, exact: true });
+        if (!p.ok) { for (const id of ids) await wipe(id).catch(() => {}); return p; }
+      }
+    }
+    // только что из файла – значит, копия уже есть
+    if (kind === 'own') for (const id of ids) await copied(id).catch(() => {});
+    return { ok: true, ids };
+  }
+
+  // Недописанные слова из поля и кто пишет
+  const draft = {
+    get: async (id) => { try { return (await db.get('settings', 'own|draft|' + id)) || null; } catch (e) { return null; } },
+    set: (id, d) => (okId(id) ? (d ? db.set('settings', 'own|draft|' + id, d) : db.del('settings', 'own|draft|' + id)) : Promise.resolve()),
+  };
+  // Где остановились при чтении
+  const place = {
+    get: async (id) => { try { return (await db.get('progress', keyOf(id))) || null; } catch (e) { return null; } },
+    set: (id, p) => (okId(id) ? (p ? db.set('progress', keyOf(id), p) : db.del('progress', keyOf(id))) : Promise.resolve()),
+  };
+  const patch = (id, x) => (okId(id) ? db.update('stories', keyOf(id), (r) => (r ? Object.assign({}, r, x) : undefined)) : Promise.resolve());
+  const setKind = (id, kind) => patch(id, { kind });
+  // «Герои выдуманы, фото можно показывать» – помним по одной истории
+  const setFriendOk = (id, on) => patch(id, { friendOk: !!on });
+
+  return { tab, list, gone, open, create, save, versions, restore, remove, unremove, wipe, media, copyOut, packOne, copyAll, copied, copyMark, copyDue, copyIn, unpack: unpackCopy, draft, place, setKind, setFriendOk };
+}

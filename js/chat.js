@@ -5,7 +5,7 @@ import { Engine, snippet } from './engine.js';
 import { db } from './storage.js';
 import { settings, saveSettings, paintChatBg, themeSection, backgroundSection, togglesSection, soundSection, emo, hiddenBySettings } from './settings.js';
 import { pickImage, cropAvatar, saveAsset, assetUrl, removeAsset, LIMITS } from './images.js';
-import { play, vibrate, vibrateForEffect, unlockAudio, hapticNow, voiceBuffer, playVoice, useSoundSet } from './sounds.js';
+import { play, vibrate, vibrateForEffect, unlockAudio, hapticNow, voiceBuffer, fewVoice, freeVoices, playVoice, useSoundSet, useStorySounds } from './sounds.js';
 import { signalGlitch, tvNoise } from './fx.js';
 import { showIntro, showTransition } from './intro.js';
 import { loadV2, packSave, saveKey, prevKey, carryKey2, mayOverwrite, voteKey, migrateVote, mayOverwriteVote, VOTE_SCHEMA } from './narrative/saves.js';
@@ -124,27 +124,32 @@ function preloadImages(urls) {
   for (let k = 0; k < 3; k++) next();
 }
 
-export async function openChat(root, rec, { onExit, onNext }) {
+// preview – живой просмотр в редакторе (editor/preview.js): { runner – готовый ход, lineOf(строка ленты) → строка текста }.
+// Чат открывается сразу на месте хода: без «Старт», заставки, стрелки «назад», вопроса «Начать заново» и замка голосования.
+// Ответ – ручки { show, scroll, live, atEnd, pause, close } (в конце функции); без preview всё как раньше, ответа нет
+// Свои истории (author/read.js) – тот же показ с готового места: save() – своё сохранение вместо v2|…, mark – слова под названием
+// чата («вымышленная история»), own – плашки не выбирают строку, а листают, как при чтении
+export async function openChat(root, rec, { onExit, onNext, preview = null }) {
   // при выходе из чата убрать звонок и остановить голоса
   document.querySelectorAll('.call-banner').forEach((el) => el.remove());
   { const ex = onExit, nx = onNext;
     onExit = (...a) => { hideCall(); stopVoice(); return ex && ex(...a); };
     onNext = nx && ((...a) => { hideCall(); stopVoice(); return nx(...a); }); }
-  const { story, resolve } = rec;
+  let { story, resolve } = rec; // меняет только живой просмотр (show)
   preloadImages(rec.files || []);
   // Формат 2 (сюжетный движок, техзадание 5.5): свои ключи v2|…, ход – StoryRunner; старые ключи не читаем и не пишем
   const v2 = rec.format === 2;
-  const opened = v2 ? await openV2(story, rec) : null;
+  const opened = preview ? { runner: preview.runner, readOnly: false, mayWrite: true, picks: {} } : v2 ? await openV2(story, rec) : null;
   let readOnly = !!(opened && opened.readOnly); // запись новой версии приложения: ничего не пишем, предлагаем «Начать заново»
   let saved = null;
-  if (!v2) try { saved = await db.get('progress', rec.id); } catch (e) { /* нет сохранения */ }
+  if (!v2 && !preview) try { saved = await db.get('progress', rec.id); } catch (e) { /* нет сохранения */ }
   if (saved && rec.sig && saved.sig !== rec.sig) saved = null; // историю изменили – начинаем с начала
   // Серия 2, 3…: доверие и «запомненное» приходят из конца прошлой серии
   let carry = null;
-  if (!v2 && story.series && story.episode > 1) {
+  if (!v2 && !preview && story.series && story.episode > 1) {
     try { carry = await db.get('progress', carryKey(story.series, story.episode)); } catch (e) { /* нет */ }
   }
-  const engine = v2 ? opened.runner : new Engine(story, saved, carry);
+  let engine = opened ? opened.runner : new Engine(story, saved, carry); // меняет только живой просмотр (show)
   // Формат 2: можно ли писать поверх своих ключей (saves.mayOverwrite) – узнаём при открытии и когда вкладка снова
   // видна (другая вкладка или новая версия приложения могли записать своё). false – не пишем ничего, кроме
   // «Начать заново»; null – база не ответила, узнаем перед следующей записью (ревью C8: без чтения перед каждой записью)
@@ -206,7 +211,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const heroesBtn = v2 ? iconBtn('people', () => openChatInfo(), 'heroes-btn') : null;
   if (heroesBtn) heroesBtn.setAttribute('aria-label', t('heroesOpen'));
   const top = h('header', { class: 'top' },
-    iconBtn('back', () => onExit()), headAva, titles,
+    preview && !preview.back ? null : iconBtn('back', () => (preview ? preview.back() : onExit())), headAva, titles,
     heroesBtn,
     iconBtn('dots', openMenu),
   );
@@ -234,10 +239,19 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const heroBan = v2 ? heroBanner(chat, (name) => avatar(avaUrl(name), name, nameColor(name))) : null;
   // «Снег: да» в шапке истории – за сообщениями падает снег (новогодние серии, Виталик 08.12.2026)
   // «Снег: обычный» – ровный спокойный снег без метели, не зависит от часов (Виталик 19.12.2026, «Новогодний дом»: «слишком сильный, как метель»)
-  const snowMode = String(story.snow || '').trim().toLowerCase();
-  if (/^(да|yes|1)$/.test(snowMode)) chat.insertBefore(snowLayer(() => engine.state.time), top);
-  else if (/^(обычный|спокойный|тихий)$/.test(snowMode)) chat.insertBefore(snowLayer(null), top); // snowLevel без времени = 0.3
+  let snowMode = '';
+  function putSnow() {
+    const mode = String(story.snow || '').trim().toLowerCase();
+    if (mode === snowMode) return;
+    snowMode = mode;
+    chat.querySelectorAll(':scope > .snow-layer').forEach((el) => el.remove());
+    if (/^(да|yes|1)$/.test(snowMode)) chat.insertBefore(snowLayer(() => engine.state.time), top);
+    else if (/^(обычный|спокойный|тихий)$/.test(snowMode)) chat.insertBefore(snowLayer(null), top); // snowLevel без времени = 0.3
+  }
+  putSnow();
   useSoundSet(story.soundSet); // «Звуки: плата» – свой набор звуков сериала; без строки – общие звуки
+  const own = !!(preview && preview.own); // своя история читателя или история друга
+  useStorySounds(rec.sounds || null, own); // свои звуки серии «звук:<имя>» из assets.json – раньше набора и общих
 
   let sceneFront = sceneA, sceneCur = null;
   function applySceneBg(instant) {
@@ -261,11 +275,14 @@ export async function openChat(root, rec, { onExit, onNext }) {
 
   // Кто сейчас в чате. Герой, которого добавляют позже («[система Ира добавила Соню]», «[система «Житель» вступил(а) в чат]»),
   // считается участником только после этой плашки; «покинул(а) чат» – вычитается (просьба Виталика 28.11.2026: в начале 5, Соня – шестая)
-  const sysTexts = [];
-  for (const k of story.sceneOrder) for (const it of story.scenes[k].items) {
-    const n = it.t === 'cond' ? it.node : it;
-    if (n && n.t === 'system') sysTexts.push(n.text);
-  }
+  const sysTextsOf = () => {
+    const out = [];
+    for (const k of story.sceneOrder) for (const it of story.scenes[k].items) {
+      const n = it.t === 'cond' ? it.node : it;
+      if (n && n.t === 'system') out.push(n.text);
+    }
+    return out;
+  };
   // Имя ищем по основе слов (без последней буквы): «Ольгу Николаевну» = «Ольга Николаевна», «Тёму» = «Тёма».
   // Кого добавили или удалили – после глагола, кто вступил или покинул – до глагола
   // («Тёма добавил(а) Ольгу Николаевну» – вступила Ольга Николаевна, а не Тёма; серия 3, 01.12.2026)
@@ -287,22 +304,26 @@ export async function openChat(root, rec, { onExit, onNext }) {
   };
   // Поздний участник – тот, у кого первая плашка в истории – «вступил / добавил(а)». Если сначала «удалил(а)»
   // (Тёму удаляют, потом он возвращается по ссылке – серия 3), он в чате с самого начала.
-  const lateJoiners = new Set(story.charOrder.filter((n) => {
+  const lateOf = (sysTexts) => new Set(story.charOrder.filter((n) => {
     if (n === story.me) return false;
     const first = sysTexts.find((t) => isJoin(t, n) || isLeave(t, n));
     return !!first && isJoin(first, n);
   }));
+  let lateJoiners = lateOf(sysTextsOf());
   // Герой, который пишет только в личных чатах ([чат Имя]), в общем чате не состоит (например, «Неизвестный»)
-  const outsiders = (() => {
+  const outsidersOf = () => {
+    if (own) return new Set(); // в своей истории в общем чате все, кроме незнакомцев, – как в редакторе
     const inGroup = new Set(), inRoom = new Set();
     let room = '';
     for (const key of story.sceneOrder) for (const raw of story.scenes[key].items) {
       const n = raw.t === 'cond' && raw.node ? raw.node : raw;
       if (n.t === 'room') room = n.title;
+      else if (n.t === 'removed' || n.t === 'returned') room = ''; // формат 2: на экране снова группа
       else if (n.t === 'msg') (room ? inRoom : inGroup).add(n.who);
     }
     return new Set([...inRoom].filter((n) => !inGroup.has(n) && n !== story.me));
-  })();
+  };
+  let outsiders = outsidersOf();
   function membersNow() {
     // строки-пометки формата 2 (notice: «запомнится», [итог], [потому что …]) – не про участников: «Потому что Вики
     // покинула чат» не должна убирать Вики (C14b)
@@ -315,7 +336,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
       return inChat;
     });
   }
-  const idleSub = () => (roomNow() ? (roomNow().sub || '') : story.isGroup ? plural('members', membersNow().length) : '');
+  // Формат 2: главного героя удалили из группы, и на экране – она
+  const groupClosed = () => v2 && engine.groupClosed();
+  const idleSub = () => [(preview && preview.mark) || '', roomNow() ? (roomNow().sub || '') : groupClosed() ? t('outOfGroupSub') : story.isGroup ? plural('members', membersNow().length) : ''].filter(Boolean).join(', ');
   const setSub = (text, typing = false) => { subEl.textContent = text; subEl.classList.toggle('typing', typing); };
   setSub(idleSub());
 
@@ -340,16 +363,17 @@ export async function openChat(root, rec, { onExit, onNext }) {
     }
   }
   const onVisible = () => { if (document.visibilityState === 'visible' && !gone) { checkWritable(); refreshPick(); } };
-  if (v2) document.addEventListener('visibilitychange', onVisible);
+  if (v2 && !preview) document.addEventListener('visibilitychange', onVisible);
   // формат 2: «только чтение» – не пишем (кроме «Начать заново»)
   const saveV2 = (force = false) => (readOnly && !force ? Promise.resolve(false) : writeV2(saveKey(rec.id), packSave(engine, rec), force));
-  const save = () => (v2 ? saveV2() : db.set('progress', rec.id, { ...engine.serialize(), sig: rec.sig }).catch(() => {}));
+  const save = () => (preview && preview.save ? preview.save() : v2 ? saveV2() : db.set('progress', rec.id, { ...engine.serialize(), sig: rec.sig }).catch(() => {}));
 
   // ---------- Рисование сообщений ----------
   const rows = new Map();
   // Сообщения с [удалит], которые ещё видны (идут их секунды); потом они превращаются в «Сообщение удалено»
   const vanishing = new Set();
   let justVanished = null;
+  const vanishTimers = new Set();
   // Пока сообщение с [удалит] ещё не удалилось, нажатия на чат не работают (следующее сообщение не появляется)
   let vanishWait = null;
   function vanishDone() {
@@ -444,12 +468,21 @@ export async function openChat(root, rec, { onExit, onNext }) {
     row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
   }
 
+  // Живой просмотр: лента рисуется заново на каждую букву – уже загруженные картинки и видео переезжают в неё, без мигания
+  let mediaPool = null; // ключ → [элементы] – только пока идёт show()
+  const mediaKey = (el) => (el.tagName === 'IMG' ? `${el.src}|${el.dataset.file || ''}|${el.closest('.photo-spoiler') ? 1 : 0}` : 'v|' + el.querySelector('video').src);
+  const oldMedia = (key) => { const a = mediaPool && mediaPool.get(key); return a && a.length ? a.shift() : null; };
+  const absUrl = (url) => new URL(url, document.baseURI).href;
+  // картинка или видео загрузились – держим низ ленты
+  const atFoot = () => (preview ? stick : nearBottom());
+
   function imgEl(file, item) {
     const url = resolve(file);
     if (!url) return h('div', { class: 'photo-missing' }, `${t('photo')}: ${file}`);
-    const img = h('img', { src: url, alt: '', draggable: 'false' });
+    const kept = mediaPool && oldMedia(`${absUrl(url)}|${file}|${item && item.hidden ? 1 : 0}`);
+    const img = kept || h('img', { src: url, alt: '', draggable: 'false' });
     img.dataset.file = file;
-    img.addEventListener('load', () => { if (nearBottom()) scrollDown(false); });
+    if (!kept) img.addEventListener('load', () => { if (atFoot()) scrollDown(false); });
     // Скрытое фото (как в Telegram): размыто и в «шуме», первое нажатие открывает, второе – на весь экран
     if (item && item.hidden) {
       const key = `${item.id}:photo`;
@@ -464,7 +497,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       });
       return box;
     }
-    img.addEventListener('click', () => viewer(url));
+    if (!kept) img.addEventListener('click', () => viewer(url));
     return img;
   }
 
@@ -481,6 +514,8 @@ export async function openChat(root, rec, { onExit, onNext }) {
   function videoEl(file) {
     const url = resolve(file);
     if (!url) return h('div', { class: 'photo-missing' }, `${t('video')}: ${file}`);
+    const kept = mediaPool && oldMedia('v|' + absUrl(url));
+    if (kept) { vnoteWatch(kept); return kept; }
     const v = h('video', { src: url, muted: true, playsinline: true, 'webkit-playsinline': true, loop: true, preload: 'metadata' });
     v.muted = true; v.defaultMuted = true;
     const ring = h('div', { class: 'vnote-ring', html:
@@ -498,7 +533,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     box._play = () => { const p = v.play(); if (p && p.catch) p.catch(() => {}); };
     box._pause = () => v.pause();
     v.addEventListener('play', () => { if (!raf) raf = requestAnimationFrame(tick); });
-    v.addEventListener('loadedmetadata', () => { left.textContent = fmt(v.duration || 0); if (nearBottom()) scrollDown(false); });
+    v.addEventListener('loadedmetadata', () => { left.textContent = fmt(v.duration || 0); if (atFoot()) scrollDown(false); });
     box.addEventListener('click', () => {
       box.classList.toggle('big');
       v.currentTime = 0;
@@ -528,6 +563,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const mx = Math.max(...out) || 1;
     return out.map((v) => Math.max(0.14, Math.sqrt(v / mx)));
   }
+  const voiceLook = new Map(); // своя история: длина и полоски уже раскрытых голосовых – сам звук здесь не держим
   const voiceHeard = new Set(); // прослушанные голосовые: у них пропадает синяя точка
   // Играем через общий звук приложения (sounds.js → playVoice), а не через <audio>: так звук есть на iPhone
   function audioEl(file) {
@@ -546,17 +582,21 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const btn = h('button', { type: 'button', class: 'vm-play', 'aria-label': t('voiceMsg') });
     btn.innerHTML = VM_PLAY;
     const fmt = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
-    let buf = null, player = null, offset = 0, raf = 0, busy = false;
+    let buf = null, player = null, offset = 0, raf = 0, busy = false, len = 0;
+    const look = (sec, w) => { len = sec; time.textContent = fmt(sec); bars.forEach((el, i) => { el.style.height = Math.round(w[i] * 100) + '%'; }); };
     const ready = (b) => {
       if (!b || buf) return;
       buf = b;
-      time.textContent = fmt(b.duration);
+      if (own && len) return;
       const w = voiceWave(b, bars.length);
-      bars.forEach((el, i) => { el.style.height = Math.round(w[i] * 100) + '%'; });
+      look(b.duration, w);
+      if (own) voiceLook.set(url, [b.duration, w]);
     };
-    voiceBuffer(url).then(ready);
+    if (!own) voiceBuffer(url).then(ready);
+    else if (voiceLook.has(url)) look(...voiceLook.get(url));
+    else fewVoice(url).then((b) => { ready(b); if (!player && !busy) buf = null; });
     const paint = () => {
-      const pos = player ? player.pos() : offset, dur = buf ? buf.duration : 0;
+      const pos = player ? player.pos() : offset, dur = buf ? buf.duration : len;
       const p = dur ? pos / dur : 0;
       bars.forEach((b, i) => b.classList.toggle('on', i / bars.length < p));
       time.textContent = fmt(pos > 0 ? pos : dur);
@@ -567,6 +607,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     // остановить (пауза): запоминаем место, с него продолжим
     const ctl = { stop: () => {
       if (player) { offset = player.pos(); player.stop(); player = null; }
+      if (own) buf = null;
       cancelAnimationFrame(raf);
       btn.innerHTML = VM_PLAY; box.classList.remove('playing'); paint();
     } };
@@ -578,11 +619,12 @@ export async function openChat(root, rec, { onExit, onNext }) {
       unlockAudio(); // будим звук прямо в момент нажатия (iPhone)
       busy = true;
       try {
-        if (!buf) ready(await voiceBuffer(url));
+        if (!buf) ready(await (own ? fewVoice(url, true) : voiceBuffer(url)));
         if (!buf) { flashMsg(t('voiceMsg') + ': не загрузилось, проверьте интернет'); return; }
         if (offset >= buf.duration - 0.05) offset = 0;
         const pl = await playVoice(buf, offset, () => {
           player = null; offset = 0; cancelAnimationFrame(raf);
+          if (own) buf = null;
           btn.innerHTML = VM_PLAY; box.classList.remove('playing'); paint();
           if (voicePlaying === ctl) voicePlaying = null;
         });
@@ -603,9 +645,10 @@ export async function openChat(root, rec, { onExit, onNext }) {
   function ensureWobbleFilter() {
     if (document.getElementById('ov-wobble')) return;
     const box = document.createElement('div');
-    box.innerHTML = '<svg width="0" height="0" style="position:absolute" aria-hidden="true"><filter id="ov-wobble">'
+    box.innerHTML = '<svg width="0" height="0" aria-hidden="true"><filter id="ov-wobble">'
       + '<feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="7"/>'
       + '<feDisplacementMap in="SourceGraphic" scale="9"/></filter></svg>';
+    box.firstChild.style.position = 'absolute'; // не в разметке: строгие заголовки редактора (CSP) её style не пускают
     document.body.append(box.firstChild);
   }
   function outVoiceEl(item, animate) {
@@ -642,7 +685,12 @@ export async function openChat(root, rec, { onExit, onNext }) {
   }
   let voiceAnim = null; // облако голоса, которое ещё проявляется
 
-  function renderItem(item, prev, next, read, animate) {
+  function renderItem(item, ...rest) {
+    const el = drawItem(item, ...rest);
+    if (preview && el) { el.dataset.item = item.id; el.dataset.line = preview.lineOf(item) || ''; }
+    return el;
+  }
+  function drawItem(item, prev, next, read, animate) {
     if (hiddenBySettings(item)) return null;
     // Фото или видео выключены, но есть подпись – показываем только подпись
     if (item.t === 'msg' && ((item.kind === 'photo' && !settings.showPhotos) || (item.kind === 'video' && !settings.showVideos))) {
@@ -656,7 +704,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
         item.sub ? h('span', { class: 'notice-sub' }, emo(String(item.sub))) : null);
     }
     if (item.t === 'date' || item.t === 'system') {
-      return h('div', { class: 'sys' + (item.notice ? ' notice' : '') + (animate ? ' new' : '') }, rich(item.text));
+      // «Рома удалил вас из группы», «Инга добавила вас в группу» – обычная строка мессенджера, не пометка приложения
+      const plain = item.notice === 'removed' || item.notice === 'returned';
+      return h('div', { class: 'sys' + (item.notice && !plain ? ' notice' : '') + (animate ? ' new' : '') }, rich(item.text));
     }
     // «слова автора» ([автор …]): одно большое сообщение без отправителя, во всю ширину ленты
     if (item.t === 'author') {
@@ -883,7 +933,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
         if (Math.hypot(dx, dy) < TAP_MAX_MOVE) return;
         clearTimeout(g.timer);
         if (Math.abs(dx) > Math.abs(dy) * 1.4) {
-          if (dx > 0) g.mode = 'back';
+          if (dx > 0) g.mode = preview ? 'none' : 'back';
           else if (dx < 0 && g.holder && !engine.state.ended && g.holder.closest('.row.in')) g.mode = 'reply';
           else g.mode = 'none';
         } else g.mode = 'none';
@@ -1053,11 +1103,14 @@ export async function openChat(root, rec, { onExit, onNext }) {
 
   let gen = 0; // меняется при полной перерисовке, чтобы отменить незаконченную анимацию
   let gone = false; // из чата ушли (см. onLeave в конце) – больше ничего не показываем и не играем
-  function renderAll() {
+  // still – живой просмотр (show): тихо – без звонка и прокрутки, место ленты ставит show
+  function renderAll(still = false) {
     gen += 1;
     if (heroBan) heroBan.clear(); // открытие, откат, начать заново – без плашки
     cancelTyping();
     if (voiceAnim) voiceAnim.finish();
+    vanishTimers.forEach(clearTimeout); // секунды прежней ленты: номера сообщений после отката выдаются заново
+    vanishTimers.clear();
     vanishing.clear();
     vanishDone();
     rows.clear();
@@ -1079,9 +1132,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (engine.state.ended !== null || engine.state.dark === 'choices' || engine.state.voteAt) saveCarry();
     drawPinBar();
     drawReplyBar();
-    renderBottom();
+    renderBottom(still);
     setSub(idleSub());
-    requestAnimationFrame(() => { scrollDown(false); updateDownBtn(); });
+    if (!still) requestAnimationFrame(() => { scrollDown(false); updateDownBtn(); });
   }
 
   function refreshHeader() {
@@ -1125,6 +1178,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     titleEl.textContent = emo(roomNow() ? roomNow().title : story.chatTitle);
     refreshHeader();
     setSub(idleSub());
+    drawInput();
     const log = rowItems().filter((it) => it.id !== skipId);
     const read = computeRead(log);
     log.forEach((it, i) => { const el = renderItem(it, log[i - 1], log[i + 1], read.has(it.id), false); if (el) list.append(el); });
@@ -1144,6 +1198,20 @@ export async function openChat(root, rec, { onExit, onNext }) {
     const el = renderItem(log[i], log[i - 1], log[i + 1], read.has(id), false);
     old.replaceWith(el);
     if (flash) { el.classList.add('flash'); }
+  }
+
+  function vanishLater(item) {
+    vanishing.add(item.id);
+    if (!vanishWait) { let r; const p = new Promise((res) => { r = res; }); vanishWait = { promise: p, resolve: r }; }
+    const timer = setTimeout(() => {
+      vanishTimers.delete(timer);
+      if (!vanishing.delete(item.id)) return;
+      justVanished = item.id;
+      redrawRow(item.id, false);
+      justVanished = null;
+      vanishDone();
+    }, item.vanish * 1000);
+    vanishTimers.add(timer);
   }
 
   function appendItem(item) {
@@ -1176,21 +1244,13 @@ export async function openChat(root, rec, { onExit, onNext }) {
     }
     if (item.t === 'msg' && item.vanish) {
       // через N секунд сообщение само меняется на «Сообщение удалено» (как будто герой его удалил)
-      vanishing.add(item.id);
-      if (!vanishWait) { let r; const p = new Promise((res) => { r = res; }); vanishWait = { promise: p, resolve: r }; }
-      setTimeout(() => {
-        if (!vanishing.delete(item.id)) return;
-        justVanished = item.id;
-        redrawRow(item.id, false);
-        justVanished = null;
-        vanishDone();
-      }, item.vanish * 1000);
+      vanishLater(item);
     }
     const el = renderItem(item, prev, null, false, true);
     if (el) list.append(el);
     if (item.t === 'msg') play(item.me ? 'отправка' : 'уведомление', { auto: true });
     if (item.t === 'end') { saveCarry(); play('финал'); }
-    if (item.t === 'system') { drawPinBar(); if (!subEl.classList.contains('typing')) setSub(idleSub()); }
+    if (item.t === 'system') { drawInput(); drawPinBar(); if (!subEl.classList.contains('typing')) setSub(idleSub()); }
     // длинные «слова автора» показываем с начала: лента встаёт на верх сообщения, дальше Ира листает сама
     if (item.t === 'author' && el) {
       stick = false;
@@ -1218,11 +1278,11 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (performance.now() < autoUntil) return;
     stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
   }, { passive: true });
-  new ResizeObserver(() => { if (stick) feed.scrollTop = feed.scrollHeight; }).observe(feed);
+  new ResizeObserver(() => { fitChoices(); if (stick) feed.scrollTop = feed.scrollHeight; }).observe(feed);
   new ResizeObserver(() => { if (stick) feed.scrollTop = feed.scrollHeight; }).observe(list);
 
   // ---------- Нижняя панель: Start, поле ввода или кнопки выбора ----------
-  const isFresh = () => engine.state.log.length === 0 && engine.state.ended === null && !engine.state.atChoice;
+  const isFresh = () => !preview && engine.state.log.length === 0 && engine.state.ended === null && !engine.state.atChoice;
 
   function fakeInputBar(extra = []) {
     return h('div', { class: 'inputbar' },
@@ -1231,6 +1291,14 @@ export async function openChat(root, rec, { onExit, onNext }) {
       h('div', { class: 'ib', html: ICONS.clip }),
       h('div', { class: 'ib', html: ICONS.mic }),
       ...extra);
+  }
+  // Формат 2: из группы удалили – вместо поля ввода «Вы больше не в группе». Нажатие по ней, как и по полю, листает дальше
+  const closedBar = () => h('div', { class: 'closed-bar', role: 'status' }, t('outOfGroup'));
+  const inputRow = () => (groupClosed() ? closedBar() : fakeInputBar());
+  // Сменился чат или удалили / вернули: поле ввода ↔ строка. Кнопки выбора, «Start» и звонок не трогаем
+  function drawInput() {
+    const el = bottom.firstElementChild;
+    if (v2 && el && el.matches('.inputbar, .closed-bar') && el.matches('.closed-bar') !== groupClosed()) bottom.replaceChildren(inputRow());
   }
 
 
@@ -1243,7 +1311,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     clearInterval(callTimer); callTimer = null;
     if (callEl) { const el = callEl; callEl = null; el.classList.add('out'); setTimeout(() => el.remove(), 350); }
   }
-  function showCall(call, choice) {
+  function showCall(call, choice, still) {
     if (callEl) return;
     const icon = (cls) => { const s = h('span', { class: 'cb-ico ' + cls }); s.innerHTML = PHONE_SVG; return s; };
     const first = [...String(call.name || '?').replace(/[^\p{L}\p{N}]/gu, '')][0] || '?';
@@ -1259,15 +1327,16 @@ export async function openChat(root, rec, { onExit, onNext }) {
       btn(0, 'accept', choice.options[0].label));
     document.body.append(callEl);
     const ring = () => { vibrate([500, 250, 500]); play('вибрация'); callEl && callEl.classList.remove('buzz'); void callEl?.offsetWidth; callEl && callEl.classList.add('buzz'); };
+    if (still) return;
     ring();
     callTimer = setInterval(ring, 2200);
   }
 
-  function renderBottom() {
+  function renderBottom(still = false) {
     const choice = engine.currentChoice();
     if (!(choice && engine.state.call && !isFresh())) hideCall();
     if (choice && engine.state.call && !isFresh()) {
-      showCall(engine.state.call, choice);
+      showCall(engine.state.call, choice, still);
       bottom.replaceChildren(h('div', { class: 'choices choice-zone call-wait' }, h('div', { class: 'call-hint' }, '📞 ' + t('incomingCall') + '…')));
       return;
     }
@@ -1280,17 +1349,19 @@ export async function openChat(root, rec, { onExit, onNext }) {
       // (Виталик 20.12.2026: «если у нас есть выбор 1 или 2, значит и в приложении… должны быть эти цифры»)
       const marks = v2 && !!choice.vote;
       const box = h('div', { class: 'choices choice-zone' + (choice.options.length > 1 ? ' many' : '') + (marks ? ' vote-marks' : '') });
-      choice.options.forEach((o, i) => box.append(h('button', { class: 'choice', type: 'button', onclick: () => choose(i) },
+      const locks = v2 ? engine.locks(choice) : [];
+      choice.options.forEach((o, i) => box.append(locks[i] ? lockedButton(o, locks[i]) : h('button', { class: 'choice', type: 'button', onclick: () => choose(i) },
         marks ? choiceMark(i + 1) : null,
         h('span', { class: 'choice-label' }, emo(o.label)),
         o.desc ? h('span', { class: 'choice-desc' }, `(${emo(o.desc)})`) : null)));
       // Голосование в конце серии: где голосовать – словами (Виталик 22.12.2026: «да, 1 и 2 добавляем»)
       if (voteChoice() && choice.options.length > 1) box.append(h('div', { class: 'vote-hint' }, t('voteHint', { list: numbersOr(choice.options.length) })));
+      if (groupClosed() && !voteChoice()) box.prepend(h('div', { class: 'closed-note' }, t('outOfGroup')));
       bottom.replaceChildren(box);
     } else {
-      bottom.replaceChildren(fakeInputBar());
+      bottom.replaceChildren(inputRow());
     }
-    if (choice && !isFresh()) {
+    if (still) { /* место ленты ставит show */ } else if (choice && !isFresh()) {
       // Появились кнопки выбора: панель снизу стала выше – прокручиваем чат до конца,
       // чтобы последнее сообщение было видно над кнопками (и ещё раз после анимации кнопок)
       requestAnimationFrame(() => scrollDown(false));
@@ -1301,6 +1372,43 @@ export async function openChat(root, rec, { onExit, onNext }) {
     voteLock(); // голосование в конце серии (формат 2): замок 3 с и свой выбор под кнопками
   }
 
+  // Длинные кнопки на маленьком экране или крупном шрифте: ленте не осталось места – кнопки листаются внутри своей полосы,
+  // над ними видно хотя бы последнее сообщение. Голосование не трогаем: у него своё (vote-tight)
+  const FEED_MIN = 96, FEED_KEEP = 120;
+  function fitChoices() {
+    const box = bottom.querySelector('.choices.many:not(.tall)');
+    if (!box || voteChoice() || feed.clientHeight >= FEED_MIN) return;
+    box.style.maxHeight = Math.max(140, chat.clientHeight - feed.offsetTop - FEED_KEEP) + 'px';
+    box.classList.add('tall');
+  }
+
+  // Кнопка с замком (формат 2, «нужно: …»): серая, с причиной вместо пояснения. Нажать можно – она вздрагивает и 2,5 с
+  // отвечает: «Пока закрыто» и причина; выбор не делается. Вслух: подпись, причина и «недоступна» (aria-disabled)
+  const LOCK_SAY_MS = 2500;
+  let lockTimer = 0, lockBack = null;
+  const lockIcon = () => h('i', { class: 'lock-ico', 'aria-hidden': 'true', html: ICONS.lock });
+  function lockedButton(o, why) {
+    const text = emo(why), label = h('span', { class: 'choice-label' }, lockIcon(), emo(o.label));
+    const b = h('button', { class: 'choice locked', type: 'button', 'aria-disabled': 'true', 'aria-label': `${emo(o.label)}. ${t('locked')}: ${text}`,
+      onclick: () => sayLocked(b, label, emo(o.label), text) }, label, h('span', { class: 'choice-why' }, text));
+    return b;
+  }
+  function sayLocked(b, label, name, text) {
+    if (gone) return;
+    clearTimeout(lockTimer);
+    if (lockBack) lockBack();
+    pulse(b);
+    vibrate([15]);
+    b.style.minHeight = b.offsetHeight + 'px'; // подпись в одну строку короче – кнопка не сжимается
+    b.classList.add('said');
+    label.replaceChildren(lockIcon(), t('locked'));
+    const say = h('div', { class: 'sr-only', role: 'status' });
+    b.after(say);
+    say.textContent = `${t('locked')}: ${text}`;
+    lockBack = () => { lockBack = null; b.classList.remove('said'); b.style.minHeight = ''; label.replaceChildren(lockIcon(), name); say.remove(); };
+    lockTimer = setTimeout(() => { if (lockBack) lockBack(); }, LOCK_SAY_MS);
+  }
+
   // «Start»: сначала заставка серии (чёрный экран, «Серия N», название), потом первое сообщение
   let introOn = false;
   function startStory() {
@@ -1308,7 +1416,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
     if (!settings.intro) { onTap(true); return; }
     introOn = true;
     // Кнопку «Старт» убираем сразу: иначе она видна, пока заставка тает, и кажется, что нужно нажать ещё раз
-    bottom.replaceChildren(fakeInputBar());
+    bottom.replaceChildren(inputRow());
     // Если серия начинается с затемнения ([переход …] до первого сообщения) – после заставки экран остаётся чёрным
     const first = story.scenes[story.sceneOrder[0]];
     const opening = first ? first.items.slice(0, first.items.findIndex((n) => ['msg', 'choice', 'jump'].includes(n.t)) >>> 0) : [];
@@ -1453,8 +1561,10 @@ export async function openChat(root, rec, { onExit, onNext }) {
       const clearFeed = () => { if (ctx.cleared) { rows.clear(); list.replaceChildren(); drawPinBar(); } if (ctx.roomChanged) switchRoom(ctx.item ? ctx.item.id : 0); };
       if (ctx.transition) {
         await showTransition(ctx.transition, () => {
-          clearFeed();
-          if (ctx.bgChanged) applySceneBg(true);
+          if (myGen === gen) { // лента за это время не перерисована (правка в редакторе)
+            clearFeed();
+            if (ctx.bgChanged) applySceneBg(true);
+          }
           document.querySelectorAll('.scene-cover').forEach((el) => el.remove());
         });
         if (myGen !== gen) return;
@@ -1523,7 +1633,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       chat.classList.add('vote-tap');
       drawPick();
       refreshPick(); // при открытии серии база могла не ответить
-    }, VOTE_LOCK);
+    }, preview ? 0 : VOTE_LOCK);
   }
   // Строка под кнопками: «Твой выбор: …» и «Сбросить мой выбор» – только после замка и только если выбор есть.
   // Место под неё (.vote-space) занято сразу, как появились кнопки, – иначе они прыгали бы вверх (C16b): в нём невидимые
@@ -1666,6 +1776,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP_MAX_MOVE) return;
       if (Math.abs(feed.scrollTop - d.scroll) > 2) return;
       if (e.target.closest('.bubble:not(.typing-row .bubble), .sticker, button, a, input, .endcard, .choice-zone, .start-zone, .msg-ava')) return;
+      if (preview && !preview.own && !voiceAnim && e.target.closest('.sys, .outvoice')) return; // в редакторе по ним выбирают строку
       const sel = window.getSelection();
       if (sel && sel.toString()) return;
       onTap();
@@ -1699,13 +1810,15 @@ export async function openChat(root, rec, { onExit, onNext }) {
         if (settings.sound) play('уведомление');
       }),
       item('palette', t('chatSettings'), openChatSettings),
-      item('restart', t('menuRestart'), async () => {
+      // в редакторе (preview) стирать нечего: «Начать заново» только опустошило бы просмотр
+      preview ? null : item('restart', t('menuRestart'), async () => {
         if (await askYesNo(t('menuRestart'), t('confirmRestart'), { yes: t('yes'), no: t('no'), danger: true })) restart();
       }),
       item('undo', t('menuBackOne'), backOne),
       item('undoChoice', t('menuBackChoice'), backChoice),
+      ...((preview && preview.menu) || []).map((x) => item(x.icon, x.label, x.act)), // история друга: одна шапка и одно меню (author/read.js)
       // формат 2, тестовый сайт и компьютер: точные числа героев, флаги, решения (C9). На основном сайте пункта нет
-      v2 && testMode() ? item('gear', t('testPanel'), () => openTestPanel(engine, story, rec.sig)) : null,
+      v2 && !preview && testMode() ? item('gear', t('testPanel'), () => openTestPanel(engine, story, rec.sig)) : null,
     );
     const back = h('div', { class: 'menu-back', onclick: (e) => { if (e.target === back) close(); } }, menu);
     document.body.append(back);
@@ -1779,12 +1892,13 @@ export async function openChat(root, rec, { onExit, onNext }) {
   function openChatSettings() {
     const onChange = () => paintChatBg(bgLayer);
     const heroes = h('div', { class: 'set-block' }, h('div', { class: 'set-title' }, t('heroes')));
-    if (story.isGroup) heroes.append(heroRow(CHAT_KEY, t('chatPhoto'), '#5c6bc0', chatAvaUrl()));
-    for (const name of story.charOrder) {
+    if (preview && preview.own) heroes.replaceChildren(); // своя история: герои живут в ней, фото им здесь не меняют
+    else if (story.isGroup) heroes.append(heroRow(CHAT_KEY, t('chatPhoto'), '#5c6bc0', chatAvaUrl()));
+    if (!(preview && preview.own)) for (const name of story.charOrder) {
       const c = char(name);
       heroes.append(heroRow(name, name, nameColor(name), avaUrl(name)));
     }
-    heroes.append(h('div', { class: 'set-hint small' }, LIMITS.avatar.hint));
+    if (!(preview && preview.own)) heroes.append(h('div', { class: 'set-hint small' }, LIMITS.avatar.hint));
     const content = h('div', {},
       h('h2', {}, t('chatSettings')),
       themeSection(onChange),
@@ -1809,7 +1923,7 @@ export async function openChat(root, rec, { onExit, onNext }) {
       h('div', { class: 'p-name', style: { color: nameColor(name) } }, name),
       // формат 2: погибший – «был(а) в сети в 00:03» (время смерти из [время]; погиб до серии – «давно»)
       v2 && engine.isDead(name) ? h('div', { class: 'p-sub' }, engine.deadAt(name) ? t('lastSeenAt', { time: engine.deadAt(name) }) : t('lastSeenLong')) : null,
-      h('button', { type: 'button', class: 'btn-small', onclick: async () => {
+      preview && preview.own ? null : h('button', { type: 'button', class: 'btn-small', onclick: async () => {
         if (await changePhoto(name)) { s.close(); openProfile(name); }
       } }, t('changePhoto')),
       h('div', { class: 'p-section' }, h('div', { class: 'p-label' }, t('about')), c.about || t('noAbout')),
@@ -1821,6 +1935,9 @@ export async function openChat(root, rec, { onExit, onNext }) {
   const stillHere = () => { const m = location.hash.match(/^#chat\/(.+)$/); return !!m && decodeURIComponent(m[1]) === rec.id; };
   const onLeave = () => {
     if (stillHere()) return;
+    leave();
+  };
+  const leave = () => {
     window.removeEventListener('hashchange', onLeave);
     document.removeEventListener('visibilitychange', onVisible);
     gone = true;
@@ -1830,13 +1947,68 @@ export async function openChat(root, rec, { onExit, onNext }) {
     hideCall(); stopVoice(); cancelTyping();
     clearTimeout(voteTimer); // замок кнопок голосования (C16a)
     clearTimeout(pickTimer);
+    clearTimeout(lockTimer);
     if (voiceAnim) voiceAnim.finish();
+    vanishTimers.forEach(clearTimeout);
     useSoundSet(null); // свой набор звуков сериала – только пока открыт его чат (иначе в настройках списка играли бы звуки «Платы»)
+    useStorySounds(null); // и свои звуки серии
+    if (own) freeVoices();
   };
+  if (preview) { show(null, engine); return { show, scroll: scrollFeed, live: liveVanish, atEnd: () => stick, pause, close: leave }; }
   window.addEventListener('hashchange', onLeave);
 
   renderAll();
   if (readOnly) offerRestart();
+
+  // ---------- Ручки живого просмотра (editor/preview.js) ----------
+  // Та же переписка по новому тексту (r – запись, как в app.js; null – текст прежний) или до другого места: ход – runner.
+  // Тихо: без звуков, без появления сообщений. place() ставит ленту на место сразу, до показа кадра; без него – низ
+  function show(r, runner, place) {
+    if (r) {
+      const was = rec;
+      rec = r; story = r.story; resolve = r.resolve;
+      lateJoiners = lateOf(sysTextsOf());
+      outsiders = outsidersOf();
+      putSnow();
+      if (was.story.soundSet !== story.soundSet) useSoundSet(story.soundSet);
+      if (JSON.stringify(was.sounds || null) !== JSON.stringify(rec.sounds || null)) useStorySounds(rec.sounds || null, own);
+    }
+    engine = runner;
+    engine.state.composing = null;
+    if (!engine.state.myReact) engine.state.myReact = {};
+    stopVoice();
+    clearInterval(callTimer); callTimer = null;
+    if (callEl) { callEl.remove(); callEl = null; }
+    document.querySelectorAll('.scene-cut, .scene-cover').forEach((el) => el.remove());
+    chat.querySelectorAll('.fx-layer, .glitch-host').forEach((el) => el.remove());
+    replyTo = null;
+    mediaPool = new Map();
+    chat.querySelectorAll('img, .video-box').forEach((el) => { const k = mediaKey(el); if (!mediaPool.has(k)) mediaPool.set(k, []); mediaPool.get(k).push(el); });
+    try {
+      renderAll(true);
+      busy = false;
+      // аватарки рисует ui.js – загруженные ставим на место новых
+      chat.querySelectorAll('.ava img').forEach((el) => { const old = oldMedia(mediaKey(el)); if (old) el.replaceWith(old); });
+    } finally { mediaPool = null; }
+    if (place) place(); else scrollFeed(null);
+    // кнопки не выезжают, темнота не наползает заново – сразу конец; бесконечные анимации идут дальше
+    for (const box of [chat, callEl]) if (box && box.getAnimations) for (const a of box.getAnimations({ subtree: true })) { try { a.finish(); } catch (e) { /* бесконечная */ } }
+  }
+  // Поставить ленту: top – сколько прокручено, null – низ (и держаться низа)
+  function scrollFeed(top) {
+    if (top === null) scrollDown(false);
+    else { stick = false; autoUntil = 0; feed.scrollTop = top; }
+    updateDownBtn();
+  }
+  // Сообщение с [удалит]: показать текст, через его секунды – «Сообщение удалено», как при чтении
+  function liveVanish(id) {
+    const item = engine.state.log.find((x) => x.id === id);
+    if (!item || !item.vanish || vanishing.has(id)) return;
+    vanishLater(item);
+    redrawRow(id, false);
+  }
+  // Чат не видно (открыт редактор): звонок и голосовое молчат
+  function pause() { stopVoice(); clearInterval(callTimer); callTimer = null; }
 }
 
 // Падающий снег за сообщениями: мягкие хлопья разного размера, медленно и чуть вбок, как в окне.

@@ -49,6 +49,18 @@ const cleanFlags = (o) => cleanMap(o, (v) => v === true);
 const copyOwn = (o) => cleanMap(o, () => true);
 const cleanVars = (o) => cleanMap(o, (v) => typeof v === 'number' && isFinite(v));
 const cleanDirs = (o) => cleanMap(o, (v) => v === 1 || v === -1); // state.lastDir: только 1 и -1
+// Необязательные поля: removed (кто удалил главного героя из группы) – есть и похоже на имя, met (незнакомцы, которые уже
+// написали) – не пустое; иначе поля нет
+const cleanWho = (x) => (typeof x === 'string' && !badName(x) ? x.trim().slice(0, 100) : '');
+function groupPart(to, from) {
+  delete to.removed;
+  const who = isObj(from) && hasKey(from, 'removed') ? cleanWho(from.removed) : '';
+  if (who) to.removed = who;
+  delete to.met;
+  const met = isObj(from) && hasKey(from, 'met') ? cleanFlags(from.met) : {};
+  if (Object.keys(met).length) to.met = met;
+  return to;
+}
 const cleanDecisions = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string').slice(0, MAX_DECISIONS) : []);
 
 // Наибольший номер сообщения в ленте
@@ -76,6 +88,7 @@ export function migrateSave(o) {
       state.voteAt = typeof st.voteAt === 'string' ? st.voteAt : null;
       // стрелки «Герои» (C8b) – необязательное поле: есть – только 1 и -1 со своими ключами
       if (hasKey(st, 'lastDir')) state.lastDir = isObj(st.lastDir) ? cleanDirs(st.lastDir) : null;
+      groupPart(state, st);
       // поля Engine, без которых ход читается неверно: нет ended – это «идёт», а не «кончилась»
       state.ended = typeof st.ended === 'string' ? st.ended : null;
       state.atChoice = st.atChoice === true;
@@ -94,7 +107,7 @@ export function migrateSave(o) {
         if (hasKey(sn, 'chars')) r.chars = cleanChars(sn.chars);
         if (hasKey(sn, 'vars')) r.vars = cleanVars(sn.vars);
         if (hasKey(sn, 'lastDir')) r.lastDir = isObj(sn.lastDir) ? cleanDirs(sn.lastDir) : null;
-        return r;
+        return groupPart(r, sn);
       });
       return {
         schema: o.schema, sig: typeof o.sig === 'string' ? o.sig : '', textDate: typeof o.textDate === 'string' ? o.textDate : '',
@@ -104,13 +117,13 @@ export function migrateSave(o) {
   }
 }
 
-// Перенос из базы → { schema, from, chars, vars, flags, decisions } или null. Ключи – только свои и не служебные
+// Перенос из базы → { schema, from, chars, vars, flags, decisions } (и removed, met, если есть) или null. Ключи – только свои и не служебные
 export function migrateCarry(o) {
   if (!isObj(o) || !isInt(o.schema) || o.schema < 1) return null;
-  return {
+  return groupPart({
     schema: o.schema, from: typeof o.from === 'string' ? o.from : '',
     chars: cleanChars(o.chars), vars: cleanVars(o.vars), flags: cleanFlags(o.flags), decisions: cleanDecisions(o.decisions),
-  };
+  }, o);
 }
 
 // Свой выбор из базы → { schema, letter, label, at } или null. letter – 'А'…'Г' (цифра и латинская буква тоже
@@ -162,7 +175,7 @@ export function replay(runner, decisions, tail) {
     const ch = runner.currentChoice();
     const i = (ch.ids || []).indexOf(id);
     if (i < 0) { stopped = true; break; }
-    const ctx = runner.choose(i);
+    const ctx = runner.choose(i, undefined, true); // замок не мешает: решение уже принято раньше
     s.dark = darkAfter(ctx.effects, s.dark);
     done++;
   }

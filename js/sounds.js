@@ -4,8 +4,11 @@
 // Свои звуки (mp3, ogg, wav, m4a) можно загрузить в настройках, тогда [звук имя] играет их.
 import { settings } from './settings.js';
 import { db } from './storage.js';
+import { isUiSound, SOUND_LIMITS, SOUND_MAX_BYTES } from './storysounds.js';
 
 let ac = null, master = null, noiseBuf = null;
+// Поле объекта по имени звука – только своё: [звук constructor], «Звуки: __proto__» – как неизвестный звук (тишина)
+const own = (o, k) => (Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
 const customBuffers = new Map();
 
 function ctx() {
@@ -63,7 +66,7 @@ export function unlockAudio() {
   if (a.state === 'interrupted' || a.state === 'closed') {
     try { a.close(); } catch (e) { /* уже закрыт */ }
     ac = null; master = null; noiseBuf = null;
-    fileBuffers.clear(); voiceBuffers.clear(); customBuffers.clear();
+    fileBuffers.clear(); voiceBuffers.clear(); customBuffers.clear(); fewVoices.clear();
     preloaded = false;
     return unlockAudio();
   }
@@ -296,20 +299,46 @@ const SOUND_SETS = {
 };
 let soundSet = null;
 export function useSoundSet(id) {
-  soundSet = SOUND_SETS[String(id || '').trim().toLowerCase()] || null;
+  soundSet = own(SOUND_SETS, String(id || '').trim().toLowerCase()) || null;
   if (soundSet && ac) Object.keys(soundSet.map).forEach((n) => fileBuffer(n)); // заранее, чтобы первый звук не опаздывал
 }
 export const SOUND_SET_NAMES = Object.keys(SOUND_SETS);
+// ---- Свои звуки истории (ключи «звук:<имя>» в assets.json серии, «движок 2») ----
+// chat.js даёт готовые адреса { имя: адрес } (app.js → storysounds.js проверил путь); про истории sounds.js не знает.
+// Ищутся первыми – раньше набора и общих; звуки интерфейса (UI_SOUNDS) они не заменяют; null – своих звуков нет
+let ownSounds = null;
+let fewOwn = false; // своя история или история друга: в памяти – только последние звуки (их могут прислать сотню)
+const FEW_SOUNDS = 6;
+const ownLoaded = new Set(); // адреса своих звуков в fileBuffers (и провалы) – до выхода из чата
+export function useStorySounds(urls, few = false) {
+  ownSounds = null;
+  fewOwn = few;
+  for (const u of ownLoaded) fileBuffers.delete(u);
+  ownLoaded.clear();
+  if (urls && typeof urls === 'object') {
+    const m = Object.create(null);
+    for (const k of Object.keys(urls)) if (typeof urls[k] === 'string' && urls[k] && !isUiSound(k)) m[k] = urls[k];
+    if (Object.keys(m).length) ownSounds = m;
+  }
+  if (ownSounds && ac) earlySounds(); // заранее, чтобы первый звук не опаздывал
+}
+const earlySounds = () => { const n = Object.keys(ownSounds); (fewOwn ? n.slice(0, FEW_SOUNDS) : n).forEach((x) => fileBuffer(x)); };
+// Адрес своего звука истории по имени или undefined (звуки интерфейса – никогда)
+const ownUrl = (name) => (ownSounds && !isUiSound(name) ? ownSounds[name.normalize('NFC')] : undefined);
+// «synth:удар» вместо адреса – звук, который приложение делает само (свои истории читателя, author/soundlist.js)
+const synthOf = (url) => (/^synth:/.test(url || '') ? own(SYNTH, url.slice(6)) : undefined);
 // [основной адрес, запасной адрес] звука или null
 function soundUrls(name) {
+  const mine = ownUrl(name);
+  if (mine) return synthOf(mine) ? null : [mine, mine];
   if (soundSet) {
-    const file = soundSet.map[name] || soundSet.map[name.split('-')[0]];
+    const file = own(soundSet.map, name) || own(soundSet.map, name.split('-')[0]);
     if (file) {
       const main = soundSet.dir + file + '.mp3';
       return [soundSet.phone.has(file) ? soundSet.dir + 'phone/' + file + '.mp3' : main, main];
     }
   }
-  const url = FILE_SOUNDS[name];
+  const url = own(FILE_SOUNDS, name);
   if (!url) return null;
   const base = url.replace(/^sounds\//, '').replace(/\.mp3$/, '');
   return [PHONE_VERSIONS.has(base) ? 'sounds-phone/' + base + '.mp3' : url, url];
@@ -320,6 +349,14 @@ async function fileBuffer(name) {
   if (!urls) return null;
   const [url, fallback] = urls;
   if (fileBuffers.has(url)) return fileBuffers.get(url);
+  if (ownUrl(name) === url) {
+    // свой звук истории: свои пределы, провал запоминается (общие звуки – как раньше, ниже)
+    const own = ownBuffer(url);
+    fileBuffers.set(url, own);
+    ownLoaded.add(url);
+    if (fewOwn) while (ownLoaded.size > FEW_SOUNDS) { const u = ownLoaded.values().next().value; ownLoaded.delete(u); fileBuffers.delete(u); }
+    return own;
+  }
   const load = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
     .then((b) => new Promise((res, rej) => ac.decodeAudioData(b, res, rej)));
   // не загрузился телефонный вариант – берём оригинал; не загрузился и он – не запоминаем провал, попробуем в следующий раз
@@ -327,6 +364,43 @@ async function fileBuffer(name) {
     .catch(() => { fileBuffers.delete(url); return null; });
   fileBuffers.set(url, p);
   return p;
+}
+
+// Свой звук истории (файл из assets.json): больше SOUND_LIMITS.maxMB – не раскладываем (по Content-Length, без него –
+// по полученным данным, чтение обрывается на пределе), раскладка – не дольше 10 с, длиннее maxSec – не играем.
+// Ответ – звук или null; null остаётся в fileBuffers до выхода из чата (битый файл не качается на каждый [звук])
+async function ownBuffer(url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    const len = parseInt(r.headers.get('Content-Length') || '', 10);
+    if (len > SOUND_MAX_BYTES) return null;
+    const bytes = await readLimited(r, SOUND_MAX_BYTES);
+    if (!bytes) return null;
+    const decode = new Promise((res, rej) => { const pr = ac.decodeAudioData(bytes, res, rej); if (pr && pr.catch) pr.catch(rej); });
+    let timer = 0;
+    const buf = await Promise.race([decode, new Promise((res) => { timer = setTimeout(() => res(null), 10000); })]);
+    clearTimeout(timer);
+    return buf && buf.duration <= SOUND_LIMITS.maxSec ? buf : null;
+  } catch (e) { return null; }
+}
+// Тело ответа не больше max байт (больше – null, чтение обрывается); без потока – целиком и сверка размера
+async function readLimited(r, max) {
+  if (!r.body || !r.body.getReader) { const b = await r.arrayBuffer(); return b.byteLength > max ? null : b; }
+  const reader = r.body.getReader();
+  const chunks = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { try { reader.cancel().catch(() => {}); } catch (e) { /* уже закрыт */ } return null; }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) { out.set(c, o); o += c.byteLength; }
+  return out.buffer;
 }
 
 // Вибрация к звукам (на «страшных» звуках – обязательно)
@@ -373,7 +447,7 @@ export function vibrate(pattern) {
 export function hapticNow(step) {
   if (navigator.vibrate || !settings.vibration || !step) return;
   let pattern = null;
-  for (const n of step.sounds || []) { const k = (n || '').trim().toLowerCase(); pattern = pattern || VIBRO[k] || VIBRO[k.split('-')[0]]; }
+  for (const n of step.sounds || []) { const k = (n || '').trim().toLowerCase(); pattern = pattern || own(VIBRO, k) || own(VIBRO, k.split('-')[0]); }
   for (const v of step.vibro || []) pattern = pattern || v;
   for (const e of step.effects || []) { const key = Object.keys(FX_VIBRO).find((k) => e.startsWith(k.slice(0, 4))); pattern = pattern || (key && FX_VIBRO[key]); }
   if (pattern) iosHaptics(pattern);
@@ -431,13 +505,15 @@ export async function play(name, { auto = false } = {}) {
   // вариант «шаги-улица»: если такого звука нет, берём основной «шаги»
   const base = name.split('-')[0];
   // вибрация – отдельный переключатель: она работает и тогда, когда звук выключен (исправлено 06.12.2026)
-  if (!auto) vibrate(VIBRO[name] || VIBRO[base]);
+  if (!auto) vibrate(own(VIBRO, name) || own(VIBRO, base));
   if (!settings.sound) return;
   if (auto && !settings.msgSounds) return;
   const a = ctx();
   if (!a) return;
+  const made = synthOf(ownUrl(name));
+  if (made) { if (a.state !== 'running') await wake(a); made(a.currentTime + 0.02); return; }
   let buf = (await customBuffer(name)) || (await fileBuffer(name));
-  if (!buf && base !== name && !SYNTH[name]) { buf = (await customBuffer(base)) || (await fileBuffer(base)); name = base; }
+  if (!buf && base !== name && !own(SYNTH, name)) { buf = (await customBuffer(base)) || (await fileBuffer(base)); name = base; }
   // iPhone мог усыпить звук (звонок, свернули приложение, играло видео) – ждём, пока проснётся, иначе звук пропадёт
   if (a.state !== 'running') await wake(a);
   if (buf) {
@@ -447,7 +523,7 @@ export async function play(name, { auto = false } = {}) {
     s.start();
     return;
   }
-  const fn = SYNTH[name];
+  const fn = own(SYNTH, name);
   if (fn) fn(a.currentTime + 0.02);
 }
 
@@ -470,6 +546,31 @@ export function voiceBuffer(url) {
   voiceBuffers.set(url, p);
   return p;
 }
+// Голосовые своей истории и истории друга: минута в памяти – 11–23 МБ, а прислать могут две сотни. Раскрываем по
+// одному, держим два последних; now – нажали ▶, ждать очереди нельзя. Вышли из чата – freeVoices()
+const FEW_VOICES = 2;
+const fewVoices = new Map(); // адрес → звук, давние впереди
+let voiceTurn = 0, voiceQueue = Promise.resolve();
+export function fewVoice(url, now = false) {
+  const me = voiceTurn;
+  const load = async () => {
+    const a = ctx();
+    if (me !== voiceTurn || !a) return null;
+    let b = fewVoices.get(url);
+    if (!b) {
+      try { const r = await fetch(url); if (!r.ok) return null; const x = await r.arrayBuffer(); b = await new Promise((res, rej) => { const pr = a.decodeAudioData(x, res, rej); if (pr && pr.catch) pr.catch(rej); }); } catch (e) { return null; }
+      if (me !== voiceTurn) return null;
+    }
+    fewVoices.delete(url); fewVoices.set(url, b);
+    while (fewVoices.size > FEW_VOICES) fewVoices.delete(fewVoices.keys().next().value);
+    return b;
+  };
+  if (now) return load();
+  const p = voiceQueue.then(load);
+  voiceQueue = p.then(() => {});
+  return p;
+}
+export function freeVoices() { voiceTurn++; voiceQueue = Promise.resolve(); fewVoices.clear(); }
 // Сыграть голосовое с места offset (секунды). Возвращает { pos(), stop() }; onEnd – когда доиграло само.
 export async function playVoice(buf, offset, onEnd) {
   const a = ctx();
@@ -510,10 +611,11 @@ export function preloadSounds() {
   if (!ctx()) return;
   Object.keys(FILE_SOUNDS).forEach((n) => fileBuffer(n));
   if (soundSet) Object.keys(soundSet.map).forEach((n) => fileBuffer(n));
+  if (ownSounds) earlySounds();
 }
 
 // ---- Свои звуки ----
-export const SOUND_LIMITS = { maxMB: 3, maxSec: 30 };
+export { SOUND_LIMITS }; // числа – в storysounds.js (одно место для приложения, проверок и редактора)
 
 async function customBuffer(name) {
   if (customBuffers.has(name)) return customBuffers.get(name);

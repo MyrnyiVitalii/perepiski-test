@@ -3,6 +3,7 @@ import { parseStory } from './parser.js';
 import { detectFormat, parseStory2 } from './narrative/format.js';
 import { saveKey, prevKey } from './narrative/saves.js';
 import { parseVotesFile } from './narrative/votes.js';
+import { storySounds } from './storysounds.js';
 import { testMode, testOnly } from './testpanel.js';
 import { askPersistent, db } from './storage.js';
 import { loadSettings } from './settings.js';
@@ -12,6 +13,7 @@ import { openNotes } from './notes.js';
 import { h, clearOverlays } from './ui.js';
 import { t } from './i18n.js';
 import { startUpdateBar } from './updates.js';
+import { OWN_STORIES, isOwnHash, openOwn, ownHome } from './own.js';
 
 const root = document.getElementById('app');
 let records = [];
@@ -36,7 +38,19 @@ async function loadBundled(id, folder, isDemo, v = 1) {
     id, isDemo, story, errors, sig: textSig(text), v, format,
     resolve: (file) => (file && map[file] ? folder + '/' + map[file] : ''),
     files: Object.values(map).map((v) => folder + '/' + v), // все картинки истории – чтобы заранее загрузить, пока читают
+    sounds: ownSoundUrls(map, folder), // свои звуки «звук:<имя>» → адрес (sounds.js → useStorySounds)
   };
+}
+
+// Свои звуки серии из assets.json: { имя: адрес } или null (нет ни одного годного – как раньше)
+function ownSoundUrls(map, folder) {
+  const { sounds, problems } = storySounds(map);
+  if (problems.length) console.warn('Свои звуки: ' + folder, problems);
+  const names = Object.keys(sounds);
+  if (!names.length) return null;
+  const out = Object.create(null);
+  for (const n of names) out[n] = folder + '/' + sounds[n];
+  return out;
 }
 
 const loadDemo = () => loadBundled('demo', 'demo', true);
@@ -97,6 +111,7 @@ async function route() {
   // При переходе между экранами закрываем открытые шторки, меню и просмотр фото
   document.querySelectorAll('.sheet-back, .menu-back, .viewer, .scene-cover, .intro, .scene-cut, .call-banner, .dlg-back').forEach((el) => el.remove());
   clearOverlays();
+  if (isOwnHash()) { await openOwn(root); return; } // свои истории читателя (author/)
   if (location.hash === '#notes') {
     await openNotes(root, {
       onExit: () => { if (openedFromList) { openedFromList = false; history.back(); } else location.replace('#'); },
@@ -140,12 +155,14 @@ async function route() {
   }
   openedFromList = false;
   folderFromList = false;
-  await renderLibrary(root, records, {
+  const list = renderLibrary(root, records, {
     onOpen: (rec) => { openedFromList = true; chatFrom = '#'; location.hash = '#chat/' + encodeURIComponent(rec.id); },
     onDelete: deleteStory,
     onOpenNotes: () => { openedFromList = true; location.hash = '#notes'; },
     onOpenFolder: (name) => { folderFromList = true; location.hash = folderHash(name); },
   });
+  if (OWN_STORIES) await ownHome(root, list); // вкладки и «От друзей»
+  await list;
 }
 
 // ---------- Удалённые переписки ----------

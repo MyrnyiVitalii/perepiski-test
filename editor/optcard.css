@@ -1,0 +1,81 @@
+/* K5: карточка варианта (макеты 03A и 03B) и меню «Изменить ещё что-то» */
+.oc-head { margin-bottom: 8px; }
+.oc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; padding: 8px 0 24px; }
+.oc-grid[data-n="1"] { grid-template-columns: minmax(0, 520px); }
+.oc-grid[data-n="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.oc-grid[data-n="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.oc-card { background: #fff; border: 1px solid #cfc8bb; border-radius: 14px; padding: 4px 18px 14px; display: flex; flex-direction: column; min-width: 0; }
+.oc-card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.oc-sec { padding: 14px 0 12px; border-bottom: 1px solid #e6e1d8; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.oc-sec:last-of-type { border-bottom: 0; }
+.oc-t { margin: 0; font-size: 13px; font-weight: 400; color: #6a645c; }
+.oc-label { display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; background: #f3f0fd; border: 1px solid #d3c8f5; border-radius: 10px; padding: 9px 12px; }
+.oc-label-t { font-size: 15px; font-weight: 650; padding: 0 4px; }
+.oc-line { display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.oc-small { margin: 0; font-size: 13px; color: #6a645c; }
+.oc-desc { font-size: 13px; color: #4a453e; padding: 0 4px; }
+.oc-bubble { display: inline-flex; flex-direction: column; gap: 2px; background: #efece5; border-radius: 12px; padding: 7px 12px; font-size: 14px; max-width: 100%; overflow-wrap: anywhere; }
+.oc-bubble.me { background: #e6e0f9; }
+.oc-who { font-size: 13px; font-weight: 650; }
+.oc-ed { cursor: text; border-radius: 8px; }
+.oc-ed:hover, .oc-ed:focus { outline: 2px solid #d3c8f5; outline-offset: 1px; }
+.oc-seg { display: inline-flex; border: 1px solid #cfc8bb; border-radius: 10px; overflow: hidden; }
+.oc-seg-b { height: 32px; padding: 0 12px; border: 0; border-right: 1px solid #cfc8bb; background: #fff; color: #23211d; font: inherit; font-size: 13px; cursor: pointer; }
+.oc-seg-b:last-child { border-right: 0; }
+.oc-seg-b.on { background: #6b4fd8; color: #fff; font-weight: 600; }
+.oc-seg-b:disabled { cursor: default; }
+.oc-seg-b:disabled:not(.on) { color: #9a948b; }
+.oc-fx { display: flex; align-items: center; gap: 8px; width: 100%; font-size: 14px; min-height: 32px; }
+.oc-fx.kill { color: #a82626; font-weight: 600; }
+.oc-fx.oc-sub { padding-left: 28px; color: #23211d; cursor: pointer; }
+.oc-fx-var { color: #23211d; }
+.oc-ic { flex: 0 0 20px; text-align: center; color: #6b4fd8; }
+.oc-fx.kill .oc-ic { color: #a82626; }
+.oc-flag { font-weight: 650; padding: 0 3px; }
+.oc-step { display: inline-flex; align-items: center; border: 1px solid #cfc8bb; border-radius: 9px; overflow: hidden; height: 30px; }
+.oc-step-b { width: 30px; height: 30px; border: 0; background: #fff; font: inherit; font-size: 15px; color: #4a453e; cursor: pointer; }
+.oc-step-b:hover:not(:disabled) { background: #f3f0fd; }
+.oc-step-b:disabled { color: #b9b3a9; cursor: default; }
+.oc-step-v { min-width: 34px; text-align: center; font-weight: 650; font-variant-numeric: tabular-nums; }
+.oc-pick { font: inherit; font-size: 14px; font-weight: 650; border: 1px solid transparent; border-radius: 8px; background: transparent; padding: 2px 4px; cursor: pointer; }
+.oc-pick:hover:not(:disabled), .oc-pick:focus { border-color: #cfc8bb; outline: none; }
+.oc-pick:disabled { cursor: default; appearance: none; color: inherit; }
+.oc-tg { appearance: none; flex: none; width: 34px; height: 20px; margin: 0; border-radius: 10px; background: #cfc8bb; position: relative; cursor: pointer; transition: background .15s; }
+.oc-tg::before { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: left .15s; }
+.oc-tg:checked { background: #6b4fd8; }
+.oc-tg:checked::before { left: 16px; }
+.oc-tg:focus-visible { outline: 2px solid #6b4fd8; outline-offset: 2px; }
+.oc-tg:disabled { cursor: default; opacity: .6; }
+.oc-x { flex: none; width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: #6a645c; font-size: 18px; line-height: 1; cursor: pointer; }
+.oc-x:hover { background: #ece8e0; color: #23211d; }
+.oc-add { border: 0; background: transparent; color: #6b4fd8; font: inherit; font-size: 14px; padding: 2px 0; cursor: pointer; }
+.oc-add:hover { text-decoration: underline; }
+.oc-next { width: 100%; }
+.oc-next:disabled { color: #4a453e; background: #f7f5f0; }
+.oc-field { display: flex; align-items: center; gap: 8px; width: 100%; }
+.oc-field .oc-in { flex: 1; }
+.oc-field .tb { flex: none; height: 36px; padding: 0 12px; border-radius: 10px; font-size: 14px; white-space: nowrap; }
+.oc-field .tb.main { background: #6b4fd8; border-color: #6b4fd8; color: #fff; font-weight: 600; }
+.oc-branch-form { flex-wrap: wrap; }
+.oc-err { margin: 6px 0 0; }
+.oc-menu { position: fixed; z-index: 20; width: 380px; background: #fff; border: 1px solid #d8d2c7; border-radius: 12px; box-shadow: 0 10px 30px rgba(0, 0, 0, .14); padding: 6px; display: flex; flex-direction: column; }
+.oc-mi { display: flex; gap: 10px; align-items: flex-start; text-align: left; border: 0; background: transparent; border-radius: 8px; padding: 8px 10px; font: inherit; cursor: pointer; }
+.oc-mi:hover, .oc-mi:focus { background: #f3f0fd; outline: none; }
+.oc-mi .oc-ic { padding-top: 2px; }
+.oc-mi-t { display: flex; flex-direction: column; gap: 1px; }
+.oc-mi-t b { font-size: 14px; font-weight: 650; color: #23211d; }
+.oc-mi-t span { font-size: 12.5px; color: #6a645c; }
+/* вопрос перед тем, как убрать имя, которое читают условия */
+.oc-ask { width: 100%; box-sizing: border-box; background: #fff7e6; border: 1px solid #e2b45a; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.oc-ask-t { margin: 0; font-weight: 650; font-size: 14px; }
+.oc-ask ul { margin: 0; padding-left: 20px; font-size: 13.5px; }
+.oc-ask .oc-field { justify-content: flex-end; }
+/* кнопка в сцене открывает карточку */
+.pg-opt.oc-open { cursor: pointer; }
+.pg-opt.oc-open:hover { border-color: var(--accent); }
+@media (max-width: 1100px) { .oc-grid, .oc-grid[data-n="3"] { grid-template-columns: minmax(0, 1fr); } }
+/* карточка условия «если»: поля в две колонки */
+.pg-card[data-act="pg-cond"] { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+.pg-card[data-act="pg-cond"] > .pg-card-top, .pg-card[data-act="pg-cond"] > .pg-card-foot, .pg-card[data-act="pg-cond"] > .pg-note { grid-column: 1 / -1; }
+.pg-card[data-act="pg-cond"] > .pg-f:has(select[data-field^="kind"]) { grid-column: 1 / -1; }
+.oc-why { color: #8a5a00; }

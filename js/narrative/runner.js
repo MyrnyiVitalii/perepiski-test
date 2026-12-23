@@ -4,7 +4,7 @@
 // Чистый модуль: без страницы и DOM, работает и в Node (тесты T3, T4, проверка сюжета).
 import { Engine } from '../engine.js';
 import { initState, copyNarr, heroChanges, varKey } from './state.js';
-import { applyEffect, testCondition, hasKey, CONDITIONS } from './rules.js';
+import { applyEffect, testCondition, whyNot, hasKey, CONDITIONS } from './rules.js';
 import { voteResult, letterIndex, LETTERS, parseVotesFile, cleanLabel, VOTES_SCHEMA } from './votes.js';
 
 // Серая строка после ответа Иры на кнопке с «запомнится:»
@@ -15,6 +15,13 @@ export const RESULT_TIE = 'Голосов поровну – решил авто
 export const RESULT_LOW = 'Голосов мало – решил автор канала: ';
 export const RESULT_SUB = 'Твой выбор: ';
 export const BECAUSE_TEXT = 'Потому что ';
+// Главного героя удалили из группы и вернули – слова как в обычных мессенджерах
+const REMOVED_VERB = { 'ж': 'удалила', 'м': 'удалил', '': 'удалил(а)' };
+const RETURNED_VERB = { 'ж': 'добавила', 'м': 'добавил', '': 'добавил(а)' };
+export const groupText = (t, who, gender) => (t === 'removed'
+  ? `${who} ${REMOVED_VERB[gender] || REMOVED_VERB['']} вас из группы` : `${who} ${RETURNED_VERB[gender] || RETURNED_VERB['']} вас в группу`);
+// Чего нет на экране, пока главный герой вне группы: этого в ней не видно
+const IN_GROUP = ['msg', 'react', 'edit', 'pin'];
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
 
 // Копия своих полей объекта (числа, флаги): без унаследованных и служебных имён
@@ -57,6 +64,8 @@ export class StoryRunner extends Engine {
     s.chars = n.chars;
     s.vars = n.vars;
     s.flags = n.flags;
+    if (n.removed) s.removed = n.removed;
+    if (n.met) s.met = n.met;
     s.decisions = [];
     s.tail = 0;
     s.voteAt = null;
@@ -74,6 +83,8 @@ export class StoryRunner extends Engine {
     snap.tail = s.tail;
     snap.voteAt = s.voteAt;
     snap.lastDir = s.lastDir ? ownCopy(s.lastDir) : null;
+    if (s.removed) snap.removed = s.removed;
+    if (s.met) snap.met = ownCopy(s.met);
   }
 
   restore(snap) {
@@ -96,6 +107,35 @@ export class StoryRunner extends Engine {
     if (typeof snap.tail === 'number') s.tail = snap.tail;
     if (snap.voteAt !== undefined) s.voteAt = snap.voteAt;
     if (snap.lastDir !== undefined) s.lastDir = snap.lastDir ? ownCopy(snap.lastDir) : null;
+    if (snap.removed) s.removed = snap.removed; else delete s.removed;
+    if (snap.met) s.met = ownCopy(snap.met); else delete s.met;
+  }
+
+  // На экране группа, в которой главного героя нет: писать нельзя, чужие сообщения не видны
+  groupClosed() { return !!this.state.removed && !this.state.room && this.story.isGroup; }
+
+  // Знаком ли главный герой с этим: «не знакомы» – только после того, как тот написал сам
+  knows(name) {
+    const c = hasKey(this.story.characters, name) ? this.story.characters[name] : null;
+    return !(c && c.stranger) || !!(this.state.met && hasKey(this.state.met, name) && this.state.met[name]);
+  }
+
+  // Кому главный герой может написать лично: живые герои из «Персонажи:», кроме незнакомцев
+  friends() {
+    const story = this.story;
+    return story.charOrder.filter((n) => story.characters[n].declared && !this.isMe(n) && !this.isDead(n) && this.knows(n));
+  }
+
+  // [удалили из группы Рома], [вернули в группу Инга]: на экране – группа, строка от мессенджера. Уже удалён, не удалён
+  // или писать лично некому (тупик – проверка сюжета, U2) – события нет
+  groupEvent(n, ctx) {
+    const s = this.state;
+    if (!!s.removed === (n.t === 'removed')) return 'next'; // повтор: ничего не случилось – и чат на экране тот же
+    if (s.room) { s.room = null; ctx.roomChanged = true; }
+    if (n.t === 'removed' && !this.friends().length) return 'next';
+    if (!applyEffect(s, n, this.story)) return 'next';
+    const c = hasKey(this.story.characters, n.who) ? this.story.characters[n.who] : null;
+    return this.makeItem({ t: 'system', text: groupText(n.t, n.who, (c && c.gender) || ''), notice: n.t });
   }
 
   // Куда последний раз сдвинулось каждое число героя – стрелки на экране «Герои» (C8b): state.lastDir['страх:Вики'] = 1 | -1.
@@ -124,7 +164,10 @@ export class StoryRunner extends Engine {
       if (!this.evalCond(n.cond)) return 'next';
       n = n.node;
     }
+    if (IN_GROUP.indexOf(n.t) >= 0 && this.groupClosed()) { this.state.nextTyping = null; return 'next'; }
     switch (n.t) {
+      case 'removed': case 'returned':
+        return this.groupEvent(n, ctx);
       case 'kill':
         if (applyEffect(this.state, n, this.story)) (ctx.deaths || (ctx.deaths = [])).push(n.who);
         return 'next';
@@ -146,6 +189,12 @@ export class StoryRunner extends Engine {
         if (n.kind && r && typeof r === 'object') r.kind = n.kind;
         return r;
       }
+      case 'msg': {
+        // незнакомец написал сам – теперь знакомы
+        const r = super.process(n, ctx);
+        if (!this.knows(n.who)) this.state.met = Object.assign(ownCopy(this.state.met), { [n.who]: true });
+        return r;
+      }
       default:
         return super.process(n, ctx);
     }
@@ -165,14 +214,31 @@ export class StoryRunner extends Engine {
     return ctx;
   }
 
-  // Кнопка: сообщения Иры, флаги и переход – Engine; потом «меняет:», «запомнится:», код решения
-  choose(i, typed) {
+  // Кнопки с замком («нужно: …»): причина у каждой кнопки выбора или '' – открыта. Замков нет у голосования, его повтора
+  // и звонка. Закрыты все (так быть не должно – проверка сюжета, L1) – последняя открыта: тупика не бывает.
+  // asIs – для проверки сюжета: все закрыты – так и сказать
+  locks(node = this.currentChoice(), asIs = false) {
+    const opts = (node && node.options) || [];
+    const res = opts.map((o) => {
+      if (!o.need || node.vote || o.vote || this.state.call || testCondition(this.state, o.need, this.story)) return '';
+      return o.lock || whyNot(this.state, o.need, this.story);
+    });
+    if (!asIs && res.length && res.every(Boolean)) res[res.length - 1] = '';
+    return res;
+  }
+
+  // Кнопка: сообщения Иры, флаги и переход – Engine; потом «меняет:», «запомнится:», код решения. Закрытая – null.
+  // force – повтор решений (saves.js): уже принятое решение остаётся, даже если условие потом поменяли в тексте
+  choose(i, typed, force = false) {
     const node = this.currentChoice();
+    if (node && !force && this.locks(node)[i]) return null;
     const before = ownCopy(this.state.vars);
+    const s = this.state, len = s.log.length, seq = s.seq;
     const ctx = super.choose(i, typed);
     if (!ctx) return ctx;
     ctx.deaths = [];
-    const s = this.state;
+    // вне группы сообщение главного героя никуда не уходит (в тексте истории так быть не должно – проверка сюжета, U1)
+    if (this.groupClosed()) { s.log.length = len; s.seq = seq; ctx.items = []; ctx.item = null; }
     const opt = node.options[i];
     for (const e of opt.effects || []) {
       if (applyEffect(s, e, this.story) && e.op === 'kill') ctx.deaths.push(e.who);
@@ -253,9 +319,12 @@ export class StoryRunner extends Engine {
   // Перенос в следующую серию (ключ v2|carry|…, пишет chat.js): у голосования или в конце серии
   carryOut(from = '') {
     const s = this.state;
-    return {
+    const c = {
       schema: 1, from: String(from || ''),
       chars: copyNarr(s.chars), vars: ownCopy(s.vars), flags: ownCopy(s.flags), decisions: s.decisions.slice(),
     };
+    if (s.removed) c.removed = s.removed; // вне группы и в следующей серии – пока не вернут
+    if (s.met) c.met = ownCopy(s.met); // и знакомство не забывается
+    return c;
   }
 }

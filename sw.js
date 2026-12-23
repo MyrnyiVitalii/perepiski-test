@@ -31,6 +31,18 @@ async function siteClients() {
   const scope = self.registration.scope;
   return (await self.clients.matchAll({ includeUncontrolled: true, type: 'window' })).filter((c) => c.url.startsWith(scope));
 }
+// Свои истории читателя: «Создать» и «Мои истории» работают без интернета (author/ и чистые правки из editor/shared).
+// Качаем только там, где они включены (js/own.js → testMode: тестовый сайт и компьютер). Включаются на основном – поменять и OWN
+const OWN = SITE === 'perepiski-test' || ['127.0.0.1', 'localhost', '[::1]'].includes(self.location.hostname);
+const AUTHOR = [
+  'author/author.css',
+  'author/backs.js', 'author/begins.js', 'author/check.js', 'author/copyfile.js', 'author/download.js', 'author/edit.js', 'author/feedview.js', 'author/file.js', 'author/heroops.js', 'author/holes.js', 'author/home.js', 'author/icons.js',
+  'author/info.js', 'author/insert.js', 'author/media.js', 'author/model.js', 'author/new.js', 'author/pathmap.js', 'author/paths.js', 'author/photo.js', 'author/player.js', 'author/read.js', 'author/readrun.js', 'author/record.js', 'author/rooms.js', 'author/send.js', 'author/shelf.js', 'author/soundlen.js', 'author/soundlist.js', 'author/store.js',
+  'author/tabs.js', 'author/texts.js', 'author/trust.js', 'author/ui.js', 'author/wav.js', 'author/write.js',
+  'editor/shared/bidi.js', 'editor/shared/chatview.js', 'editor/shared/diff.js', 'editor/shared/history.js', 'editor/shared/kinds.js', 'editor/shared/lines.js', 'editor/shared/mapmodel.js', 'editor/shared/markup.js',
+  'editor/shared/mediause.js', 'editor/shared/newstory.js', 'editor/shared/optionops.js', 'editor/shared/patch.js', 'editor/shared/pathops.js', 'editor/shared/peopleops.js', 'editor/shared/tree-intents.js', 'editor/shared/treeops.js',
+  'editor/shared/verify.js',
+];
 const SHELL = [
   './', 'index.html', 'manifest.json', 'css/app.css',
   'js/app.js', 'js/chat.js', 'js/engine.js', 'js/fx.js', 'js/i18n.js', 'js/images.js', 'js/intro.js', 'js/library.js', 'js/notes.js',
@@ -38,7 +50,9 @@ const SHELL = [
   // ядро сюжета, формат 2 (этап 1 сюжетного движка, 20.12.2026)
   'js/narrative/rules.js', 'js/narrative/state.js', 'js/narrative/format.js', 'js/narrative/runner.js', 'js/narrative/saves.js', 'js/narrative/analyzer.js', 'js/testpanel.js',
   'js/narrative/votes.js', // голосования зрителей: значки, stories/votes.json, проценты (этап 2, C12)
+  'js/storysounds.js', // свои звуки истории «звук:<имя>» в assets.json («движок 2»)
   'js/heroes.js', // плашка изменений и экран «Герои» (формат 2, C8b)
+  'js/own.js', ...AUTHOR,
   'lang/ru.js', 'vendor/powerglitch/powerglitch.esm.js',
   'fonts/playfair-cyrillic.woff2', 'fonts/playfair-latin.woff2', 'fonts/oswald-cyrillic.woff2', 'fonts/oswald-latin.woff2',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
@@ -49,6 +63,9 @@ const SHELL = [
   // свой набор звуков «Платы в новогоднюю ночь» – чтобы и он работал без интернета (08.12.2026)
   'sounds-plata/blizzard.mp3', 'sounds-plata/burning-paper.mp3', 'sounds-plata/clock.mp3', 'sounds-plata/cold-drone.mp3', 'sounds-plata/dog-growl.mp3', 'sounds-plata/doorbell.mp3', 'sounds-plata/final.mp3', 'sounds-plata/fireworks.mp3', 'sounds-plata/frozen-door.mp3', 'sounds-plata/heart.mp3', 'sounds-plata/hit.mp3', 'sounds-plata/ice.mp3', 'sounds-plata/kids-laugh.mp3', 'sounds-plata/knock-glass.mp3', 'sounds-plata/music-box.mp3', 'sounds-plata/sleigh-bells.mp3', 'sounds-plata/snow-steps.mp3', 'sounds-plata/static.mp3', 'sounds-plata/whisper.mp3', 'sounds-plata/phone/cold-drone.mp3', 'sounds-plata/phone/frozen-door.mp3', 'sounds-plata/phone/heart.mp3', 'sounds-plata/phone/hit.mp3', 'sounds-plata/phone/knock-glass.mp3', 'sounds-plata/phone/snow-steps.mp3',
 ];
+// Что нужно этой копии сайта: где своих историй нет – без них. Не скачался файл author/ – установка всё равно идёт
+// дальше (зрителю он не нужен), докачает «sync»
+const NEED = OWN ? SHELL : SHELL.filter((u) => !AUTHOR.includes(u));
 
 const isText = (url) => url.pathname.endsWith('/') || /\.(html|js|mjs|css|json|txt)$/i.test(url.pathname);
 const PARALLEL = 6;
@@ -97,20 +114,20 @@ self.addEventListener('install', (e) => {
     // Только то, что нужно: тексты кода – проверить свежесть, звуки/шрифты/иконки – только если их ещё нет в памяти.
     // По 6 файлов сразу; полоска загрузки в приложении показывает «N из M».
     let done = 0, failed = null;
-    report('shell', 0, SHELL.length);
-    await pool(SHELL, PARALLEL, async (u) => {
+    report('shell', 0, NEED.length);
+    await pool(NEED, PARALLEL, async (u) => {
       try {
         const url = new URL(u, self.registration.scope);
         const old = await cache.match(url.href, { ignoreVary: true });
         if (old && !isText(url)) return;
         const r = await fetch(url.href, { cache: 'no-cache' });
-        if (!r.ok) { if (!old) failed = u; return; }
+        if (!r.ok) { if (!old && !AUTHOR.includes(u)) failed = u; return; }
         const changed = old && await differs(old, r);
         await cache.put(url.href, r);
         if (changed) notifyUpdate();
       } catch (err) {
-        if (!(await cache.match(new URL(u, self.registration.scope).href, { ignoreVary: true }))) failed = u;
-      } finally { report('shell', ++done, SHELL.length); }
+        if (!AUTHOR.includes(u) && !(await cache.match(new URL(u, self.registration.scope).href, { ignoreVary: true }))) failed = u;
+      } finally { report('shell', ++done, NEED.length); }
     });
     if (failed) throw new Error('Не скачался ' + failed);
     // истории и картинки докачает «sync», о котором приложение просит при каждом запуске – установку им не задерживаем
@@ -199,7 +216,7 @@ async function staleRevalidate(e, req) {
 async function checkCode() {
   const cache = await caches.open(CACHE);
   const base = self.registration.scope;
-  const texts = SHELL.filter((u) => isText(new URL(u, base)));
+  const texts = NEED.filter((u) => isText(new URL(u, base)));
   await pool(texts, PARALLEL, async (u) => {
     const href = new URL(u, base).href;
     const old = await cache.match(href, { ignoreVary: true });
@@ -236,6 +253,17 @@ async function report(stage, done, total, offline = false) {
   } catch (err) { /* нет окон */ }
 }
 
+// Адрес файла из assets.json для докачки: только строка, тот же сайт и путь внутри <scope>stories/ (серии и общие
+// папки «../dom-common/…») или <scope>demo/ (демо лежит там). Иначе null – файл пропускается молча (безопасность 22.12.2026)
+function assetHref(v, dir, base) {
+  if (typeof v !== 'string') return null;
+  let u;
+  try { u = new URL(v, dir); } catch (err) { return null; }
+  if (u.origin !== new URL(base).origin) return null;
+  const p = u.pathname;
+  return p.startsWith(new URL('stories/', base).pathname) || p.startsWith(new URL('demo/', base).pathname) ? u.href : null;
+}
+
 async function syncStories(skip) {
   const cache = await caches.open(CACHE);
   const base = self.registration.scope;
@@ -263,11 +291,14 @@ async function syncStories(skip) {
       const r = await fetch(u, { cache: 'no-cache' });
       if (r.ok) {
         await putText(cache, u, r);
-        if (name === 'assets.json') for (const v of Object.values(await r.json())) files.add(new URL(v, dir).href);
+        if (name === 'assets.json') {
+          const map = await r.json();
+          if (map && typeof map === 'object') for (const v of Object.values(map)) { const u = assetHref(v, dir, base); if (u) files.add(u); }
+        }
       }
     } finally { report('sync', ++done, total); }
   });
-  for (const u of SHELL) files.add(new URL(u, base).href);
+  for (const u of NEED) files.add(new URL(u, base).href);
   total += files.size;
   let failed = 0;
   await pool(files, PARALLEL, async (u) => {

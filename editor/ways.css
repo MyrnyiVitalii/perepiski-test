@@ -1,0 +1,107 @@
+/* J2б: «Переписка | Редактор | Рядом» и живая переписка. Что на экране – data-way у .app: chat, edit, both, none.
+   Правила экранов – Правила_экранов.md, разделы 1 и 2 */
+:root { --live: 412px; --topH: 56px; }
+
+/* ---- переключатель: кнопки одной ширины, выбранная – белая, с рамкой и жирными словами ---- */
+.ways { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 3px; border-radius: 12px; background: #ece8e0; }
+.ways[hidden], .way[hidden] { display: none; }
+.way { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 126px; height: 32px; padding: 0 12px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: #4a453e; font: inherit; font-size: 14px; cursor: pointer; }
+.way:hover { color: var(--ink); background: #e2ddd2; }
+.way[aria-checked="true"] { background: #fff; border-color: #cfc8bb; color: var(--ink); font-weight: 650; box-shadow: 0 1px 3px rgba(35, 33, 29, .12); }
+.way:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.way-i { flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; stroke-linecap: round; }
+.way[aria-checked="true"] .way-i { stroke: var(--accent); stroke-width: 1.7; }
+
+.top { position: relative; }
+/* по середине окна: слова справа («Не сохранено: 3 правки») меняются, кнопки стоят */
+@media (min-width: 1200px) { .top .ways { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); } }
+/* в нешироком окне строка про движок – внизу, рядом с публикацией */
+.foot { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.foot-engine { display: none; }
+@media (max-width: 1599px) {
+  .app:not([data-way="none"]) .engine { display: none; }
+  .app[data-way]:not([data-way="none"]) .foot-engine { display: inline; }
+}
+
+/* ---- место переписки ---- */
+.live { grid-area: live; position: relative; min-width: 0; min-height: 0; }
+.live[hidden] { display: none; }
+.live-box { position: relative; height: 100%; overflow: hidden; background: var(--bg); }
+.live-frame { display: block; width: 100%; height: 100%; border: 0; }
+.live-frame.off { visibility: hidden; }
+.live-wait { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 24px; color: var(--muted); font-size: 14px; }
+.live-wait[hidden], .live-say[hidden] { display: none; }
+/* слова поверх переписки: под её шапкой, ничего не сдвигают */
+.live-say { position: absolute; top: 72px; left: 12px; right: 12px; margin: 0; padding: 9px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; color: #4a453e; font-size: 13px; line-height: 1.4; box-shadow: 0 6px 18px rgba(0, 0, 0, .22); overflow-wrap: anywhere; pointer-events: none; }
+.live-say.warn { background: var(--warn-bg); color: var(--warn-ink); border-color: #ecd08c; font-size: 14px; }
+.live-say.only { top: 50%; left: 24px; right: 24px; transform: translateY(-50%); background: var(--warn-bg); color: var(--warn-ink); border-color: #ecd08c; font-size: 14px; text-align: center; box-shadow: none; padding: 16px 20px; }
+
+/* «Рядом»: переписка справа, шириной с телефон, во всю высоту; дереву и сцене – остальное */
+.app[data-way="both"] { grid-template-columns: 250px minmax(0, 1fr) var(--live); grid-template-areas: "top top top" "bar bar bar" "side main live" "foot foot foot"; }
+.app[data-way="both"] .live { border-left: 1px solid var(--line); }
+/* старая панель текста сцены встаёт на место переписки, схема остаётся как есть */
+#app[data-way="both"]:has(> .panel) { --side: 10px; }
+.app[data-way="both"] > .panel { width: var(--live); box-shadow: none; }
+.app[data-way="both"]:has(> .panel) .live-box { visibility: hidden; }
+.app[data-way="both"] .note { max-width: min(560px, calc(100vw - 250px - var(--live) - 44px)); }
+
+/* «Переписка»: одна, посередине, фон спокойный. Редактор под ней на своём месте – вернулись, и ничего не сдвинулось */
+.app[data-way="chat"] .main, .app[data-way="chat"] > .panel { visibility: hidden; }
+.app[data-way="chat"] .live { grid-area: main; z-index: 2; background: var(--bg); padding: 18px; }
+.app[data-way="chat"] .live-box { width: var(--live); max-width: 100%; margin: 0 auto; border-radius: 18px; box-shadow: 0 0 0 1px #cfc8bb, 0 10px 30px rgba(35, 33, 29, .12); }
+.app[data-way="chat"] .note { max-width: max(230px, calc((100vw - 250px - var(--live)) / 2 - 44px)); }
+
+/* места в редакторе мало: сцена – одной колонкой, «О сцене» ниже строк, от обзора – только масштаб */
+@media (max-width: 1799px) {
+  .app[data-way="both"] .pg-body { grid-template-columns: minmax(0, 1fr); }
+  .app[data-way="both"] .pg-info { position: static; max-height: none; }
+  .app[data-way="both"] .pg-chat { padding-right: 14px; }
+  .app[data-way="both"] .pg-head { gap: 8px; }
+  .app[data-way="both"] .pg-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .app[data-way="both"] .pg-head > button { flex: none; }
+  .app[data-way="both"] .mini, .app[data-way="both"] [data-act="zoom-mini"] { display: none; }
+  .app[data-way="both"] .z-row { border-top: 0; }
+  .app[data-way="both"] .treehost { height: calc(100vh - 280px); } /* строка о серии – в два ряда */
+  .app[data-way="both"] .treenav { width: 150px; }
+  .app[data-way="both"] .oc-grid, .app[data-way="both"] .md-cards { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 1499px) {
+  .app[data-way="both"] .pg-head { gap: 6px; }
+  .app[data-way="both"] .pg-count { display: none; }
+  .app[data-way="both"] .treehost { height: calc(100vh - 300px); }
+  .app[data-way="both"] .pg-name { font-size: 18px; }
+  .app[data-way="both"] .pg-text, .app[data-way="both"] .pg-read { padding: 0 10px; font-size: 13px; }
+  .app[data-way="both"] .oc-grid[data-n] { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* строка переписки на карточке дерева */
+.tree .row-at { fill: #e6dfff; }
+.tree .card.at .card-bg, .tree .ocard.at .card-bg { stroke: var(--accent); stroke-width: 2.4; }
+.tree.far .card > .row-at { display: none; }
+
+/* ---- окно уже 1200: «Рядом» нет, переключатель – в ряд после «Вернуть»; на телефоне – своей строкой ---- */
+@media (max-width: 1199px) {
+  .top-edit:not([hidden]) { display: contents; }
+  .top .ways { margin-left: 8px; order: 1; }
+  .top-saveBox { order: 2; }
+  .app:not([data-way="none"]) .brand { display: none; }
+}
+@media (max-width: 799px) {
+  :root { --topH: 100px; }
+  .app[data-way="none"] { --topH: 56px; }
+  .app:not([data-way="none"]) .top { flex-wrap: wrap; gap: 6px 8px; padding: 8px 12px; }
+  .top .ways { order: 3; flex: 1 0 100%; margin: 0; }
+  .way { min-width: 0; height: 36px; }
+  .top-steps { gap: 0; }
+  .top-btn { padding: 0 8px; }
+  .top-state { font-size: 13px; }
+  .top-save { padding: 0 12px; }
+  /* переписка – во весь экран телефона */
+  .app[data-way="chat"] { grid-template-columns: minmax(0, 1fr); grid-template-areas: "top" "bar" "main" "foot"; }
+  .app[data-way="chat"] .side, .app[data-way="chat"] .foot { display: none; }
+  .app[data-way="chat"] .live { padding: 0; }
+  .app[data-way="chat"] .live-box { width: 100%; border-radius: 0; box-shadow: none; }
+  .app[data-way="chat"] .note { left: 12px; right: 12px; bottom: auto; top: calc(var(--topH) + 8px); max-width: none; }
+}
+.panel, .testpanel { top: calc(var(--topH) + 2px); }
+.ask-bar { top: calc(var(--topH) + 8px); }

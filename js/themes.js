@@ -3,6 +3,7 @@
 
 const base = {
   '--r': '16px', '--rc': '16px', '--bubble-opacity': '1',
+  '--lock-why': '#ffcf8a', // причина на кнопке с замком (формат 2); на светлых темах темнее
   // цвета имён в группе, как в Telegram (тёмные темы); светлые темы ниже переопределяют их
   '--peer-0': '#E88878', '--peer-1': '#E8AB5A', '--peer-2': '#8C8DEA', '--peer-3': '#7DD071', '--peer-4': '#53CCC6', '--peer-5': '#5CADEA', '--peer-6': '#E8749A',
 };
@@ -32,7 +33,7 @@ export const THEMES = {
       '--peer-0': '#CC5049', '--peer-1': '#D67722', '--peer-2': '#955CDB', '--peer-3': '#40A920', '--peer-4': '#309EBA', '--peer-5': '#368AD1', '--peer-6': '#C7508B',
       '--in-bg': '#ffffff', '--in-text': '#111111', '--out-bg': '#effedd', '--out-text': '#111111',
       '--meta': '#a0acb6', '--out-meta': '#5fa95f', '--sys-bg': 'rgba(60,90,50,.45)', '--sys-text': '#ffffff',
-      '--choice-bg': '#517da2', '--choice-text': '#ffffff', '--choice-sub': 'rgba(255,255,255,.8)', '--choice-border': 'rgba(0,0,0,.06)',
+      '--lock-why': '#8a4b00', '--choice-bg': '#517da2', '--choice-text': '#ffffff', '--choice-sub': 'rgba(255,255,255,.8)', '--choice-border': 'rgba(0,0,0,.06)',
       '--sheet-bg': '#ffffff', '--sheet-text': '#1c1c1c', '--line': 'rgba(0,0,0,.08)', '--field-bg': 'rgba(0,0,0,.05)',
     },
     themeColor: '#517da2',
@@ -61,7 +62,7 @@ export const THEMES = {
       '--peer-0': '#CC5049', '--peer-1': '#D67722', '--peer-2': '#955CDB', '--peer-3': '#40A920', '--peer-4': '#309EBA', '--peer-5': '#368AD1', '--peer-6': '#C7508B',
       '--in-bg': '#ffffff', '--in-text': '#3a2330', '--out-bg': '#ffd1e3', '--out-text': '#3a2330',
       '--meta': '#c098aa', '--out-meta': '#c9628f', '--sys-bg': 'rgba(180,60,110,.45)', '--sys-text': '#ffffff',
-      '--choice-bg': '#d9578e', '--choice-text': '#ffffff', '--choice-sub': 'rgba(255,255,255,.85)', '--choice-border': 'rgba(0,0,0,.05)',
+      '--lock-why': '#8a4b00', '--choice-bg': '#d9578e', '--choice-text': '#ffffff', '--choice-sub': 'rgba(255,255,255,.85)', '--choice-border': 'rgba(0,0,0,.05)',
       '--sheet-bg': '#ffffff', '--sheet-text': '#3a2330', '--line': 'rgba(120,40,80,.1)', '--field-bg': 'rgba(217,87,142,.07)',
     },
     themeColor: '#d9578e',

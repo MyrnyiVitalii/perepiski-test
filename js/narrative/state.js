@@ -13,7 +13,9 @@ const declaredNames = (story) => story.charOrder.filter((n) => story.characters[
 // { chars, vars, flags } для начала серии.
 //   chars – каждый объявленный герой: { alive: true } или { alive: false, at: 'ЧЧ:ММ', ep: номер серии };
 //   vars  – все объявленные числа («у героев» – на каждого из d.heroes, их уже собрал format.js), значения «сначала …»;
-//   flags – из переноса; без переноса пусто.
+//   flags – из переноса; без переноса пусто;
+//   removed – кто удалил главного героя из группы (перенос или «До серии: удалили из группы Рома»); поле – только тогда;
+//   met – незнакомцы, которые уже написали сами (только из переноса): { Хозяин: true }; поле – только тогда.
 // carry = { chars, vars, flags } из конца прошлой серии (уже проверенный saves.migrateCarry) или null.
 // Без переноса – «До серии: …» (и в 1-й серии: там переноса не бывает, техзадание 11.9).
 export function initState(story, carry = null) {
@@ -27,6 +29,7 @@ export function initState(story, carry = null) {
     else vars[name] = d.start;
   }
   const flags = {};
+  const more = {}; // removed и met – только если есть что сказать
   if (carry && typeof carry === 'object') {
     // берём только то, что есть в этой серии: новый герой – жив, новое число – «сначала …»
     const cc = carry.chars && typeof carry.chars === 'object' ? carry.chars : {};
@@ -42,6 +45,10 @@ export function initState(story, carry = null) {
     // флаги – по одному: служебные имена (__proto__ и др.) не берём, иначе подменился бы прототип объекта
     const cf = carry.flags && typeof carry.flags === 'object' ? carry.flags : {};
     for (const k of Object.keys(cf)) if (!badName(k) && cf[k] === true) flags[k] = true;
+    if (typeof carry.removed === 'string' && carry.removed) more.removed = carry.removed;
+    // с кем уже познакомились: только незнакомцы этой серии («не знакомы»)
+    const cm = carry.met && typeof carry.met === 'object' ? carry.met : {};
+    for (const k of Object.keys(cm)) if (cm[k] === true && hasKey(story.characters, k) && story.characters[k].stranger) more.met = Object.assign({}, more.met, { [k]: true });
   } else {
     // «До серии: погиб Дэн, страх Вики = 6» – когда серию открыли без прошлой
     // (необъявленные имена и числа пропускаем – о них уже сказала проверка в format.js)
@@ -49,10 +56,11 @@ export function initState(story, carry = null) {
     for (const e of story.before || []) {
       // смерть до серии: время неизвестно, серия – прошлая
       if (e.op === 'kill') { if (hasKey(chars, e.who)) chars[e.who] = { alive: false, at: '', ep: Math.max(0, (story.episode || 1) - 1) }; continue; }
+      if (e.op === 'removed') { applyEffect(more, e, story); continue; }
       if (hasKey(vars, varKey(e.var, e.who))) applyEffect(st, e, story);
     }
   }
-  return { chars, vars, flags };
+  return Object.assign({ chars, vars, flags }, more);
 }
 
 // Что изменилось у героев за один шаг (тап или кнопка) – для плашки «Вики · страх ↑» (техзадание 11.10).

@@ -63,16 +63,37 @@ async function tx(store, mode, fn) {
   }), store, 10000);
 }
 
+// Живой просмотр в редакторе (editor/preview.js, 22.12.2026): база этой страницы – в памяти, IndexedDB не открывается вовсе.
+// Включить до первого обращения к db; назад не выключается. Значения копируются, как в настоящей базе
+let memory = null; // хранилище → Map(ключ → значение)
+export function useMemory() { if (!memory) memory = new Map(STORES.map((s) => [s, new Map()])); }
+// то же, что tx, но в памяти: fn получает Map хранилища
+const inMemory = async (store, fn) => {
+  if (!memory.has(store)) throw new Error('Нет хранилища ' + store);
+  return fn(memory.get(store));
+};
+
 export const db = {
-  get: (store, key) => tx(store, 'readonly', (s) => s.get(key)),
-  set: (store, key, value) => tx(store, 'readwrite', (s) => s.put(value, key)),
-  del: (store, key) => tx(store, 'readwrite', (s) => s.delete(key)),
-  all: async (store) => {
+  get: (store, key) => (memory ? inMemory(store, (m) => structuredClone(m.get(key))) : tx(store, 'readonly', (s) => s.get(key))),
+  set: (store, key, value) => (memory ? inMemory(store, (m) => { m.set(key, structuredClone(value)); }) : tx(store, 'readwrite', (s) => s.put(value, key))),
+  // Прочитать и записать одним действием (свои истории, author/store.js): fn(что лежит) → новое; undefined – не писать
+  update: (store, key, fn) => {
+    if (memory) return inMemory(store, (m) => { const v = fn(structuredClone(m.get(key))); if (v !== undefined) m.set(key, structuredClone(v)); });
+    let bad = null;
+    return tx(store, 'readwrite', (s) => {
+      const r = s.get(key);
+      r.onsuccess = () => { try { const v = fn(r.result); if (v !== undefined) s.put(v, key); } catch (e) { bad = e; s.transaction.abort(); } };
+    }).catch((e) => { throw bad || e; });
+  },
+  del: (store, key) => (memory ? inMemory(store, (m) => { m.delete(key); }) : tx(store, 'readwrite', (s) => s.delete(key))),
+  // prefix – только ключи, что начинаются так
+  all: async (store, prefix = '') => {
+    if (memory) return inMemory(store, (m) => [...m].filter(([key]) => !prefix || String(key).startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })));
     const db_ = await openDb();
     return withTimeout(new Promise((resolve, reject) => {
       const out = [];
       let req;
-      try { req = db_.transaction(store).objectStore(store).openCursor(); } catch (e) { dbPromise = null; reject(e); return; }
+      try { req = db_.transaction(store).objectStore(store).openCursor(prefix ? IDBKeyRange.bound(prefix, prefix + '\uffff') : null); } catch (e) { dbPromise = null; reject(e); return; }
       req.onsuccess = () => {
         const c = req.result;
         if (c) { out.push({ key: c.key, value: c.value }); c.continue(); } else resolve(out);

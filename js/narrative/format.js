@@ -4,11 +4,14 @@
 // «меняет:», «голосование:», «код:»; условия «жив», «погиб», числа, «живы … из …», «не …», «… и …».
 // Этап 2: номер варианта в «голосование: v1 2 канон» (повтор голосования прошлой серии; можно и буквой: v1 Б),
 // [итог v1], [потому что …].
+// Кнопка с замком (22.12.2026): «нужно: доверие Рома >= 4» и «замок: Рома тебе не верит» под кнопкой.
+// Главного героя удалили из группы и вернули (22.12.2026): [удалили из группы Рома], [вернули в группу Инга].
+// Незнакомый герой (22.12.2026): «не знакомы» в «Персонажи:» – главный герой ему первым не пишет.
 // makeExt() – крючки для parser.js (parseStory(text, ext)). Пока в шапке нет «Формат: 2», крючки ничего не делают:
 // старые истории читаются байт в байт как раньше (тест T1). Одно расширение – на один разбор.
 // Чистый модуль: без страницы и DOM.
-import { parseStory, sceneKey } from '../parser.js';
-import { parseEffect, parseCondition, hasKey, badName } from './rules.js';
+import { parseStory, sceneKey, sceneTitle } from '../parser.js';
+import { parseEffect, parseCondition, parseNeed, hasKey, badName } from './rules.js';
 import { LETTERS, letterIndex } from './votes.js';
 
 export const FORMAT_VERSION = 2;
@@ -20,9 +23,12 @@ const RESERVED = new Set(['время', 'дата', 'система', 'авто�
   'погиб', 'погибла', 'телефон', 'воспоминание', 'голосование', 'концовка', 'итог', 'потому', 'жив', 'жива', 'живы', 'не', 'и', 'если', 'из',
   'текст', 'пояснение', 'запомнится', 'меняет', 'код']);
 // Уточнения кнопки (старые и новые): так нельзя назвать героя – его сообщение после кнопки прочиталось бы как уточнение
-const OPTION_KEYS = ['текст', 'доверие', 'запомнить', 'пояснение', 'звук', 'запомнится', 'меняет', 'голосование', 'код'];
-const CHOICE_KEY_RE = /^(запомнится|меняет|голосование|код)\s*:\s*(.*)$/i;
+const OPTION_KEYS = ['текст', 'доверие', 'запомнить', 'пояснение', 'звук', 'запомнится', 'меняет', 'голосование', 'код', 'нужно', 'замок'];
+const CHOICE_KEY_RE = /^(запомнится|меняет|голосование|код|нужно|замок)\s*:\s*(.*)$/i;
 const VAR_NAME_RE = /^[а-яёa-z][а-яёa-z0-9_]*$/;
+// [удалили из группы Рома], [вернули в группу Инга]: слово команды и остальное. Числа так не назвать (флаги можно)
+const GROUP_CMDS = { 'удалили': /^из\s+(?:группы|чата)\s+(\S.*)$/i, 'вернули': /^в\s+(?:группу|чат)\s+(\S.*)$/i };
+const BEFORE_REMOVED_RE = /^удалили\s+из\s+(?:группы|чата)\s+(\S.*)$/i; // то же в «До серии: …»
 const TRUST_HINT = 'В формате 2 доверие – обычное число: объявите «- доверие: у героев, 0–10, сначала 5» в блоке «Переменные:» и пишите «меняет: доверие Ник +1»';
 // Между [голосование …] и кнопками можно ставить только это
 const BEFORE_VOTE_OK = ['effect', 'sound', 'vibrate'];
@@ -31,6 +37,11 @@ const BEFORE_VOTE_OK = ['effect', 'sound', 'vibrate'];
 const V2_COMMANDS = ['погиб', 'погибла', 'телефон', 'воспоминание', 'голосование', 'концовка'];
 export const V2_HINT = ' – это команда формата 2: нужна строка «Формат: 2» в шапке';
 const BAD_NAME_MSG = (what, s) => `${what} нельзя назвать «${s}»: это служебное слово программы`;
+// Предел длины «код:» (знаков, как String.length) – меряется до шаблонов: на длинной строке PINNED_ID_RE перебирает долго.
+// Редактор берёт то же число: автоматический код длиннее предела закрепить нельзя
+export const MAX_CODE_LEN = 300;
+// «код:» вида автоматического кода (<сцена>#<k>:<куда>:<флаги>, можно с ~<номер>) – редактор закрепляет им прежний id
+const PINNED_ID_RE = /^[^\u0000-\u001f\u007f]+#\d+:[^\u0000-\u001f\u007f]*:[^\u0000-\u001f\u007f]*$/;
 
 // Номер формата по шапке (строки до первой сцены «== … ==»): 2 – «Формат: 2», иначе 1
 export function detectFormat(text) {
@@ -38,7 +49,7 @@ export function detectFormat(text) {
   for (const raw of lines) {
     const line = raw.trim();
     if (!line || line.startsWith('//')) continue;
-    if (/^==\s*(.+?)\s*==$/.test(line)) break;
+    if (sceneTitle(line) !== null) break;
     const m = line.match(/^формат\s*:\s*(\d+)\s*$/i);
     if (m) return parseInt(m[1], 10);
   }
@@ -54,18 +65,36 @@ export function parseStory2(text) {
 const nfc = (s) => String(s).normalize('NFC');
 const idKey = (s) => sceneKey(nfc(s));
 
-// Коды решений одной кнопки выбора: «код:» или <сцена>#<k>:<куда>:<флаги и запомнится по алфавиту через +>.
+// Автоматический код кнопки (без «код:»): <сцена>#<k>:<куда>:<флаги и запомнится по алфавиту через +>
+function autoId(sceneK, k, o) {
+  const fl = [...new Set((o.flags || []).concat(o.remember ? [o.remember] : []).map(nfc))]; // без повторов; тысячи флагов – не квадрат
+  return idKey(sceneK) + '#' + k + ':' + idKey(o.target) + ':' + fl.sort().join('+');
+}
+
+// Коды решений одной кнопки выбора: «код:» или автоматический (autoId).
 // k – номер выбора в сцене (с 0). Одинаковые коды у двух вариантов – к ним дописывается ~<номер варианта>.
 export function decisionIds(sceneK, k, choice) {
-  const raw = choice.options.map((o) => {
-    if (o.code) return nfc(o.code);
-    const fl = [];
-    for (const f of (o.flags || []).concat(o.remember ? [o.remember] : [])) if (fl.indexOf(nfc(f)) < 0) fl.push(nfc(f));
-    return idKey(sceneK) + '#' + k + ':' + idKey(o.target) + ':' + fl.sort().join('+');
-  });
+  const raw = choice.options.map((o) => (o.code ? nfc(o.code) : autoId(sceneK, k, o)));
   const count = Object.create(null);
   for (const x of raw) count[x] = (count[x] || 0) + 1;
   return raw.map((x, i) => (count[x] > 1 ? x + '~' + i : x));
+}
+
+// Для редактора (план 10, «движок 1»): все кнопки разобранной истории формата 2 по порядку файла →
+// [{ line, scene, k, i, id, code }]: line – строка кнопки «? …», id – нынешний код решения (его пишут сохранения),
+// code – «код:» кнопки ('' – нет, id автоматический). Чтобы правка не сдвинула id, редактор закрепляет прежний: «код: <id>»
+export function buttonIds(story) {
+  const out = [];
+  for (const key of (story && story.sceneOrder) || []) {
+    const sc = story.scenes[key];
+    let k = 0;
+    for (const n of (sc && sc.items) || []) {
+      if (n.t !== 'choice') continue;
+      n.options.forEach((o, i) => out.push({ line: o.line, scene: key, k, i, id: n.ids ? n.ids[i] : '', code: o.code || '' }));
+      k++;
+    }
+  }
+  return out;
 }
 
 // Повтор голосования прошлой серии (этап 2): кнопки с «голосование: vN <номер>» → { id, letters, canon } или null.
@@ -94,6 +123,8 @@ export function makeExt(format = 0) {
   const flagList = [];
   const flagLine = Object.create(null);
   const beforeRaw = [];
+  const needs = []; // условия «нужно:» с их строками – имена проверяются в finish
+  const joined = new WeakSet(); // условия, сложенные здесь из нескольких строк «нужно:»: к ним можно дописывать
   const own = []; // ошибки формата 2: { line, msg, code } – в finish уходят в общий список
   const report = (line, msg, code) => own.push({ line, msg, code: code || 'S1' });
   const decl = { vars };
@@ -103,7 +134,7 @@ export function makeExt(format = 0) {
     if (!m) { report(ln, `Не понял число «${text}»: нужно «- страх: у героев, 0–10, сначала 2»`); return; }
     const name = m[1].trim().toLowerCase();
     if (!VAR_NAME_RE.test(name)) { report(ln, `Имя числа «${m[1].trim()}»: только буквы, цифры и «_», первая – буква`); return; }
-    if (RESERVED.has(name)) { report(ln, `«${name}» – слово формата, так число назвать нельзя`); return; }
+    if (RESERVED.has(name) || hasKey(GROUP_CMDS, name)) { report(ln, `«${name}» – слово формата, так число назвать нельзя`); return; }
     if (badName(name)) { report(ln, BAD_NAME_MSG('Число', name), 'V1'); return; }
     if (hasKey(vars, name)) { report(ln, `Число «${name}» уже объявлено в строке ${vars[name].line}`); return; }
     // heroes – у кого это число: «у героев Ник, Вики, Дэн» – только у них; просто «у героев» – пусто здесь,
@@ -133,7 +164,7 @@ export function makeExt(format = 0) {
       if (/\s/.test(f)) { report(ln, `Флаг «${f}»: в имени не должно быть пробелов (флаги – через запятую)`); continue; }
       if (RESERVED.has(f.toLowerCase())) { report(ln, `«${f}» – слово формата, так флаг назвать нельзя`); continue; }
       if (badName(f)) { report(ln, BAD_NAME_MSG('Флаг', f), 'V1'); continue; }
-      if (flagList.indexOf(f) < 0) { flagList.push(f); flagLine[f] = ln; }
+      if (!(f in flagLine)) { flagList.push(f); flagLine[f] = ln; }
     }
   }
 
@@ -148,7 +179,7 @@ export function makeExt(format = 0) {
         return true;
       }
       if (!active) return false;
-      if (/^переменные\s*:?\s*$/i.test(line)) { block = 'vars'; return true; }
+      if (/^переменные(?:\s*:)?\s*$/i.test(line)) { block = 'vars'; return true; }
       if (block === 'vars' && line.startsWith('-')) { declareVar(line.replace(/^-\s*/, ''), ln); return true; }
       block = '';
       let m = line.match(/^флаги\s*:\s*(.*)$/i);
@@ -163,6 +194,8 @@ export function makeExt(format = 0) {
     charPart(p, props, name, ln) {
       if (!active) return false;
       if (/^не\s+в\s+чате$/i.test(p)) { props.outside = true; return true; }
+      // «не знакомы»: главный герой его не знает, пока тот не напишет сам. В группе знакомы все – значит, он и «не в чате»
+      if (/^не\s+знаком[ыа]?$/i.test(p)) { props.stranger = true; props.outside = true; return true; }
       const g = p.match(/^пол\s*:\s*(.*)$/i);
       if (g) {
         const v = g[1].trim().toLowerCase();
@@ -174,7 +207,7 @@ export function makeExt(format = 0) {
       return false;
     },
 
-    // уточнение под кнопкой выбора: запомнится, меняет, голосование, код
+    // уточнение под кнопкой выбора: запомнится, меняет, голосование, код, нужно, замок
     choiceKey(line, choice, ln) {
       if (!active) return false;
       const m = line.match(CHOICE_KEY_RE);
@@ -193,6 +226,24 @@ export function makeExt(format = 0) {
           const r = parseEffect(part, decl);
           if (r.error) report(ln, r.error, r.code); else opt.effects.push(r.effect);
         }
+      } else if (k === 'нужно') {
+        // поля need и lock – только у кнопки с замком: у остальных кнопок узел прежний. Несколько строк – нужны все
+        const r = parseNeed(v, decl);
+        if (!v) report(ln, 'После «нужно:» пусто: нужно условие, например «нужно: доверие Рома >= 4»');
+        else if (r.error) report(ln, r.error, r.code);
+        else {
+          needs.push({ cond: r.cond, ln });
+          const more = r.cond.type === 'and' ? r.cond.parts : [r.cond];
+          if (!opt.need) opt.need = r.cond;
+          else {
+            if (!joined.has(opt.need)) { opt.need = { type: 'and', parts: opt.need.type === 'and' ? opt.need.parts.slice() : [opt.need] }; joined.add(opt.need); }
+            for (const c of more) opt.need.parts.push(c);
+          }
+        }
+      } else if (k === 'замок') {
+        if (!v) report(ln, 'После «замок:» пусто: нужны слова для зрителя, например «замок: Рома тебе не верит»');
+        else if (opt.lock) report(ln, 'У этой кнопки уже есть «замок:»');
+        else opt.lock = v;
       } else if (k === 'голосование') {
         // номер – место варианта в голосовании прошлой серии (1 – первая кнопка); буквой тоже можно: А = 1, Б = 2 (и a, b).
         // Хранится буквой, как result в votes.json: '1', 'а', 'a' → 'А'. Без номера – как в этапе 1
@@ -203,7 +254,8 @@ export function makeExt(format = 0) {
           opt.vote = { id: 'v' + vm[1].slice(1), letter: vm[2] ? LETTERS[letterIndex(vm[2])].letter : '', canon: !!vm[3] };
           opt.voteLine = ln; // строка «голосование:» – для ошибок проверки сюжета (P4)
         }
-      } else if (!/^[\wа-яё.-]+$/i.test(v)) report(ln, 'Код решения – одно слово: буквы, цифры, «_», «.», «-»');
+      } else if (v.length > MAX_CODE_LEN) report(ln, `Код решения длиннее ${MAX_CODE_LEN} знаков`);
+      else if (!/^[\wа-яё.-]+$/i.test(v) && !PINNED_ID_RE.test(v)) report(ln, 'Код решения – одно слово (буквы, цифры, «_», «.», «-») или прежний код кнопки вида «сцена#0:куда:флаги»');
       else if (badName(v)) report(ln, BAD_NAME_MSG('Код решения', v), 'V1');
       else if (opt.code) report(ln, 'У этой кнопки уже есть «код:»');
       else opt.code = v;
@@ -254,6 +306,13 @@ export function makeExt(format = 0) {
           if (!pm) { report(ln, 'Нужно «[потому что …]»: после «что» – текст'); return null; }
           return { t: 'because', text: pm[1].trim(), line: ln };
         }
+        // [удалили из группы Рома], [вернули в группу Инга] – главного героя; без места – понятная ошибка
+        case 'удалили': case 'вернули': {
+          const gm = who.match(GROUP_CMDS[cmd]), out = cmd === 'удалили';
+          if (!gm) { report(ln, out ? 'Нужно «[удалили из группы Рома]»: кто удалил главного героя' : 'Нужно «[вернули в группу Инга]»: кто вернул главного героя'); return null; }
+          const t = out ? 'removed' : 'returned';
+          return { t, op: t, who: gm[1].trim(), line: ln };
+        }
         case 'доверие': report(ln, TRUST_HINT, 'V4'); return null; // «доверие» не объявлено числом
         default: return undefined;
       }
@@ -279,7 +338,8 @@ export function makeExt(format = 0) {
       const beforeLines = [];
       for (const b of beforeRaw) {
         for (const part of b.text.split(',').map((x) => x.trim()).filter(Boolean)) {
-          const r = parseEffect(part, decl);
+          const out = part.match(BEFORE_REMOVED_RE);
+          const r = out ? { effect: { op: 'removed', who: out[1].trim() } } : parseEffect(part, decl);
           if (r.error) report(b.ln, r.error, r.code);
           else { story.before.push(r.effect); beforeLines.push(b.ln); }
         }
@@ -291,6 +351,7 @@ export function makeExt(format = 0) {
       for (const n of story.charOrder) {
         if (OPTION_KEYS.indexOf(n.toLowerCase()) >= 0) report(0, `Героя «${n}» зовут как уточнение кнопки – его сообщение после кнопки прочитается как уточнение`, 'G4');
       }
+      if (hasKey(story.characters, story.me) && story.characters[story.me].stranger) report(0, `Главный герой (${story.me}) не может быть «не знакомы»: эта пометка – у того, кого он не знает`, 'V1');
       const needChar = (who, ln) => {
         if (chars.has(who)) return true;
         report(ln, who.indexOf(',') >= 0 ? `«${who}»: одна команда – один герой, для каждого героя – своя строка` : `Нет героя «${who}» в «Персонажи:»`, 'V1');
@@ -315,8 +376,15 @@ export function makeExt(format = 0) {
         if (flags.has(f)) return;
         report(ln, `Флаг «${f}» не объявлен в «Флаги:»` + (chars.has(f) ? ' (если это имя в «живы … из …» – имена пишутся через запятую, «и» значит «и одновременно»)' : ''), 'V1');
       };
+      // кто удаляет и возвращает: герой из «Персонажи:», но не сам главный герой, и только в групповой истории
+      const needGroup = (e, ln) => {
+        if (!story.isGroup) report(ln, 'Удалить из группы и вернуть можно только в групповой истории (в шапке «Тип: группа»)');
+        else if (e.who === story.me || e.who === 'Я') report(ln, `Главный герой (${story.me || 'Я'}) сам себя не удаляет и не возвращает: нужно имя того, кто это сделал`, 'V1');
+        else needChar(e.who, ln);
+      };
       const needEffect = (e, ln) => {
         if (e.op === 'kill') needChar(e.who, ln);
+        else if (e.op === 'removed') needGroup(e, ln);
         else needVarWho(e.var, e.who, ln);
       };
       const checkCond = (c, ln) => {
@@ -340,6 +408,7 @@ export function makeExt(format = 0) {
         switch (n.t) {
           case 'var': needVarWho(n.var, n.who, n.line); break;
           case 'kill': case 'phone': needChar(n.who, n.line); break;
+          case 'removed': case 'returned': needGroup(n, n.line); break;
           case 'flag': needFlag(n.name, n.line); break;
           case 'trust': report(n.line, TRUST_HINT, 'V4'); break;
           case 'jump': if (n.cond) checkCond(n.cond, n.line); break;
@@ -347,8 +416,9 @@ export function makeExt(format = 0) {
         }
       };
       story.before.forEach((e, i) => needEffect(e, beforeLines[i]));
+      for (const x of needs) checkCond(x.cond, x.ln);
 
-      const codes = Object.create(null), votes = Object.create(null);
+      const codes = Object.create(null), votes = Object.create(null), autos = Object.create(null);
       for (const key of story.sceneOrder) {
         const items = story.scenes[key].items;
         let k = 0;
@@ -370,14 +440,34 @@ export function makeExt(format = 0) {
             o.flags.forEach((f) => needFlag(f, o.line));
             if (o.remember) needFlag(o.remember, o.line);
             o.effects.forEach((e) => needEffect(e, o.line));
+            if (o.lock && !o.need) report(o.line, 'У кнопки есть «замок:», но нет «нужно:» – без условия она всегда открыта');
+            if (o.need && (n.vote || o.vote)) report(o.line, 'Кнопка голосования не бывает закрытой: уберите «нужно:»', 'P3');
             if (o.code) {
-              if (codes[o.code]) report(o.line, `Код решения «${o.code}» уже есть в строке ${codes[o.code]}`, 'G4');
-              else codes[o.code] = o.line;
+              const c = nfc(o.code); // NFC и NFD – один код (как в decisionIds)
+              if (codes[c]) report(o.line, `Код решения «${o.code}» уже есть в строке ${codes[c]}`, 'G4');
+              else codes[c] = o.line;
             }
           }
-          n.ids = decisionIds(key, k++, n);
+          n.ids = decisionIds(key, k, n);
+          // автоматические коды кнопок без «код:» (и до ~номера) – для сверки с закреплёнными ниже
+          n.options.forEach((o, i) => {
+            if (o.code) return;
+            const a = autoId(key, k, o);
+            if (!autos[a]) autos[a] = o.line;
+            if (!autos[n.ids[i]]) autos[n.ids[i]] = o.line;
+          });
+          k++;
           n.replay = replayOf(n.options);
         });
+      }
+      // закреплённый «код:» не должен совпасть с автоматическим кодом другой кнопки: повтор решений спутал бы их
+      for (const key of story.sceneOrder) {
+        for (const n of story.scenes[key].items) {
+          if (n.t !== 'choice') continue;
+          for (const o of n.options) {
+            if (o.code && autos[nfc(o.code)]) report(o.line, `Код решения «${o.code}» совпадает с кодом кнопки в строке ${autos[nfc(o.code)]}`, 'G4');
+          }
+        }
       }
       for (const e of errors) if (!e.code) e.code = 'S1';
       for (const e of own) errors.push(e);
