@@ -37,7 +37,7 @@ export function lookOf(node) {
     case 'typing': return strip('dots', `Печатает ${n.sec} с`);
     case 'call': return strip('call', 'Звонок: ' + n.name, null, { fixed: true });
     case 'voice': return strip('door', `${n.label}: ${t}`);
-    case 'bg': return strip('bg', n.file ? 'Фон чата' : 'Без фона', null, { media: 'bg', file: n.file || '' });
+    case 'bg': return strip('bg', n.file ? 'Фон чата' : 'Фон закончился', null, { media: 'bg', file: n.file || '' });
     case 'removed': return strip('exit', 'Удалили из общего чата. Кто: ' + n.who);
     case 'returned': return strip('group', 'Вернули в общий чат. Кто: ' + n.who);
     default: { const k = kindOf(n); return strip('text', k ? k.label : 'Команда'); }

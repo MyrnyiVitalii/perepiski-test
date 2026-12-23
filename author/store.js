@@ -23,7 +23,7 @@ const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 export const STEP = 10 * MIN;   // одно прошлое сохранение на 10 минут работы
 export const TRASH = 30 * MIN;  // удалённую можно вернуть, потом она стирается насовсем
 export const MAX_TEXT = 2000000;
-const SPARE = 250000; // запас, когда освобождаем место
+const SPARE = 250000; // запас, когда освобождаем место: вдвое больше записи, но не больше этого
 const LATE = Symbol('поздно'); // ушла более новая запись – эту не пишем
 
 export const keyOf = (id) => PRE + id;
@@ -83,12 +83,13 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   // Кончилось место: убираем самые старые прошлые сохранения и пробуем ещё раз. Освобождает один на всю вкладку, остальные
   // записи ждут его: иначе каждая стирала бы своё. Убираем, сколько нужно, с запасом (Chrome пускает записи и сверх предела,
   // замерили – на пару мегабайт: уберём меньше – не запишется). Другие замечают освобождённое не сразу: после уборки пробуем сразу и через 0,3, 1 и 3 секунды и
-  // только потом убираем ещё, втрое больше. Убрали три мегабайта, а места всё нет – дело не в них: остальные бережём
+  // только потом убираем ещё, в восемь раз больше прошлого. Убрали три мегабайта, а места всё нет – дело не в них: остальные бережём
   // и десять минут ничего не убираем. Слова всё это время лежат в own-wait (wait.js)
-  let line = Promise.resolve(), vain = 0, freed = 0, part = 1, marks = [];
+  let line = Promise.resolve(), vain = 0, freed = 0, last = 0, marks = [], since = 0, queue = 0; // since – с какого времени освобождаем, queue – сколько записей ждёт
   async function roomy(need, fn) {
     try { return await fn(); } catch (e) { if (codeOf(e) !== 'space') throw e; }
-    const mine = line.then(() => makeRoom(need, fn));
+    if (!queue++) since = performance.now();
+    const mine = line.then(() => makeRoom(need, fn)).finally(() => { queue--; });
     line = mine.catch(() => {});
     return mine;
   }
@@ -97,14 +98,14 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
       let err;
       try {
         const r = await fn();
-        if (r !== LATE) { freed = 0; part = 1; }
+        if (r !== LATE) { freed = 0; last = 0; }
         return r;
       } catch (e) { if (codeOf(e) !== 'space') throw e; err = e; }
       if (marks.length) { const ms = marks.shift() - performance.now(); if (ms > 0) await new Promise((r) => setTimeout(r, ms)); continue; } // что убрали раньше, браузер ещё мог не заметить
       if (now() - vain < STEP) throw err;
-      const left = Math.max(2 * need, 3e6) - freed, f = left > 0 ? await squeeze(Math.min(left, (need + SPARE) * part)).catch(() => 0) : 0;
-      if (!f) { if (left <= 0) vain = now(); freed = 0; part = 1; throw err; }
-      freed += f; part *= 3;
+      const left = Math.max(2 * need, 3e6) - freed, f = left > 0 ? await squeeze(Math.min(left, last ? last * 8 : need + Math.min(2 * need, SPARE))).catch(() => 0) : 0;
+      if (!f) { if (left <= 0) vain = now(); freed = 0; last = 0; throw err; }
+      freed += f; last = f;
       const t = performance.now();
       marks = [300, 1300, 4300].map((ms) => t + ms);
     }
@@ -145,7 +146,7 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
     const out = [];
     for (const value of await heads()) {
       if (value.gone) { if (now() - value.gone > TRASH && !(await elsewhere(value.id, value))) await wipe(value.id).catch(() => {}); continue; }
-      out.push({ id: value.id, kind: value.kind || 'own', title: value.title, about: value.about || '', msgs: value.msgs, choices: value.choices, at: value.at, made: value.made, icon: value.icon || '', ready: !!value.ready, face: value.face, faceKey: value.faceKey });
+      out.push({ id: value.id, kind: value.kind || 'own', title: value.title, about: value.about || '', msgs: value.msgs, choices: value.choices, at: value.at, made: value.made, icon: value.icon || '', ready: !!value.ready, face: value.face, faceKey: value.faceKey, faceNo: value.faceNo });
     }
     return out.sort((a, b) => b.at - a.at);
   }
@@ -415,5 +416,5 @@ export function makeStore(db, { now = () => Date.now(), rnd = cryptoBytes, persi
   // «Герои выдуманы, фото можно показывать» – помним по одной истории
   const setFriendOk = (id, on) => patch(id, { friendOk: !!on });
 
-  return { tab, list, gone, open, create, save, times, version, versions, restore, remove, unremove, wipe, media, copyOut, packOne, copyAll, copied, copyMark, copyDue, copyIn, unpack: unpackCopy, draft, place, setKind, setReady, setFriendOk };
+  return { freeing: () => (queue ? performance.now() - since : 0), tab, list, gone, open, create, save, times, version, versions, restore, remove, unremove, wipe, media, copyOut, packOne, copyAll, copied, copyMark, copyDue, copyIn, unpack: unpackCopy, draft, place, setKind, setReady, setFriendOk };
 }

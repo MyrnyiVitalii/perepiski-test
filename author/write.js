@@ -131,7 +131,7 @@ export async function openWrite(root, store, id) {
   function showSaved() {
     const set = (cls, icon, text) => { const k = cls + text; if (st.dataset.k === k) return; st.dataset.k = k; st.className = 'st ' + cls; const i = cls ? 0 : text.indexOf(' '); st.replaceChildren(...(icon ? [ic(icon)] : []), ...(i > 0 ? [h('span', {}, text.slice(0, i)), ' ', h('span', {}, text.slice(i + 1))] : [text])); }; // тесно – видно только «Сохранено», без обрезанного времени
     if (saved.bad) set('bad', 'warn', T.notSaved);
-    else if (saved.busy) set('', '', T.saving);
+    else if (saved.busy) set('', '', store.freeing() > 3500 ? T.freeing : T.saving); // кончилось место: ждать дольше обычного
     else set('', 'ok', saved.now && Date.now() - saved.at < 60000 ? T.savedNow : T.savedAt(hhmm(saved.at)));
   }
   let turn = 0, rev = rec.base;
@@ -139,7 +139,7 @@ export async function openWrite(root, store, id) {
     const n = ++turn, text = E.text;
     keepWait(id, text, rev, store.tab);
     clearTimeout(busyTimer);
-    busyTimer = setTimeout(() => { saved.busy = 1; showSaved(); }, 350); // обычно быстрее – слово «Сохраняю» не мелькает
+    busyTimer = setTimeout(function look() { saved.busy = 1; showSaved(); busyTimer = setTimeout(look, 500); }, 350); // обычно быстрее – слово «Сохраняю» не мелькает
     const r = await store.save(id, text, rec.base, storyInfo(text, E.parsed()));
     if (r.ok) rev = r.rev;
     if (n !== turn) return r; // после этой записи ушла более новая – скажет она

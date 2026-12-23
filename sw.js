@@ -80,6 +80,15 @@ const NEED = OWN ? SHELL : SHELL.filter((u) => !AUTHOR.includes(u));
 
 const isText = (url) => url.pathname.endsWith('/') || /\.(html|js|mjs|css|json|txt)$/i.test(url.pathname);
 const PARALLEL = 6;
+const FRESH = SITE + '-new'; // новый код до того, как он весь скачался и поместился (checkCode); между проверками её нет
+
+// Предел на один запрос: зависший не держит проверку и сигнал. AbortSignal.timeout есть не на всех айфонах
+function limited(fn, ms = 60000) {
+  const c = new AbortController();
+  let t = 0;
+  const late = new Promise((_, no) => { t = setTimeout(() => { c.abort(); no(new Error('Слишком долго')); }, ms); });
+  return Promise.race([fn(c.signal), late]).finally(() => clearTimeout(t));
+}
 
 // Выполнить fn для каждого элемента, не больше n одновременно
 async function pool(items, n, fn) {
@@ -91,16 +100,13 @@ async function pool(items, n, fn) {
 }
 
 // Новая версия кода найдена – сказать открытому приложению (оно покажет «Есть новая версия»)
-// Говорим не сразу, а когда закончились все идущие проверки файлов (но не дольше 8 секунд): иначе приложение
-// перезапустится, пока половина новых файлов ещё качается, и получит смесь старого и нового.
-let updateReady = false, updateTimer = 0, inflight = 0, updateSince = 0;
+// Говорим не сразу, а когда закончились все идущие проверки файлов: один раз на обновление
+let updateReady = false, updateTimer = 0, inflight = 0;
 function notifyUpdate() {
-  if (!updateSince) updateSince = Date.now();
   clearTimeout(updateTimer);
   updateTimer = setTimeout(async () => {
-    if (inflight > 0 && Date.now() - updateSince < 8000) { notifyUpdate(); return; }
+    if (inflight > 0) { notifyUpdate(); return; }
     updateReady = true;
-    updateSince = 0;
     try {
       for (const c of await siteClients()) c.postMessage({ type: 'update-ready' });
     } catch (err) { /* нет окон */ }
@@ -124,23 +130,24 @@ self.addEventListener('install', (e) => {
     const cache = await caches.open(CACHE);
     // Только то, что нужно: тексты кода – проверить свежесть, звуки/шрифты/иконки – только если их ещё нет в памяти.
     // По 6 файлов сразу; полоска загрузки в приложении показывает «N из M».
-    let done = 0, failed = null;
+    let done = 0, failed = null, had = false;
     report('shell', 0, NEED.length);
     await pool(NEED, PARALLEL, async (u) => {
       try {
         const url = new URL(u, self.registration.scope);
         const old = await cache.match(url.href, { ignoreVary: true });
-        if (old && !isText(url)) return;
-        const r = await fetch(url.href, { cache: 'no-cache' });
-        if (!r.ok) { if (!old && !AUTHOR.includes(u)) failed = u; return; }
-        const changed = old && await differs(old, r);
-        await cache.put(url.href, r);
-        if (changed) notifyUpdate();
+        if (old) { had = true; return; } // код, который уже есть, меняет checkCode – весь разом
+        await limited(async (signal) => {
+          const r = await fetch(url.href, { cache: 'no-cache', signal });
+          if (!r.ok) { if (!AUTHOR.includes(u)) failed = u; return; }
+          await cache.put(url.href, r);
+        }, 300000);
       } catch (err) {
         if (!AUTHOR.includes(u) && !(await cache.match(new URL(u, self.registration.scope).href, { ignoreVary: true }))) failed = u;
       } finally { report('shell', ++done, NEED.length); }
     });
     if (failed) throw new Error('Не скачался ' + failed);
+    if (had) await checkOnce(true);
     // истории и картинки докачает «sync», о котором приложение просит при каждом запуске – установку им не задерживаем
     self.skipWaiting();
   })());
@@ -157,7 +164,7 @@ self.addEventListener('message', (e) => {
   const type = e.data && e.data.type;
   if (type === 'sync') e.waitUntil(syncStories(e.data.skip || []).catch(() => {}));
   // приложение вернулось на экран (телефон держал его в памяти) – тихо проверить, нет ли новой версии кода
-  if (type === 'check') e.waitUntil(checkCode().catch(() => {}));
+  if (type === 'check') e.waitUntil(checkOnce());
   // приложение только открылось и спрашивает, не нашлась ли уже новая версия
   if (type === 'ask-update' && updateReady && e.source) e.source.postMessage({ type: 'update-ready' });
 });
@@ -207,15 +214,17 @@ async function staleRevalidate(e, req) {
   const cache = await caches.open(CACHE);
   const hit = await cache.match(key, { ignoreSearch: true, ignoreVary: true });
   const old = hit ? hit.clone() : null;
-  inflight++;
-  const net = fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(async (res) => {
+  if (hit) inflight++;
+  const ask = (signal) => fetch(req.url, { cache: 'no-cache', credentials: 'same-origin', signal }).then(async (res) => {
     if (res.ok && res.status === 200) {
       const changed = old && await differs(old, res);
+      if (changed && NEED.some((u) => new URL(u, self.registration.scope).href === key.split(/[?#]/)[0])) { e.waitUntil(checkOnce()); return res; }
       await cache.put(key, res.clone());
       if (changed) notifyUpdate();
     }
     return res;
-  }).finally(() => { inflight--; });
+  });
+  const net = hit ? limited(ask).finally(() => { inflight--; }) : ask(); // в памяти нет – страница ждёт сеть сколько нужно
   if (hit) {
     e.waitUntil(net.then(() => {}, () => {}));
     return hit;
@@ -223,21 +232,43 @@ async function staleRevalidate(e, req) {
   return net.catch(() => fromCache(req));
 }
 
-// Проверить все файлы кода (по 6 сразу): изменился хоть один – «есть новая версия»
-async function checkCode() {
+// Проверить все файлы кода (по 6 сразу): изменился хоть один – «есть новая версия». Кладём в память разом и только когда
+// скачались все: оборвалось – остаётся прежняя версия целиком, а не смесь старых и новых файлов. Сначала изменённое
+// целиком ложится во временную память FRESH: не поместилось – рабочую не трогаем. Поместилось – стираем её (вот и место)
+// и кладём в рабочую; отказ и тут – возвращаем прежние файлы
+let checking = null;
+const checkOnce = (setup) => checking || (inflight++, checking = checkCode(setup).catch(() => {}).finally(() => { inflight--; checking = null; }));
+async function checkCode(setup = false) {
+  // вышел новый помощник – обновит он: старый не знает новых файлов из его списка. setup – это он и есть
+  if (!setup) { try { await limited(() => self.registration.update()); } catch (err) { /* нет сети */ } if (self.registration.installing || self.registration.waiting) return; }
   const cache = await caches.open(CACHE);
   const base = self.registration.scope;
-  const texts = NEED.filter((u) => isText(new URL(u, base)));
+  const texts = NEED.filter((u) => isText(new URL(u, base))), fresh = [], done = [];
+  let whole = true;
+  await caches.delete(FRESH); // осталась после обрыва
   await pool(texts, PARALLEL, async (u) => {
-    const href = new URL(u, base).href;
-    const old = await cache.match(href, { ignoreVary: true });
-    const r = await fetch(href, { cache: 'no-cache' });
-    if (!r.ok || r.status !== 200) return;
-    const changed = old && await differs(old, r);
-    await cache.put(href, r);
-    if (changed) notifyUpdate();
+    if (!whole) return; // один уже не скачался – остальные ни к чему
+    whole = await limited(async (signal) => {
+      const href = new URL(u, base).href, r = await fetch(href, { cache: 'no-cache', signal });
+      if (r.status !== 200) return false;
+      await r.clone().text(); // оборвался посередине – ошибка
+      const old = await cache.match(href, { ignoreVary: true });
+      if (!old || await differs(old, r)) fresh.push({ href, r, old: old && new Response(await old.arrayBuffer(), { headers: old.headers }) });
+      return true;
+    }).catch(() => false) && whole;
   });
-  try { await self.registration.update(); } catch (err) { /* нет сети */ }
+  if (!whole || !fresh.length) return;
+  try {
+    const temp = await caches.open(FRESH);
+    for (const x of fresh) await temp.put(x.href, x.r.clone());
+    await caches.delete(FRESH);
+    for (const x of fresh) { done.push(x); await cache.put(x.href, x.r); }
+  } catch (err) {
+    await caches.delete(FRESH);
+    for (const x of done) try { await (x.old ? cache.put(x.href, x.old) : cache.delete(x.href)); } catch (e) { /* остальные всё равно вернуть */ }
+    return;
+  }
+  if (fresh.some((x) => x.old)) notifyUpdate();
 }
 
 // Сначала память, в фоне обновляем из сети; если в памяти нет – из сети и сохраняем

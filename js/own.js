@@ -58,7 +58,8 @@ const story = (r, title, sub, hash) => {
     h('div', { class: 'story-body' }, h('div', { class: 'story-title' }, h('span', {}, title)), h('div', { class: 'story-sub' }, sub), how));
 };
 // Картинка чата (face – имя файла, author/info.js) встаёт в круг вместо буквы. Ключ файла запоминаем в записи истории (faceKey):
-// искать его каждый раз – значит читать все её фото. Старая запись без face – разбираем текст и ищем один раз
+// искать его каждый раз – значит читать все её фото. Старая запись без face – разбираем текст и ищем один раз. Файла
+// нет – запоминаем и это (faceNo: имя и какие файлы были): ищем снова, только когда файлы истории изменились
 async function chatFace(r) {
   const key = 'own|' + r.id;
   let x = r;
@@ -70,13 +71,17 @@ async function chatFace(r) {
   if (!x.face) return '';
   const fits = (m) => m && m.name === x.face && /^image\//.test(m.type), url = (m) => URL.createObjectURL(new Blob([m.bytes], { type: m.type }));
   if (x.faceKey) { const m = await db.get('assets', x.faceKey); if (fits(m)) return url(m); }
-  for (const k of await db.keys('assets', key + '|')) {
+  // пока искали, историю могли править
+  const note = (more) => db.update('stories', key, (now) => (now && (typeof now.face === 'string' ? now.face === x.face : now.text === x.text) ? Object.assign({}, now, { face: x.face }, more) : undefined)).catch(() => {});
+  const keys = await db.keys('assets', key + '|'), no = x.face + '|' + keys.length + '|' + [...keys.join()].reduce((n, c) => (n * 31 + c.codePointAt(0)) | 0, 7);
+  if (x.faceNo === no) return '';
+  for (const k of keys) {
     const m = await db.get('assets', k);
     if (!fits(m)) continue;
-    // пока искали, историю могли править
-    await db.update('stories', key, (now) => (now && (typeof now.face === 'string' ? now.face === x.face : now.text === x.text) ? Object.assign({}, now, { face: x.face, faceKey: k }) : undefined)).catch(() => {});
+    await note({ faceKey: k });
     return url(m);
   }
+  await note({ faceNo: no, faceKey: '' });
   return '';
 }
 export const showFace = (r, box) => chatFace(r).then((url) => { if (url) box.replaceChildren(h('img', { src: url, alt: '', draggable: 'false', onload: () => URL.revokeObjectURL(url) })); }).catch(() => {});

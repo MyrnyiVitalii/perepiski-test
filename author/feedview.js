@@ -54,11 +54,17 @@ export function makeFeedView(box, on) {
     if (!r.me) b.insertBefore(h('span', { class: 'o-nm', style: `color:${colorOf(story, r.who)}` }, r.who), b.firstChild);
   }
 
+  // фон чата: сама картинка, стоячая, как экран; место под неё занято сразу – лента не прыгает
+  function backEl(r, f) {
+    const m = on.file(r.file);
+    return h('div', { class: `o-strip bgrow${f.sel ? ' sel' : ''}${f.moving ? ' o-moving' : ''}` }, h('button', { type: 'button', class: 't', onclick: () => on.tap(r.id) },
+      h('span', { class: 'bgp' }, m ? h('img', { src: m.url, alt: '', loading: 'lazy', decoding: 'async' }) : ic('bg', 24)), h('span', {}, r.text, h('small', { class: m ? '' : 'no' }, m ? T.backFrom : T.photoGone))));
+  }
   function stripEl(r, f) {
     const cls = `o-strip${f.sel ? ' sel' : ''}${f.moving ? ' o-moving' : ''}`;
-    const left = r.sound ? playBtn('л:' + r.id, r.text, () => on.play(r.id), { cls: 'o-ib au' }) : h('span', { class: 'i' }, ic(r.icon)), m = r.media === 'bg' && r.file ? on.file(r.file) : null;
+    const left = r.sound ? playBtn('л:' + r.id, r.text, () => on.play(r.id), { cls: 'o-ib au' }) : h('span', { class: 'i' }, ic(r.icon));
     const t = f.edit ? h('div', { class: 't' }, editor(r, r.words, T.words)) : h('button', { type: 'button', class: 't', onclick: () => on.tap(r.id) }, r.text || ' ');
-    return h('div', { class: cls }, left, t, r.sound ? wave() : null, m ? h('img', { class: 'bgp', src: m.url, alt: '', loading: 'lazy' }) : null);
+    return h('div', { class: cls }, left, t, r.sound ? wave() : null);
   }
   function pillEl(r, f) {
     const cls = `o-pill${f.sel ? ' sel' : ''}${f.moving ? ' o-moving' : ''}`;
@@ -106,7 +112,7 @@ export function makeFeedView(box, on) {
       if (isMsg(r)) { f.first = !same(rows[j - 1], r); f.last = !same(r, rows[j + 1]); }
       const flags = JSON.stringify(f), add = (sig, make, more) => push(r.id, flags + sig, make, r.lane, Object.assign({ edit: f.edit, fresh: S.fresh === r.id }, more));
       if (isMsg(r)) add(`${r.who}|${r.me}|${colorOf(story, r.who)}|${r.me ? '' : on.face(r.who)}|${r.text}|${r.media ? r.file + r.hidden + !!on.file(r.file) : ''}`, () => msgEl(r, f, story), r.media ? null : { update: (el) => msgUpdate(el, r, f, story) });
-      else if (r.t === 'item') add(`${r.look}|${r.icon}|${r.sound || ''}|${r.text}|${r.file || ''}`, () => (r.look === 'pill' ? pillEl(r, f) : stripEl(r, f)));
+      else if (r.t === 'item') add(`${r.look}|${r.icon}|${r.sound || ''}|${r.text}|${r.file ? r.file + !!on.file(r.file) : ''}`, () => (r.look === 'pill' ? pillEl(r, f) : r.media === 'bg' && r.file ? backEl(r, f) : stripEl(r, f)));
       else if (r.t === 'room') add(r.room, () => h('div', { class: 'o-room' }, ic('one', 21), h('span', {}, T.privateOf(story.me, r.room))));
       else if (r.t === 'end') add(r.title, () => endEl(r, f));
       else if (r.t === 'pick') add(JSON.stringify([r.locked, r.call, r.options.map((o) => [o.label, o.fresh, o.count, o.empty, o.on, o.trust])]), () => pickEl(r, f));

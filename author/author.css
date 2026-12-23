@@ -257,7 +257,12 @@
 .o-vm .o-wave { color: #a9cdf0; flex: none; width: 104px; }
 .o-vm .n { font-size: .95rem; font-variant-numeric: tabular-nums; }
 .sel > .o-b.ph, .sel > .o-vm { outline: 2px solid var(--au); outline-offset: 2px; }
-.o-strip .bgp { width: 34px; height: 34px; border-radius: 7px; object-fit: cover; flex: none; margin-right: -4px; }
+.o-strip.bgrow { padding: 0; }
+.o-strip.bgrow .t { gap: 12px; padding: 8px 12px 8px 8px; text-align: left; white-space: normal; }
+.o-strip .bgp { width: 56px; height: 84px; border-radius: 9px; overflow: hidden; flex: none; display: grid; place-items: center; background: #0c141d; }
+.o-strip .bgp img { display: block; width: 56px; height: 84px; object-fit: cover; }
+.o-strip.bgrow small { display: block; margin-top: 2px; font-size: .875rem; color: var(--o-sub); }
+.o-strip.bgrow small.no { color: #f0c07c; }
 .o-room { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 8px; color: #7fe0da; font-weight: 600; font-size: .95rem; background: rgba(83, 204, 198, .13); border-top: 1px solid rgba(83, 204, 198, .45); overflow-wrap: anywhere; }
 .o-room svg { width: 20px; height: 20px; }
 .o-w.priv { background: rgba(33, 105, 104, .24); margin: 0 -8px; padding: 0 8px; }
