@@ -150,6 +150,17 @@ export function makeHistory({ text, run, free = false }) {
       return true;
     },
 
+    // Что убрало последнее «Отменить» (окно держит это и после перезапуска) → { ops, before } или null; ops: null – правками
+    // вперёд не описать, before – текст до него. Подвинутые карточки – не правки
+    cut() {
+      let i = pos - 1;
+      while (i >= 0 && steps[i].op.op !== 'drop') i--;
+      const w = i >= 0 ? steps[i].was : null;
+      if (!w || w.base !== base) return null;
+      const l = w.savedAt >= 0 && w.savedAt <= i ? steps.slice(w.savedAt, i).map((s) => s.op).filter((op) => op.op !== 'place') : null;
+      return { ops: l && l.length && !l.some((op) => op.op === 'drop') ? l : null, before: steps[i].before };
+    },
+
     // Сохранилось: savedText – записанный текст. Шаги остаются (назад можно и за сохранение); false – такого текста среди шагов нет
     saved(savedText) {
       let n = now() === savedText ? pos : -1;

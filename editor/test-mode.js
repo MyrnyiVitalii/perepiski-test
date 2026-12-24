@@ -6,9 +6,10 @@ import { bidiShow } from './shared/bidi.js';
 import { badge } from './shared/mapmodel.js';
 import { innerNode } from './shared/kinds.js';
 import { removers } from './shared/addkinds.js';
+import { chapterFull, chapterRef } from './shared/chapterwords.js';
 import { icon } from './cards.js';
 import { h, clear } from './dom.js';
-import { colorOf } from './scene.js';
+import { nameColor } from './scene.js';
 import { T } from './texts.js';
 
 const CHAT_ROWS = 500; // столько последних строк переписки рисуем сразу, остальные – кнопкой «выше ещё N»
@@ -60,7 +61,7 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
     act(() => {
       test = createTest(api, story, start === 'prev' ? prev.carry : null);
       if (!target) return;
-      const name = own(story.scenes, target) ? story.scenes[target].name : target;
+      const name = chapterRef(story, target);
       let r;
       try { r = test.goTo(target, until); }
       catch (err) { if (!(err instanceof TestTimeout)) throw err; note = { text: T.goSlow(name), warn: true }; return; }
@@ -95,7 +96,7 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
     const busy = !!test.choice || test.ended;
     bNext.disabled = busy; bChoice.disabled = busy;
     bBack.disabled = !test.canBack; bBackCh.disabled = !test.canBackChoice;
-    noteEl.textContent = bidiShow(note ? note.text : test.lost ? T.lost(test.lost) : test.ended ? T.testEnded : '');
+    noteEl.textContent = bidiShow(note ? note.text : test.lost ? T.lost(chapterRef(story, test.lost)) : test.ended ? T.testEnded : '');
     noteEl.className = 'test-note' + ((note && note.warn) || (!note && test.lost) ? ' warn' : '');
     chat.scrollTop = chat.scrollHeight; // после кнопок и строки снизу: они меняют высоту переписки
     if (fk) {
@@ -144,7 +145,7 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
     switch (it.t) {
       case 'msg': {
         const who = h('span', { className: 'who', text: it.who });
-        if (!it.me) who.style.color = colorOf(story, it.who); // CSSOM, не атрибут style – CSP разрешает
+        if (!it.me) who.style.color = nameColor(story, it.who); // CSSOM, не атрибут style – CSP разрешает
         const m = test.metaOf(it), re = it.reply ? byId.get(it.reply) : null;
         return h('div', { className: 'bubble ' + (it.me ? 'me' : 'them') },
           who,
@@ -181,7 +182,7 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
       const m = test.metaOf(it);
       if (m && m.scene !== scene) {
         scene = m.scene;
-        chat.append(h('div', { className: 'scene-mark', text: own(story.scenes, scene) ? story.scenes[scene].name : scene }));
+        chat.append(h('div', { className: 'scene-mark', text: chapterFull(story, scene) }));
       }
       const before = m ? tagsEl(m) : null, x = itemEl(it, byId), after = m ? tagsEl(m.after) : null;
       // личный чат ([чат Аня]) и возврат в общий
@@ -269,7 +270,7 @@ export function openTest(host, { api, story, e, from, prev, limit, onRun, onClos
     for (const who of Object.keys(s.chars)) {
       const c = s.chars[who];
       const name = h('span', { className: 'hn', text: who });
-      name.style.color = colorOf(story, who);
+      name.style.color = nameColor(story, who);
       side.append(h('section', { className: 'hero' + (c.alive ? '' : ' dead'), 'data-hero': who },
         h('div', { className: 'hrow' }, name, h('span', { className: 'hs', text: T.status(story.characters[who], c.alive, c.at) }), hand('char:' + who),
           h('button', { className: 'life', type: 'button', 'data-fk': 'life-' + who, onClick: () => act(() => test.setAlive(who, !c.alive)), text: c.alive ? T.makeDead(story.characters[who]) : T.makeAlive })),

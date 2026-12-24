@@ -6,6 +6,7 @@
 import { w as our } from './words.js';
 import { innerNode } from './kinds.js';
 import { outsOf } from './mapmodel.js';
+import { chapterRef } from './chapterwords.js';
 import { condWords, nameOf } from './condwords.js';
 import { TRUST, FEAR, scaleOf, believers } from './scales.js';
 
@@ -206,7 +207,7 @@ export function lockHint(story, key, item, part) {
   const up = part.how !== 'atMost', later = story.episode > 1;
   const what = part.var === TRUST && part.who ? `${part.who} верит ${up ? 'больше' : 'меньше'}` : part.var === FEAR && part.who ? `${part.who} боится ${up ? 'больше' : 'меньше'}` : `${plain(part.var)}${part.who ? ' ' + nameOf(part.who) : ''} ${up ? 'больше' : 'меньше'}`;
   const from = [btns.length ? `после ${btns.length > 1 ? 'кнопок' : 'кнопки'} ${quote(btns.slice(0, 3))}${btns.length > 3 ? ` и ещё ${btns.length - 3}` : ''}` : '',
-    rows.length ? `в ${rows.length > 1 ? 'сценах' : 'сцене'} ${[...new Set(rows.map((x) => `«${plain(x.scene)}»`))].slice(0, 3).join(', ')}` : ''].filter(Boolean).join(' и ');
+    rows.length ? `в ${rows.length > 1 ? 'главах' : 'главе'} ${[...new Set(rows.map((x) => chapterRef(story, x.key)))].slice(0, 3).join('; ')}` : ''].filter(Boolean).join(' и ');
   if (st === 'none') return { warn: true, text: src.length ? `Сейчас не откроет никто: столько не набрать. ${what} ${from}. ${our(up ? 'Уменьшите' : 'Увеличьте')} число`
     : `Сейчас не откроет никто. ${our('Добавьте')} кнопке выше: «Меняет: ${plain(part.var)}»${part.who ? `, ${part.who}` : ''}` };
   if (st === 'all') return { warn: true, text: `Сейчас откроют все, замка никто не увидит. ${our(up ? 'Увеличьте' : 'Уменьшите')} число` };

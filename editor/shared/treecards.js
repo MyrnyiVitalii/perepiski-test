@@ -8,6 +8,8 @@ import { chatFlow, chatAt, titleOf, outOf, outAt } from './chatflow.js';
 import { lockOf, lockHint, allShut } from './locks.js';
 import { sayCond } from './condwords.js';
 import { isIf, tooManyIfs } from './mapmodel.js';
+import { chapterAt, chapterFull, chapterRef } from './chapterwords.js';
+import { timesOf } from './msgtime.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const clean = (s) => bidiShow(String(s == null ? '' : s).replace(/\s+/g, ' ').trim());
@@ -50,13 +52,14 @@ function effectOf(e, short) {
 
 // Строки сцены на карточке (R13): все пункты по порядку, теми же словами, что на странице сцены (chatRows).
 // Кнопки – свои карточки, конец – своя карточка, переход без условия – стрелка; строки «если …», которые
-// показаны на карточке кнопки (skip), здесь не повторяются. → [{ item, who, color, text, pre, c, view, r, sec, thumb?, sound? }]
+// показаны на карточке кнопки (skip), здесь не повторяются. → [{ item, who, color, text, pre, c, view, r, sec, me?, tm?, thumb?, sound? }]
+// tm – время у сообщения, как его покажет читалка (msgtime.js)
 // Фон – полосой слева от дерева (bgflow.js), строки «открыть чат» – заголовками частей (sec), своих строк у них нет.
 // view, r – строка экрана chatRows; sec – в каком чате: { id, chats: [имена, '' – общий], out?, by? } (null – чат один на всю историю);
 // thumb – картинка у строки (фото, видео, стикер): { file, kind, hidden }; sound – имя звука (▶ у строки)
 function sceneRows(story, key, skip, flow) {
   const out = [], fl = flow && (flow.any || flow.group) ? flow.scenes.get(key) : null;
-  const items = story.scenes[key].items, secs = new Map(); // одинаковый набор чатов – один заголовок
+  const items = story.scenes[key].items, times = timesOf(story, key), secs = new Map(); // одинаковый набор чатов – один заголовок
   // out – главный герой вне общего чата: 'all' или 'some' (зависит от прошлых решений), by – кто удалил;
   // сами строки «удалили» и «вернули» стоят в общем чате
   const secOf = (i) => {
@@ -73,11 +76,11 @@ function sceneRows(story, key, skip, flow) {
   for (const r of chatRows(story, key)) {
     if (skip.has(r.item) || r.view === 'choice' || r.view === 'end' || r.kind === 'bg' || r.kind === 'room' || (r.view === 'jump' && !r.cond)) continue;
     const pre = r.cond ? clean(r.cond) + ': ' : '';
-    let who = '', color = '', text = '', c = 't-line', thumb = null, sound = '';
+    let who = '', color = '', text = '', c = 't-line', thumb = null, sound = '', mine = false;
     switch (r.view) {
       case 'msg': {
         const me = r.who === 'Я' || r.who === story.me, w = me ? story.me || r.who : r.who;
-        who = clean(w); color = colorClass(story, w); c = '';
+        who = clean(w); color = colorClass(story, w); c = ''; mine = me;
         text = r.deleted ? 'сообщение удалено' : [r.mediaWords, r.text].map(clean).filter(Boolean).join(' – ') || '…';
         if (r.deleted) c = 'quiet';
         if (r.file && ['photo', 'video', 'sticker'].includes(r.media) && !r.deleted) {
@@ -97,6 +100,8 @@ function sceneRows(story, key, skip, flow) {
         if (r.sound) sound = r.sound;
     }
     const row = { item: r.item, who, color, text: text || '…', pre, c, view: r.view, r, sec: secOf(r.item) };
+    if (mine) row.me = true; // справа, как в читалке
+    if (r.view === 'msg' && times[r.item]) row.tm = times[r.item];
     if (thumb) row.thumb = thumb;
     if (sound) row.sound = sound;
     out.push(row);
@@ -149,7 +154,7 @@ export function treeCards(model, story) {
     const isChoice = !!ch && !ch.vote && p.rows.length === ch.options.length && p.rows.every((r, i) => r.line === ch.options[i].line);
     const list = p.rows.map((r, i) => {
       const o = isChoice ? ch.options[i] : null;
-      if (!o) return { n: r.n, cond: true, line: r.line || 0, label: r.end || r.full === 'иначе' ? 'Во всех других случаях' : 'Если ' + condWords(condOf(p.from, r.line), story) + (r.more ? ` – и ещё ${plural(r.more, 'строка', 'строки', 'строк')} «если …»` : ''), desc: r.target && !r.broken ? `Дальше сцена «${human(r.target)}»` : '', say: null, effects: [], own: [], tip: '' };
+      if (!o) return { n: r.n, cond: true, line: r.line || 0, label: r.end || r.full === 'иначе' ? 'Во всех других случаях' : 'Если ' + condWords(condOf(p.from, r.line), story) + (r.more ? ` – и ещё ${plural(r.more, 'строка', 'строки', 'строк')} «если …»` : ''), desc: r.target && !r.broken ? `Дальше глава ${chapterRef(story, r.target)}` : '', say: null, effects: [], own: [], tip: '' };
       const eff = (o.effects || []).map((e, ei) => { const x = effectOf(e); return x && Object.assign(x, { ei }); }).filter(Boolean);
       return {
         n: r.n, cond: false, line: o.line || 0, label: clean(o.label || o.text) || 'Без названия', effects: eff, own: [],
@@ -200,10 +205,10 @@ export function treeCards(model, story) {
         if (!later.has(w)) later.set(w, { n: 0, eff: [] });
         const l = later.get(w), e = effectOf(x);
         if (x && x.t === 'msg') { count++; l.n++; } else if (e) l.eff.push(e.tone === 'dead' ? e.text : `${clean(x.var)} ${effectOf(x, true).text}`);
-        else if (x && x.t === 'jump') l.eff.push(`сразу в «${human(x.target)}»`);
+        else if (x && x.t === 'jump') l.eff.push(`сразу в «${chapterFull(story, x.target)}»`);
       }
       // «если … -> сцена» перед кнопками: своей карточки у такой стрелки нет
-      if (n.t === 'jump' && n.cond && hasChoice && !(brief && ++jumps > SHOW)) foot.push({ kind: 'mem', text: `сразу в «${human(n.target)}» – если ${condWords(n.cond, story)}` });
+      if (n.t === 'jump' && n.cond && hasChoice && !(brief && ++jumps > SHOW)) foot.push({ kind: 'mem', text: `сразу в «${chapterFull(story, n.target)}» – если ${condWords(n.cond, story)}` });
     }
     for (const [v, by] of vars) {
       const t = [...by].map(([who, x]) => (x.set !== null ? `${clean(who)} = ${x.set}`.trim() : x.d ? `${clean(who)} ${signed(x.d)}`.trim() : '')).filter(Boolean).join(', ');
@@ -220,9 +225,9 @@ export function treeCards(model, story) {
     let last = items.length - 1;
     while (last >= 0 && ['choice', 'jump', 'end'].includes(items[last].t)) last--;
     const out = outAt(flow, key, last), gone = out.out ? { out: out.out, shut: out.out === 'all' && chatAt(flow, key, last)[0] === '' } : null;
-    const tip = [human(c.name), ...msgs.map((m) => `${m.who}: ${m.text}`), c.vars, c.deaths.map((d) => d.who + ' погибает').join(', ')].filter(Boolean).join('\n');
+    const tip = [chapterFull(story, key), ...msgs.map((m) => `${m.who}: ${m.text}`), c.vars, c.deaths.map((d) => d.who + ' погибает').join(', ')].filter(Boolean).join('\n');
     scenes.set(key, {
-      key, name: human(c.name), meta: [count ? msgCount(count) : '', time].filter(Boolean).join(', '), count, time,
+      key, name: chapterFull(story, key), chapter: chapterAt(story, key), meta: [count ? msgCount(count) : '', time].filter(Boolean).join(', '), count, time,
       msgs: msgs.length ? msgs : other.length ? other : [{ who: '', color: '', text: 'без сообщений' }], quiet: !msgs.length, foot, errors: c.errors, tip,
       ...(more ? { more } : {}),
       rows, // R13: все строки сцены по порядку

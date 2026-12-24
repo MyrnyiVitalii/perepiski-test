@@ -153,7 +153,7 @@ export const KINDS = [
     (n) => (n.kind ? cmd('концовка', n.kind === 'good' ? 'хорошая' : 'плохая', n.title) : cmd('конец', n.title))),
   row('cond', TREE, 'Строка с условием «если …»', 'cond', [], { cond: null, node: null }, [F('cond', 'Условие', 'cond', { required: true }), F('node', 'Что показать', 'node', { required: true })],
     (n, ctx, depth) => 'если ' + condText(n.cond, ctx) + ': ' + toLine(n.node, ctx, depth + 1)),
-  row('jump', TREE, 'Перейти в сцену', 'jump', [], { target: '', cond: null }, [F('target', 'В какую сцену', 'scene', { required: true }), F('cond', 'Условие', 'cond')],
+  row('jump', TREE, 'Перейти в главу', 'jump', [], { target: '', cond: null }, [F('target', 'В какую главу', 'scene', { required: true }), F('cond', 'Условие', 'cond')],
     (n, ctx) => (n.cond ? 'если ' + condText(n.cond, ctx) + ' ' : '') + '-> ' + targetName(n.target, ctx), { structure: true }),
   row('choice', TREE, 'Выбор', 'choice', [], { options: [] }, [F('options', 'Кнопки', 'options', { required: true })],
     (n, ctx) => { if (!Array.isArray(n.options) || !n.options.length) throw new KindError('нет кнопок'); return n.options.map((o) => optionLines(o, ctx).join('\n')).join('\n'); }, { structure: true }),

@@ -43,54 +43,99 @@ export const movePath = (d, dx, dy) => d.replace(/V\s*(-?[\d.]+)|(-?[\d.]+),(-?[
 const crossX = (a, b, g) => a.x < b.x + b.w + g && b.x < a.x + a.w + g;
 const crossY = (a, b, g) => a.y < b.y + b.h + g && b.y < a.y + a.h + g;
 
-// Поставить расставленные руками карточки: nodes уже разложены деревом (координаты от главной линии).
-// Наезжает – нижняя уходит вниз, и всё дерево ниже неё – вместе с ней: порядок на глаз тот же.
+// ---------- кто за кем едет ----------
+// Карточку унесли – всё, что идёт только после неё, едет за ней: дети держатся за карточку, а не за её старое место.
+// Сцена, где пути сходятся, едет, когда унесли все пути к ней. Поставленные руками стоят, где поставили.
+// loose – id отдельно стоящих → { of: Map(id → за кем едет: id отдельной карточки или ''; у неё самой – она сама),
+// up: Map(id отдельной → за кем поехала бы она сама) }
+export function followers(nodes, arrows, loose) {
+  const by = new Map(nodes.map((n) => [n.id, n])), pre = new Map(nodes.map((n) => [n.id, []])), next = new Map(nodes.map((n) => [n.id, []]));
+  const link = (f, t) => { if (f !== t && by.has(f) && by.has(t)) { pre.get(t).push(f); next.get(f).push(t); } };
+  for (const n of nodes) { const p = n.owner || (n.kind === 'split' ? 's:' + n.scene : ''); if (p) link(p, n.id); }
+  for (const a of arrows) {
+    if (a.kind === 'far') continue;
+    const t = a.tid || a.to, n = by.get(t);
+    if (n && !n.owner) for (const f of Array.isArray(a.from) ? a.from : [a.from]) link(f, t);
+  }
+  const of = new Map(), up = new Map(), wait = new Map(nodes.map((n) => [n.id, pre.get(n.id).length]));
+  // общий для двух групп: ближайшая карточка, за которой едут обе
+  const both = (a, b) => { const l = new Set(); for (let x = a; x; x = up.get(x)) l.add(x); for (let x = b; x; x = up.get(x)) if (l.has(x)) return x; return ''; };
+  const settle = (id) => {
+    const l = pre.get(id);
+    let g = l.length ? of.get(l[0]) || '' : '';
+    for (let i = 1; g && i < l.length; i++) g = both(g, of.get(l[i]) || '');
+    if (loose.has(id)) { up.set(id, g); g = id; }
+    of.set(id, g);
+  };
+  const list = nodes.filter((n) => !wait.get(n.id)).map((n) => n.id);
+  for (let i = 0; i < list.length; i++) { settle(list[i]); for (const t of next.get(list[i])) { const k = wait.get(t) - 1; wait.set(t, k); if (!k) list.push(t); } }
+  for (const n of nodes) if (!of.has(n.id)) settle(n.id);
+  return { of, up };
+}
+const outs = (nodes, hand) => new Set(nodes.filter((n) => isOut(cardOf(hand, n.id)) && !n.folded).map((n) => n.id));
+
+// Поставить расставленные руками карточки: nodes уже разложены деревом (координаты от главной линии). За каждой – её дети,
+// так же, как стояли бы под ней в дереве. Наезжает – нижняя уходит вниз вместе со всем, что ниже неё в её дереве
+// (или в её ветке): порядок на глаз тот же, карточка, которую поставили, – на своём месте.
 // → null (отдельно стоящих нет) или { arrows, gaps, jobs – стрелки в обход карточек }
 export function applyHand(L, hand, real) {
   const { nodes, labels, adds } = L, by = new Map(nodes.map((n) => [n.id, n])), C = (n) => cardOf(hand, n.id);
-  const loose = new Set(nodes.filter((n) => isOut(C(n)) && !n.folded));
-  if (!loose.size) return null;
-  const root = new Map(); // «Конец серии», «Назад к …», «никуда не ведёт» – едут за своей карточкой, если их не ставили сами
+  const ids = outs(nodes, hand);
+  if (!ids.size) return null;
+  const { of } = followers(nodes, L.arrows, ids), G = (n) => of.get(n.id), leads = [...ids].map((i) => by.get(i));
   for (const n of nodes) {
     n.o = { x: n.x, y: n.y, w: n.w, h: n.h, cx: n.cx };
-    if (loose.has(n)) { const z = real(n), c = C(n); n.h = z.h; n.w = c.w; n.x = c.x; n.cx = r1(c.x + c.w / 2); continue; }
-    const p = by.get(n.owner || (n.kind === 'split' ? 's:' + n.scene : ''));
-    if (p && (loose.has(p) || root.has(p))) { root.set(n, p); n.x = Math.round(p.cx - n.w / 2); n.cx = p.cx; }
+    if (ids.has(n.id)) { const z = real(n), c = C(n); n.h = z.h; n.w = c.w; n.x = c.x; n.cx = r1(c.x + c.w / 2); }
   }
-  const push = [], extra = new Map(), under = (p, n) => { for (let q = root.get(n); q; q = root.get(q)) if (q === p) return true; return false; };
-  const down = (y) => push.reduce((s, p) => (y >= p.t ? s + p.d : s), 0);
-  const free = nodes.filter((n) => loose.has(n) || root.has(n));
+  for (const n of nodes) { const p = by.get(G(n)); if (p && p !== n) { n.cx = r1(p.cx + n.o.cx - p.o.cx); n.x = n.owner ? Math.round(n.cx - n.w / 2) : r1(n.o.x + p.cx - p.o.cx); } }
+  // опора, которая сама держится за эту карточку (текст поменяли), – не опора
+  const ref = new Map(), seat = (n) => { const r = by.get(C(n).ref); return r && r !== n ? r : null; };
+  for (const n of leads) {
+    const seen = new Set([n.id]);
+    let r = seat(n), p = r;
+    while (p) { const g = G(p); if (!g) break; if (seen.has(g)) { if (g === n.id) r = null; break; } seen.add(g); p = seat(by.get(g)); }
+    ref.set(n.id, r);
+  }
+  const push = new Map(), extra = new Map(); // push: группа ('' – дерево) → [{ t – от какой высоты в дереве, d – на сколько ниже }]
+  const down = (g, y) => { const l = push.get(g); return l ? l.reduce((s, p) => (y >= p.t ? s + p.d : s), 0) : 0; };
   function heights() {
-    const at = new Map(), busy = new Set();
-    const y = (n) => {
-      if (at.has(n)) return at.get(n);
-      let v;
-      if (loose.has(n)) {
-        const c = C(n), r = c.ref ? by.get(c.ref) : null;
-        if (r && r !== n && !busy.has(r)) { busy.add(n); v = y(r) + r.h + c.d; busy.delete(n); } else v = c.y + down(c.y);
-        v += extra.get(n) || 0;
-      } else if (root.has(n)) { const p = root.get(n); v = y(p) + p.h + (n.o.y - p.o.y - p.o.h); } else v = n.o.y + down(n.o.y);
-      at.set(n, v);
+    const at = new Map(), low = (n) => { const g = G(n), p = g && by.get(g); return p === n ? lead(n) + n.h : (p ? lead(p) + p.h - p.o.y - p.o.h : 0) + n.o.y + down(g, n.o.y) + n.h; };
+    function lead(n) {
+      if (at.has(n.id)) return at.get(n.id);
+      const c = C(n), r = ref.get(n.id);
+      at.set(n.id, c.y); // круг из опор: место от верха дерева
+      const v = (r ? low(r) + c.d : c.y) + (extra.get(n.id) || 0);
+      at.set(n.id, v);
       return v;
-    };
-    for (const n of nodes) n.y = r1(y(n));
+    }
+    for (const n of nodes) n.y = r1(low(n) - n.h);
+  }
+  // сверху вниз: первая карточка, на которую кто-то наехал
+  function hit() {
+    const l = nodes.slice().sort((a, b) => a.y - b.y || (ids.has(b.id) ? 1 : 0) - (ids.has(a.id) ? 1 : 0) || (G(b) ? 1 : 0) - (G(a) ? 1 : 0));
+    let open = [];
+    for (const q of l) {
+      let d = 0;
+      open = open.filter((u) => u.y + u.h + 400 > q.y);
+      for (const u of open) {
+        if (G(u) === G(q) || !crossX(u, q, GAP - 1)) continue;
+        const g = ids.has(u.id) && u.x < q.x + q.w && q.x < u.x + u.w ? Math.max(GAP, C(u).g) : GAP;
+        d = Math.max(d, u.y + u.h + g - q.y);
+      }
+      if (d > 0.5) return { q, d };
+      open.push(q);
+    }
+    return null;
   }
   for (let k = 0; k < 400; k++) {
     heights();
-    let hit = null;
-    for (const a of free) for (const b of nodes) {
-      if (a === b || under(a, b) || under(b, a)) continue;
-      const [u, l] = a.y < b.y || (a.y === b.y && !loose.has(b)) ? [a, b] : [b, a], g = loose.has(u) && u.x < l.x + l.w && l.x < u.x + u.w ? Math.max(GAP, C(u).g) : GAP;
-      if (!crossX(u, l, GAP - 1) || l.y >= u.y + u.h + g - 0.5) continue;
-      if (!hit || l.y < hit.l.y) hit = { l, d: u.y + u.h + g - l.y };
-    }
-    if (!hit) break;
-    let l = hit.l;
-    while (root.has(l)) l = root.get(l);
-    if (loose.has(l)) extra.set(l, (extra.get(l) || 0) + hit.d); else push.push({ t: l.o.y, d: hit.d });
+    const x = hit();
+    if (!x) break;
+    const g = G(x.q);
+    if (g === x.q.id) extra.set(g, (extra.get(g) || 0) + x.d); else { if (!push.has(g)) push.set(g, []); push.get(g).push({ t: x.q.o.y, d: x.d }); }
   }
   for (const n of nodes) { n.in = { x: n.cx, y: n.y }; n.out = { x: n.cx, y: r1(n.y + n.h) }; }
-  for (const l of labels) l.y = r1(l.y + down(l.y));
+  for (const l of labels) { const n = by.get(l.of); if (n) { l.x = r1(l.x + n.cx - n.o.cx); l.y = r1(l.y + n.y + n.h - n.o.y - n.o.h); } else l.y = r1(l.y + down('', l.y)); }
   const res = relink(L.arrows, L.gaps, by, nodes);
   // «+ вариант» – за последним вариантом; место занято – под сценой
   for (const b of adds) {
@@ -113,11 +158,13 @@ export function relink(arrows, gaps, by, nodes, quick) {
   const same = (a) => { const t = end(a), l = from(a).map((i) => S(by.get(i))); if (t) l.push(T(t)); return l.every((q) => q[0] === l[0][0] && q[1] === l[0][1]) ? l[0] : null; };
   const group = (a) => a.merged || a.shared, broken = new Set(arrows.filter((a) => group(a) && !same(a)).map((a) => a.to));
   const out = [], jobs = [], put = (a, src, t) => {
-    const p = src.out || { x: src.cx, y: src.y + src.h }, q = { x: t.cx, y: t.y }, n = Object.assign({}, a, { from: src.id, d: bezD(p, q), a: { x: r1(p.x), y: r1(p.y) }, b: { x: r1(q.x), y: r1(q.y) }, head: true, merged: false, shared: false, loose: true });
+    const p = { x: port(a, src), y: src.out ? src.out.y : src.y + src.h }, q = { x: t.cx, y: t.y }, n = Object.assign({}, a, { from: src.id, d: bezD(p, q), a: { x: r1(p.x), y: r1(p.y) }, b: { x: r1(q.x), y: r1(q.y) }, head: true, merged: false, shared: false, loose: true });
     out.push(n);
     if (!quick && (q.y < p.y + 10 || crosses(p, q, nodes, src, t))) jobs.push(n);
     return n;
   };
+  // у каждого варианта своя точка внизу карточки – она едет вместе с карточкой
+  const port = (a, src) => (a.kind === 'branch' || a.kind === 'split' ? Math.min(src.x + src.w - 14, Math.max(src.x + 14, a.a.x + S(src)[0])) : src.cx);
   const done = new Set();
   for (const a of arrows) {
     if (a.kind === 'far') { out.push(a); continue; }
@@ -155,18 +202,60 @@ function crosses(p, q, nodes, src, t) {
 // ---------- поставить, растянуть, вернуть ----------
 const rel = (L, n) => ({ x: n.x - L.axis, y: n.y - (L.oy || 0), w: n.w, h: n.h });
 const cards = (L) => L.nodes; // сложенные варианты тоже занимают место
-// кто едет вместе с карточкой: «Конец серии», «Назад к …» под ней
+// кто едет вместе с карточками ids: всё, что идёт только после них, – и поставленное руками тоже
 export function withTail(L, hand, ids) {
-  const out = new Set(ids);
-  for (const n of L.nodes) { const p = n.owner || (n.kind === 'split' ? 's:' + n.scene : ''); if (p && out.has(p) && !isOut(cardOf(hand, n.id))) out.add(n.id); }
+  const out = new Set(ids), loose = outs(L.nodes, hand);
+  for (const i of out) loose.add(i);
+  const { of, up } = followers(L.nodes, L.arrows, loose);
+  for (const n of L.nodes) for (let g = of.get(n.id); g; g = up.get(g)) if (out.has(g)) { out.add(n.id); break; }
   return out;
+}
+// Поставить карточки ids на (dx, dy) от того, где они сейчас; за ними – все их дети. Занято – ближайшее свободное место:
+// его ищем для самих карточек и их хвостов («Конец серии»), дети, если тесно, раздвинут соседей.
+// lay(запись) – раскладка с ней. Дерево без унесённой карточки оседает и может занять то самое место – тогда ищем ещё раз.
+// → { hand, dx, dy – на сколько первая карточка сдвинулась на самом деле, all – кто ехал }
+export function putCards(lay, L, hand, ids, dx, dy, avail = 0) {
+  const at = (T) => { const b = rel(T, T.byId.get(ids[0])); return [b.x, b.y]; }, [x0, y0] = at(L), all = withTail(L, hand, ids);
+  let best = null, T = L, h = hand, gx = dx, gy = dy;
+  for (let k = 0; k < 4; k++) {
+    const m = moveCards(T, h, ids, gx, gy, avail);
+    h = m.hand; T = lay(h);
+    const a = aim(T, h, m.want);
+    if (a.off) { const t = lay(a.hand); if (aim(t, a.hand, m.want).off < a.off) { h = a.hand; T = t; } }
+    const [x, y] = at(T), far = Math.hypot(x0 + dx - x, y0 + dy - y);
+    if (!best || far < best.far - 1) best = { hand: h, dx: x - x0, dy: y - y0, all, far };
+    if (far <= 1.5 || (!k && m.near.dx * m.near.dx + m.near.dy * m.near.dy >= (far - 1) * (far - 1))) break;
+    gx = x0 + dx - x; gy = y0 + dy - y;
+  }
+  return best;
+}
+function moveCards(L, hand, ids, dx, dy, avail = 0) {
+  const all = withTail(L, hand, ids), list = firm(L, ids, all).map((b) => ({ x: b.x + dx, y: b.y + dy, w: b.w, h: b.h })), f = freePlace(L, list, all), put = new Map();
+  for (const i of all) if (ids.includes(i) || isOut(cardOf(hand, i))) { const n = L.byId.get(i), b = n ? rel(L, n) : null; if (b) put.set(i, { x: b.x + dx + f.dx, y: b.y + dy + f.dy }); }
+  return { hand: commit(L, hand, put, [], avail), dx: dx + f.dx, dy: dy + f.dy, near: f, want: put };
+}
+// Опора карточки уехала вместе со своей веткой – карточка стоит не там, где отпустили: поправить её высоту.
+// L – раскладка с записью hand, want – где хотели поставить → { hand, off – на сколько промахнулись }
+function aim(L, hand, want) {
+  const cards = Object.assign({}, hand.cards);
+  let off = 0;
+  for (const [id, p] of want) {
+    const n = L.byId.get(id), c = cardOf(hand, id), d = n && isOut(c) ? Math.round(rel(L, n).y - p.y) : 0;
+    if (Math.abs(d) > 1) { off = Math.max(off, Math.abs(d)); cards[id] = Object.assign({}, c, { y: c.y - d, d: r1(c.d - d) }); }
+  }
+  return { hand: off ? { v: 1, avail: hand.avail, cards } : hand, off };
+}
+// сами карточки и их хвосты; первая – та, за которую взялись
+export function firm(L, ids, all) {
+  const own1 = (n) => { for (let p = n; p; p = L.byId.get(p.owner || (p.kind === 'split' ? 's:' + p.scene : ''))) if (ids.includes(p.id)) return true; return false; };
+  return [ids[0], ...L.nodes.filter((n) => n.id !== ids[0] && all.has(n.id) && own1(n)).map((n) => n.id)].map((i) => rel(L, L.byId.get(i)));
 }
 // Записать перестановку. put – Map(id → { x, y, w } – новое место от главной линии и верха дерева, или { w } – только ширина);
 // drop – эти вернуть на место. Опоры (ref) у всех отдельных – заново, по тому, что видно сейчас
 export function commit(L, hand, put, drop = [], avail = 0) {
-  const next = { v: 1, avail: Math.round((hand && hand.avail) || avail), cards: Object.assign({}, hand ? hand.cards : {}) }, F = new Map(), tail = withTail(L, hand, put.keys()), gone = new Set(drop);
+  const next = { v: 1, avail: Math.round((hand && hand.avail) || avail), cards: Object.assign({}, hand ? hand.cards : {}) }, F = new Map(), gone = drop.length ? withTail(L, hand, drop) : new Set();
   for (const id of drop) delete next.cards[id];
-  for (const n of cards(L)) if (!gone.has(n.id)) F.set(n.id, rel(L, n));
+  for (const n of cards(L)) if (!gone.has(n.id) || (isOut(cardOf(hand, n.id)) && !drop.includes(n.id))) F.set(n.id, rel(L, n));
   for (const [id, p] of put) {
     const n = L.byId.get(id), was = cardOf(hand, id);
     if (!n) continue;
@@ -176,18 +265,18 @@ export function commit(L, hand, put, drop = [], avail = 0) {
     if (isOut(was) ? was.sw : was) c.sw = isOut(was) ? was.sw : was.w;
     next.cards[id] = c;
     F.set(id, { x: c.x, y: c.y, w, h: p.h || n.h });
-    // хвост – за карточкой
-    for (const t of tail) { const q = L.byId.get(t); if (t !== id && !put.has(t) && rootOf(L, q, id)) F.set(t, { x: c.x + w / 2 - q.w / 2, y: c.y + (q.y - n.y), w: q.w, h: q.h }); }
   }
-  for (const [id, c] of Object.entries(next.cards)) if (isOut(c) && F.has(id)) next.cards[id] = anchor(L, F, id, c, next);
+  // дети – за карточкой
+  const { of } = followers(L.nodes, L.arrows, outs(L.nodes, next));
+  for (const n of L.nodes) { const g = of.get(n.id), p = put.get(g), a = p && g !== n.id && L.byId.get(g), b = a && F.get(g); if (b) { const q = rel(L, n), z = rel(L, a); F.set(n.id, { x: q.x + b.x + b.w / 2 - z.x - z.w / 2, y: q.y + b.y + b.h - z.y - z.h, w: q.w, h: q.h }); } }
+  for (const [id, c] of Object.entries(next.cards)) if (isOut(c) && F.has(id)) next.cards[id] = anchor(L, F, id, c, of);
   return anyHand(next) ? next : null;
 }
-function rootOf(L, n, id) { for (let p = n; p; ) { const o = p.owner || (p.kind === 'split' ? 's:' + p.scene : ''); if (!o) return false; if (o === id) return true; p = L.byId.get(o); } return false; }
-function anchor(L, F, id, c, hand) {
+function anchor(L, F, id, c, of) {
   const b = F.get(id);
   let ref = '', best = -Infinity, below = Infinity;
   for (const [i, q] of F) {
-    if (i === id || (!isOut(cardOf(hand, i)) && rootOf(L, L.byId.get(i), id))) continue;
+    if (of.get(i) === id) continue; // своя же ветка – не опора
     const bottom = q.y + q.h, over = q.x < b.x + b.w && b.x < q.x + q.w;
     if (/^[socv]:/.test(i) && bottom <= b.y + 0.5) { const k = bottom + (q.x < b.x + b.w + 40 && b.x < q.x + q.w + 40 ? 1e7 : 0); if (k > best) { best = k; ref = i; } }
     if (over && q.y >= b.y + b.h - 0.5) below = Math.min(below, q.y - b.y - b.h);
@@ -200,7 +289,7 @@ function anchor(L, F, id, c, hand) {
 // Ближайшее свободное место: boxes – [{ x, y, w, h }] (карточка и её хвост, от главной линии), skip – они сами
 // → { dx, dy } – на сколько сдвинуть (0, 0 – место свободно)
 export function freePlace(L, boxes, skip) {
-  const m = boxes[0], all = cards(L).filter((n) => !skip.has(n.id)).map((n) => rel(L, n)).concat((L.adds || []).filter((b) => !skip.has(b.id)).map((b) => rel(L, b)), (L.labels || []).map((l) => ({ x: (l.mid ? l.x - l.w / 2 : l.x) - L.axis, y: l.y - (L.oy || 0) - 15, w: l.w, h: 19 })));
+  const m = boxes[0], all = cards(L).filter((n) => !skip.has(n.id)).map((n) => rel(L, n)).concat((L.adds || []).filter((b) => !skip.has(b.id.slice(2, -1))).map((b) => rel(L, b)), (L.labels || []).filter((l) => !skip.has(l.of)).map((l) => ({ x: (l.mid ? l.x - l.w / 2 : l.x) - L.axis, y: l.y - (L.oy || 0) - 15, w: l.w, h: 19 })), L.chat && !skip.has(L.chat.to) ? [rel(L, L.chat)] : []);
   const ok = (dx, dy) => boxes.every((b) => { const q = { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h }; return all.every((o) => !(crossX(q, o, GAP - 0.5) && crossY(q, o, GAP - 0.5))); });
   if (ok(0, 0)) return { dx: 0, dy: 0 };
   const near = all.filter((o) => Math.abs(o.x + o.w / 2 - m.x - m.w / 2) < 1800 && o.y < m.y + m.h + 1800 && o.y + o.h > m.y - 1800), xs = new Set([0]), ys = new Set([0]);
@@ -232,20 +321,6 @@ export function snap(L, box, skip, k) {
   if (sx) lines.push({ x: sx.x, a: Math.min(sx.q.y, box.y + dy), b: Math.max(sx.q.y + sx.q.h, box.y + dy + box.h) });
   if (sy) lines.push({ y: sy.y, a: Math.min(sy.q.x, box.x + dx), b: Math.max(sy.q.x + sy.q.w, box.x + dx + box.w) });
   return { dx, dy, lines };
-}
-
-// Новые карточки, чей «родитель» стоит отдельно, – под ним, а не у его прежнего места в дереве
-export function adopt(was, L, hand) {
-  if (!anyHand(hand) || !was) return hand;
-  let next = hand;
-  for (const n of L.nodes) {
-    if (was.byId.has(n.id) || !n.id.startsWith('s:') || cardOf(next, n.id)) continue;
-    const a = L.arrows.find((q) => (q.tid || q.to) === n.id && q.kind !== 'far'), p = a ? L.byId.get(Array.isArray(a.from) ? a.from[0] : a.from) : null;
-    if (!p || !isOut(cardOf(next, p.id))) continue;
-    const q = rel(L, p), box = { x: Math.round(q.x + q.w / 2 - n.w / 2), y: Math.round(q.y + q.h + STEP), w: n.w, h: n.h }, f = freePlace(L, [box], withTail(L, next, [n.id]));
-    next = commit(L, next, new Map([[n.id, { x: box.x + f.dx, y: box.y + f.dy }]]));
-  }
-  return next;
 }
 
 // ---------- те же карточки после правки текста ----------

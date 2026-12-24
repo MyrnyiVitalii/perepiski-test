@@ -9,8 +9,9 @@ import { T } from './texts.js';
 import { CT } from './card-texts.js';
 import { OT } from './opt-texts.js';
 import { MT } from './media-texts.js';
-import { btn, addBar, avatar, isScene } from './cards.js';
+import { btn, addBar, avatar, msgFace, isScene } from './cards.js';
 import { openPop, closePop, popOpen, tip, playOn, stopPlay, pickHero, pickLock, pickEffect, pickSound, pickMedia, bigMedia, bar } from './pop.js';
+import { editHero } from './heroedit.js';
 import { openMenu, closeMenu, openGrid } from './menu.js';
 import { formCard } from './form.js';
 import { lockEl } from './scene.js';
@@ -20,6 +21,7 @@ import { rowActions, rowOps, findAct, placeOk, wrapLike, lastWriter } from './sh
 import { addKinds, addById, formOf, nodeFrom, valuesOf, addIdOf, removers } from './shared/addkinds.js';
 import { innerNode } from './shared/kinds.js';
 import { fallThrough } from './shared/condwords.js';
+import { titleOf, refNamed, freeTitle } from './shared/chapterwords.js';
 import { isFace } from './shared/mediause.js';
 import { chatFlow, chatAt, chatNames, planAdd, planEvent, planRemove, outAt, knowsAt, hiddenRows } from './shared/chatflow.js';
 import { FEAR, TRUST, scaleOf, lockScales, partOfLock, condOfLock, freshLock } from './shared/locks.js';
@@ -79,7 +81,8 @@ export function cardEdit(tree, first) {
     if (k === 't') {
       const no = io.renameWhy(key);
       if (no) return { no };
-      return { was: sc.name, title: CT.editName, one: true, make: (t) => ({ op: 'renameScene', at: { scene: sc.name }, expect: io.items(key).head.expect, name: t }), empty: CT.nameEmpty };
+      // в поле – то, что на карточке; названия нет – пусто; стёрли – имя снова без слов автора
+      return { was: titleOf(st(), key), title: CT.editName, one: true, make: (t) => ({ op: 'renameScene', at: { scene: sc.name }, expect: io.items(key).head.expect, name: t || freeTitle(st(), key) }), empty: '' };
     }
     const L = io.items(key), it = L && L.items[item], node = nodeAt(key, item), n = innerNode(node);
     if (!it || !n) return null;
@@ -106,7 +109,7 @@ export function cardEdit(tree, first) {
     if (v.send.media) return { no: OT.sendMedia };
     const j = Number(z), list = v.send.msgs;
     if (v.send.mode === 'own') return { was: list[j], title: CT.editWords, one: true, opt, empty: '', make: (t) => { const l = t ? list.map((q, w) => (w === j ? t : q)) : list.filter((_, w) => w !== j); return op('send', l.length ? { mode: 'own', msgs: l } : { mode: 'none', msgs: [] }); } };
-    return { was: '', title: CT.editWords, one: true, opt, empty: '', make: (t) => op('send', { mode: 'own', msgs: [t] }) };
+    return { was: '', title: CT.phSay(me()), one: true, opt, empty: '', make: (t) => op('send', { mode: 'own', msgs: [t] }) };
   }
   const find = (card, key, a) => { const g = groupOf(card); if (!g) return null; return [...g.querySelectorAll(`[data-a="${CSS.escape(a)}"]`)].find((x) => keyOf(x) === key) || null; };
 
@@ -266,6 +269,8 @@ export function cardEdit(tree, first) {
         const id = f.card, key = f.key, i = f.a.split(':')[1], isNew = !!f.save;
         if (finish() && !isNew) focusRow(id, key, i);
       } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+      // поле открылось само после «добавить», а слов ещё не меняли: Ctrl + Z – это «передумал добавлять»
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyZ' && f.auto && io.back && same(f, tidy(f, read(f.el)))) { e.preventDefault(); cancel(true); io.back(); }
       else if (e.key === 'Tab') { e.preventDefault(); next(e.shiftKey); }
       e.stopPropagation();
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyS') { e.preventDefault(); if (finish() && io.save) io.save(); }
@@ -287,6 +292,7 @@ export function cardEdit(tree, first) {
     if (act === 'play') { playOn(b, () => (b.sound.kind === 'sound' ? io.sound(b.sound.name) : io.media(b.sound.name)), () => say(b, T.pgNoSound)); return true; }
     if (act === 'play-video') { playVideo(b); return true; }
     if (act === 'card-menu') { if (closeAll()) { const c = groupOf(card); tree.menu(card, c && c.querySelector('[data-act="card-menu"]')); } return true; }
+    if (act === 'say-own') { const w = b.parentElement.querySelector('.c-own'); if (w) open(w); return true; }
     if (act.startsWith('add-')) { if (ready(b)) { const w = b.closest('.c-add').dataset.where; add(act.slice(4), { card, key, after: w === 'end' ? null : Number(w) }, b); } return true; }
     if (act.startsWith('lock-') || (b && t.closest('.c-lock') && (act === 'plus' || act === 'minus'))) { const a = optAt(b); if (ready(b) && closeAll()) lockAct(act, card, key, a, b); return true; }
     if (row && row !== document.activeElement && !b) row.focus({ preventScroll: true });
@@ -321,11 +327,16 @@ export function cardEdit(tree, first) {
     if (act === 'row-plus') { plusBar(card, key, i, at); return; }
     if (act === 'row-top') { plusBar(card, key, i - 1, at, -36); return; } // первая строка карточки: новое – над ней
     if (!n) return;
-    if (n.t === 'removed' || n.t === 'returned') { if (act === 'who') pickHero(at, st(), { title: n.t === 'removed' ? CT.whoOut : CT.whoBack, list: removers(st()), cur: n.who, run: (w) => { if (w !== n.who) set({ who: w }); } }); return; }
-    if (act === 'who') pickHero(at, st(), { title: CT.pickWho, list: writers(), cur: n.who, off: notYet(key, i - 1, chatAt(chatFlow(st()), key, i)), run: (w) => { if (w !== n.who) set({ who: w }); } });
+    if (n.t === 'removed' || n.t === 'returned') { if (act === 'who') pickHero(at, st(), { photo: io.media, title: n.t === 'removed' ? CT.whoOut : CT.whoBack, list: removers(st()), cur: n.who, run: (w) => { if (w !== n.who) set({ who: w }); } }); return; }
+    // слова автора ↔ сообщение героя: слова те же, условие «если …» остаётся, один шаг назад. Без героя бывает только текст
+    const auth = n.t === 'author', other = (x) => { const it = L && L.items[i]; if (!it || !it.can.set) say(at, CT.voteWhy); else run(rowOps.set(L, sceneName(key), i, wrapLike(node, x)), i, at); };
+    if (act === 'who') pickHero(at, st(), { photo: io.media, title: CT.pickWho, list: writers(), cur: auth ? null : n.who, off: notYet(key, i - 1, chatAt(chatFlow(st()), key, i)),
+      author: auth || (n.t === 'msg' && n.kind === 'text') ? { on: auth, run: () => { if (!auth) other({ t: 'author', text: n.text }); } } : null,
+      run: (w) => { if (auth) other({ t: 'msg', who: w, kind: 'text', text: n.text }); else if (w !== n.who) set({ who: w }); },
+      edit: (who) => editHero(at, st(), who, io, () => { const b = refind(card, key, i, 'who', at); if (b.isConnected) rowAct('who', card, key, i, b); }) });
     else if (act === 'pick-hero') {
       const d = n.var && own(st().vars, n.var) ? st().vars[n.var] : null, list = n.t === 'trust' ? writers() : d && d.per === 'char' ? d.heroes || writers() : [];
-      if (list.length) pickHero(at, st(), { title: '', list, cur: n.who, run: (w) => { if (w !== n.who) set({ who: w }); } }); else openForm(key, 'var', { i }, at);
+      if (list.length) pickHero(at, st(), { photo: io.media, title: '', list, cur: n.who, run: (w) => { if (w !== n.who) set({ who: w }); } }); else openForm(key, 'var', { i }, at);
     } else if (act === 'minus' || act === 'plus') {
       const d = act === 'plus' ? 1 : -1;
       if (n.t === 'typing') { if (n.sec + d >= 1) set({ sec: n.sec + d }); return; }
@@ -455,7 +466,7 @@ export function cardEdit(tree, first) {
     const mark = away ? null : o.op === 'insertItem' ? o.at.after + 1 : o.op === 'moveItem' ? (o.to.after < i ? o.to.after + 1 : o.to.after) : i;
     const r = io.op(o, mark);
     if (r && !r.ok && !a.ask && o) say(at, r.msg || CT.refused);
-    if (r && r.ok && away) io.note(T.pgMovedTo(o.to.scene));
+    if (r && r.ok && away) io.note(T.pgMovedTo(refNamed(st(), o.to.scene)));
     if (r && r.ok && !away && Number.isInteger(mark)) focusRow(card, key, r.land === undefined ? mark : r.land); // над ней прибрали лишнее – номер другой
     return r;
   }
@@ -582,6 +593,7 @@ export function cardEdit(tree, first) {
   function add(what, at, el) {
     if (!closeAll()) return;
     const btnEl = el && el.isConnected ? el : groupOf(at.card), after = place(at);
+    if (what === 'choice') { if (!tree.addChoice(at.card)) say(btnEl, CT.refused); return; }
     if (after === null) { say(btnEl, at.after === null ? CT.noPlace : CT.noPlaceEnd); return; }
     const spot = { card: at.card, key: at.key, after }, gone = goneAt(at.key, after), all = !!gone && gone.out === 'all';
     if (what === 'room') startMsg(spot, chatFlow(st()).any || st().isGroup ? '' : null, btnEl);
@@ -589,7 +601,7 @@ export function cardEdit(tree, first) {
       // незнакомцы – последними: написать им нельзя, пока не напишут сами
       const subs = {}, names = chatNames(st());
       for (const n of names) if (strangerIn(at.key, after, [n])) subs[n] = CT.first;
-      pickHero(btnEl, st(), { title: CT.privWith, list: names.filter((n) => !subs[n]).concat(names.filter((n) => subs[n])), subs, run: (n) => startMsg(spot, n, groupOf(at.card)), extra: all ? null : otherName(spot) });
+      pickHero(btnEl, st(), { photo: io.media, title: CT.privWith, list: names.filter((n) => !subs[n]).concat(names.filter((n) => subs[n])), subs, run: (n) => startMsg(spot, n, groupOf(at.card)), extra: all ? null : otherName(spot) });
     }
     else if (what === 'pic') pickMedia(btnEl, { assets: io.assets, media: io.media, own: io.own ? () => io.own(at.key, { after }, 'picture') : null, run: (x) => put(spot, { t: 'msg', who: writer(at.key, after), kind: VID.test(x) ? 'video' : 'photo', text: '', file: x }, null, btnEl) });
     else if (what === 'sound') pickSound(btnEl, soundIo(at.key, '', (x) => put(spot, { t: 'sound', name: x }, null, btnEl), { after }));
@@ -607,7 +619,7 @@ export function cardEdit(tree, first) {
   }
   // «Удалили из чата» и «Вернули в чат»: кто – и готово. Дальше на экране общий чат; строки лички, что шли ниже, остаются в ней
   function pickEvent(id, spot, el) {
-    pickHero(el, st(), { title: id === 'removed' ? CT.whoOut : CT.whoBack, list: removers(st()), run: (who) => {
+    pickHero(el, st(), { photo: io.media, title: id === 'removed' ? CT.whoOut : CT.whoBack, list: removers(st()), run: (who) => {
       const s = st(), fl = chatFlow(s), L = io.items(spot.key), name = sceneName(spot.key), was = hiddenRows(s, true).length;
       const go = (keep) => { const p = planEvent(s, fl, spot.key, spot.after, { t: id, op: id, who }, keep); return io.ops(spot.key, p.list.map((x) => rowOps.insert(L, name, x.after, x.node)), (k) => k + p.list.filter((x) => x.after < k).length, p.at); };
       let r = go(false);
@@ -651,15 +663,15 @@ export function cardEdit(tree, first) {
     return r;
   }
   // пустая строка на месте с кареткой; запишется, когда напишут слова
-  function startMsg(spot, to, el) {
+  function startMsg(spot, to, el, back) {
     if (!closeAll()) return;
     const n = tree.get().L.byId.get(spot.card);
     if (n && n.long && tree.place.folded.has(spot.key)) tree.fold(spot.key, true);
     const s = st(), fl = chatFlow(s), g = groupOf(spot.card), chat = chatAt(fl, spot.key, spot.after);
     if (to !== null && chat.length > 1) { say(el || g, CT.mixed); return; }
-    const other = to !== null && chat[0] !== to, who = writer(spot.key, spot.after, to), row = h('div', { className: 'c-row v-msg c-new', 'data-row': 'new' });
+    const other = to !== null && chat[0] !== to, who = back ? back.who : writer(spot.key, spot.after, to), row = h('div', { className: 'c-row v-msg c-new', 'data-row': 'new' });
     const name = h('button', { className: 'c-who', type: 'button', 'data-act': 'new-who', title: CT.who }), words = h('span', { className: 'c-txt c-msg', 'data-ph': CT.phText });
-    const paintWho = (w) => { fresh.who = w; name.textContent = w; name.className = 'c-who '; name.style.color = io.color(w); };
+    const paintWho = (w, au) => { if (!au) fresh.who = w; fresh.author = !!au; name.textContent = au ? CT.authorRow : w; name.className = 'c-who ' + (au ? 'c-auth' : ''); name.style.color = au ? '' : io.color(w); row.classList.toggle('au', !!au); row.classList.toggle('me', !au && w === s.me); if (au) delete row.dataset.l; else msgFace(row, s, w, tree.faces); };
     row.append(h('div', { className: 'c-say' }, name, h('span', { className: 'c-colon', text: ': ' }), words));
     let hold = row;
     if (other) hold = h('section', { className: 'c-sec ' + (to ? 'priv' : 'grp') }, h('div', { className: 'c-sh' }, to ? avatar(s, to, 'c-ava') : null, h('span', { text: to ? CT.priv(to) : s.isGroup ? CT.common : CT.base })), row);
@@ -669,14 +681,28 @@ export function cardEdit(tree, first) {
     else { const f0 = g.querySelector('.c-sec'); if (f0 && !other) f0.querySelector('.c-sh').after(hold); else g.querySelector('.c-head').after(hold); }
     for (const x of g.querySelectorAll('.c-none')) x.hidden = true;
     fresh = { spot, to, hold, card: spot.card, who };
-    paintWho(who);
+    paintWho(who, back && back.author);
     name.addEventListener('pointerdown', (e) => e.preventDefault());
-    name.addEventListener('click', (e) => { e.stopPropagation(); pickHero(name, st(), { title: CT.pickWho, list: writers(), cur: fresh.who, off: notYet(spot.key, spot.after, to === null ? chat : [to]), run: (w) => { paintWho(w); if (f) f.el.focus({ preventScroll: true }); } }); });
+    const pick = () => pickHero(name, st(), { photo: io.media, title: CT.pickWho, list: writers(), cur: fresh.author ? null : fresh.who, author: { on: fresh.author, run: () => { paintWho('', true); if (f) f.el.focus({ preventScroll: true }); } }, off: notYet(spot.key, spot.after, to === null ? chat : [to]), run: (w) => { paintWho(w); if (f) f.el.focus({ preventScroll: true }); },
+      // правка героя перерисует схему: строка ещё не записана – ставим её заново с теми же словами
+      edit: (who) => {
+        let was = null;
+        editHero(name, st(), who, io, (now) => { if (was) startMsg(spot, to === who ? now : to, null, { who: was.who === who ? now : was.who, author: was.author, text: was.text }); else pick(); }, (op) => {
+          const f0 = f, w = fresh, text = read(words);
+          f = null; fresh = null;
+          if (io.words) io.words(false);
+          const r = io.person(op);
+          if (r && r.ok) { was = { who: w.who, author: w.author, text }; w.hold.remove(); } else { f = f0; fresh = w; if (io.words) io.words(!!text); }
+          return r;
+        });
+      } });
+    name.addEventListener('click', (e) => { e.stopPropagation(); pick(); });
     begin(words, { key: spot.key, a: 'new', card: spot.card, was: '', sp: { title: CT.phText, empty: '', one: false }, save: (text) => {
-      const w = fresh, r = put(spot, { t: 'msg', who: w.who, kind: 'text', text }, to, null);
+      const w = fresh, r = put(spot, w.author ? { t: 'author', text } : { t: 'msg', who: w.who, kind: 'text', text }, to, null);
       if (r && r.ok) { fresh = null; w.hold.remove(); }
       return r;
     } }, null);
+    if (back) { words.textContent = back.text; caret(words); if (io.words) io.words(!!back.text); grow(); pick(); return; }
     toView(row);
   }
   function dropFresh() {
@@ -732,7 +758,7 @@ export function cardEdit(tree, first) {
           const x = condOf(st(), v, c.cond);
           if (x.error) return { ok: false, msg: x.error };
           const ft = c.jump && !c.cond ? fallThrough(st(), key, c.i) : null, sig = JSON.stringify(x.cond);
-          if (ft && warned !== sig) { warned = sig; return { ok: false, msg: OT.condFall(ft.name) }; }
+          if (ft && warned !== sig) { warned = sig; return { ok: false, msg: OT.condFall(refNamed(st(), ft.name)) }; }
           const r = io.op(condOp(key, c.i, x.cond, c.jump), c.i);
           if (r && r.ok) closePop();
           return r;
@@ -771,7 +797,9 @@ export function cardEdit(tree, first) {
   }
 
   return {
-    click, down, finish: closeAll, cancel: () => { closePop(false); closeMenu(); cancel(true); }, cardActs, open,
+    // новое поле: слова-заготовка выделены – печатаешь сразу своё
+    openNew(el) { if (!open(el)) return false; f.auto = true; const s = window.getSelection(), r = document.createRange(); r.selectNodeContents(f.el); s.removeAllRanges(); s.addRange(r); return true; },
+    ready, click, down, finish: closeAll, cancel: () => { closePop(false); closeMenu(); cancel(true); }, cardActs, open,
     editing: () => !!f || !!fresh || !!(form && form.typed),
     dragging: () => !!drag,
     card: () => (cardAt && groupOf(cardAt) ? cardAt : ''),

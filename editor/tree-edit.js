@@ -7,13 +7,15 @@
 import { editPoints, pickAt, sceneAt, targetsFor, dropKind, branchOwners, branchScenes, slotsFor, sourceOfNode,
   srcPart, intent, MAX_OPTIONS } from './shared/tree-intents.js';
 import { exitsOf, isReplay } from './shared/mapmodel.js';
+import { chapterFull, chapterRef } from './shared/chapterwords.js';
 import { s } from './svg.js';
 import { h, clear } from './dom.js';
 import { TT } from './tree-texts.js';
 
 const MOVE = 5; // столько пикселей – уже перетаскивание, а не щелчок
 
-// ctx: { host, view, board, acts, get() → { L, top, z, groups, story }, onDragged(), extra(id) → пункты меню карточки }
+// ctx: { host, view, board, acts, get() → { L, top, z, groups, story }, onDragged(), extra(id) → пункты меню карточки,
+// hold(id) – карточка, с которой работают: на экране она не сдвинется; typeNew() – открыть новое поле }
 // board – доска дерева (карточки – обычные элементы), top – SVG поверх карточек для точек, «+» и тянущейся стрелки
 export function treeEdit(ctx) {
   const { host, view, board } = ctx;
@@ -27,7 +29,7 @@ export function treeEdit(ctx) {
   const tip = h('div', { className: 'te-tip', role: 'status' }), bar = h('div', { className: 'te-bar', role: 'toolbar', 'aria-label': TT.aWhere });
   tip.hidden = true; bar.hidden = true;
   host.append(tip, bar);
-  const name = (k) => String((story.scenes[k] && story.scenes[k].name) || k || '').replace(/_/g, ' ');
+  const name = (k) => (k ? chapterFull(story, k) : ''), ref = (k) => chapterRef(story, k);
   const toTree = (cx, cy) => { const r = board.getBoundingClientRect(); return { x: (cx - r.left) / z, y: (cy - r.top) / z }; };
   const toHost = (x, y) => { const r = board.getBoundingClientRect(), b = host.getBoundingClientRect(); return { x: r.left - b.left + x * z, y: r.top - b.top + y * z }; };
   const toClient = (x, y) => { const r = board.getBoundingClientRect(); return { x: r.left + x * z, y: r.top + y * z }; };
@@ -39,6 +41,9 @@ export function treeEdit(ctx) {
   const sizedAdd = (x, y, ...kids) => s('g', { class: 'te-px te-add', transform: `translate(${x},${y}) scale(${addScale()})` }, ...kids);
 
   // ---------- после каждой раскладки ----------
+  // цвет точки и «+» – как у их стрелки
+  const pathAt = (id) => { const a = L.arrows.find((q) => q.id === id); return a ? ctx.pathOf(a) : 0; };
+  const plusPath = (p) => ctx.pathOf({ from: p.from.length === 1 ? p.from[0] : p.from, to: p.to });
   function built() {
     ({ L, top, z, groups } = ctx.get());
     cancel(true);
@@ -52,9 +57,9 @@ export function treeEdit(ctx) {
       if (p.kind === 'option') {
         const full = optCount(p.from[0].slice(2)) >= MAX_OPTIONS;
         layer.append(sizedAdd(p.x, p.y, s('g', { class: 'addopt' + (full ? ' full' : ''), 'data-id': p.id }, s('rect', { x: -46, y: -15, width: 92, height: 30, rx: 8 }), s('text', { x: 0, y: 5, text: TT.addOpt }))));
-      } else layer.append(sized(p.x, p.y, s('g', { class: 'plus', 'data-id': p.id }, s('circle', { r: 12 }), s('path', { d: 'M-5,0 H5 M0,-5 V5' }))));
+      } else layer.append(ctx.tone(sized(p.x, p.y, s('g', { class: 'plus', 'data-id': p.id }, s('circle', { r: 12 }), s('path', { d: 'M-5,0 H5 M0,-5 V5' }))), plusPath(p)));
     }
-    for (const d of dots) layer.append(sized(d.x, d.y, s('circle', { class: 'dot', 'data-id': d.arrow, 'data-hit': d.type, r: 7 })));
+    for (const d of dots) layer.append(ctx.tone(sized(d.x, d.y, s('circle', { class: 'dot', 'data-id': d.arrow, 'data-hit': d.type, r: 7 })), pathAt(d.arrow)));
     for (const x of top.querySelectorAll('.edit')) x.remove();
     top.append(layer);
   }
@@ -197,7 +202,7 @@ export function treeEdit(ctx) {
     const d = drag, n = d.over;
     if (n) {
       const t = d.tg.get(n.key);
-      if (t && t.ok) send(dropKind(story, d.src, n.key, owners), { src: srcPart(d.src), to: n.key });
+      if (t && t.ok) send(dropKind(story, d.src, n.key, owners), { src: srcPart(d.src), to: n.key }, false, d.src.from);
       cancel();
       return;
     }
@@ -206,14 +211,14 @@ export function treeEdit(ctx) {
     d.id = null;
     tip.hidden = true;
     const c = toClient(d.at.x, d.at.y);
-    const what = (w) => () => send('addBranch', { src: srcPart(d.src), what: w });
+    const what = (w) => () => send('addBranch', { src: srcPart(d.src), what: w }, false, d.src.from);
     const items = [
       { act: 'scene', label: TT.bNew[0], sub: TT.bNew[1], run: what('scene') },
       { act: 'choice', label: TT.bChoice[0], sub: TT.bChoice[1], run: what('choice') },
       { act: 'message', label: TT.bMsg[0], sub: TT.bMsg[1], run: what('message') },
       { act: 'pick', label: TT.bPick[0], sub: TT.bPick[1], list: () => pickList(d.src) },
     ];
-    if (d.src.kind !== 'end') items.push({ act: 'end', label: TT.bEnd[0], sub: TT.bEnd[1], run: () => send('retarget', { src: srcPart(d.src), to: null, end: true }) });
+    if (d.src.kind !== 'end') items.push({ act: 'end', label: TT.bEnd[0], sub: TT.bEnd[1], run: () => send('retarget', { src: srcPart(d.src), to: null, end: true }, false, d.src.from) });
     openMenu({ x: c.x + 12, y: c.y - 20 }, { title: TT.whereTo(d.src.title), items, foot: TT.foot, cls: 'bubble' }, () => cancel(), null);
   }
   // список сцен, куда можно повести стрелку (то же, что потянуть)
@@ -222,9 +227,9 @@ export function treeEdit(ctx) {
     for (const k of story.sceneOrder) {
       const t = tg.get(k), why = voted.has(k) ? TT.whyVote : t.ok ? '' : t.why === 'same' ? TT.whySame : TT.whyLoop;
       if (why) out.push({ act: 'to-no', label: name(k), sub: why, off: true });
-      else out.push({ act: 'to', label: name(k), run: () => send(dropKind(story, src, k, owners), { src: srcPart(src), to: k }) });
+      else out.push({ act: 'to', label: name(k), run: () => send(dropKind(story, src, k, owners), { src: srcPart(src), to: k }, false, src.from) });
     }
-    if (src.kind !== 'end' && src.to) out.push({ act: 'end', label: TT.bEnd[0], sub: TT.bEnd[1], run: () => send('retarget', { src: srcPart(src), to: null, end: true }) });
+    if (src.kind !== 'end' && src.to) out.push({ act: 'end', label: TT.bEnd[0], sub: TT.bEnd[1], run: () => send('retarget', { src: srcPart(src), to: null, end: true }, false, src.from) });
     return out.some((a) => !a.off) ? out : out.concat([{ act: 'none', label: TT.noPlace, off: true }]);
   }
   // сцены, куда ведут кнопки голосования: на них серия кончается, туда стрелки не ведут
@@ -290,8 +295,8 @@ export function treeEdit(ctx) {
     };
     bar.append(
       btn('where', TT.aWhere, null, (b) => openMenu(b, { title: TT.pickTitle, items: pickList(d.src) }, null, b)),
-      btn('plus', null, TT.aPlus, (b) => plusMenu(plusOf(d.src) || { type: 'plus', kind: 'branch', id: null, from: [d.src.from], to: d.src.to, after: d.src.kind === 'option' || d.src.kind === 'cond' ? d.src.from : null, x: d.b.x, y: d.b.y }, b), 'M3,8 H13 M8,3 V13'),
-      btn('del', null, TT.aDel, () => { send('remove', { what: 'arrow', src: srcPart(d.src) }); }, 'M3,4.5 H13 M6,4.5 V3 H10 V4.5 M4.5,4.5 L5.3,13 H10.7 L11.5,4.5'),
+      btn('plus', null, TT.aPlus, (b) => plusMenu(one(plusOf(d.src)) || { type: 'plus', kind: 'branch', id: null, from: [d.src.from], to: d.src.to, after: d.src.kind === 'option' || d.src.kind === 'cond' ? d.src.from : null, x: d.b.x, y: d.b.y }, b), 'M3,8 H13 M8,3 V13'),
+      btn('del', null, TT.aDel, () => { send('remove', { what: 'arrow', src: srcPart(d.src) }, false, d.src.from); }, 'M3,4.5 H13 M6,4.5 V3 H10 V4.5 M4.5,4.5 L5.3,13 H10.7 L11.5,4.5'),
       btn('more', null, TT.aMore, (b) => nodeMenu(d.src.from, null, b), 'M3.5,8 h.01 M8,8 h.01 M12.5,8 h.01'));
     bar.hidden = false;
     place();
@@ -315,30 +320,34 @@ export function treeEdit(ctx) {
     bar.style.top = Math.round(Math.max(y0, Math.min(y1, q.y - 18))) + 'px';
     bar.classList.toggle('edge', q.x + 14 < x0 || q.x + 14 > x1 || q.y - 18 < y0 || q.y - 18 > y1);
   }
+  const one = (p) => (p && p.from.length === 1 ? p : null);
   const plusOf = (src) => plus.find((p) => p.kind !== 'option' && p.from.includes(src.from) && (p.to === src.to || (!p.to && !src.to)));
 
   // ---------- «+» (макеты 01C_4, 01C_5) ----------
   function plusTitle(p) {
     if (p.after) { const n = L.byId.get(p.after); return TT.after(String((n && n.tip) || '').split('\n')[0]); }
-    if (p.kind === 'merge' || p.from.length !== 1) return TT.before(name(p.to));
     const f = L.byId.get(p.from[0]);
+    if (!p.to) return TT.after(f && f.key ? name(f.key) : '');
+    if (p.kind === 'merge' || p.from.length !== 1) return TT.before(name(p.to));
     return TT.between(f && f.key ? name(f.key) : String((f && f.tip) || '').split('\n')[0], name(p.to));
   }
+  // карточка, под которой нажали «+»: путей к нему несколько – ближайшая
+  const workOf = (p) => p.from.map((i) => L.byId.get(i)).filter(Boolean).sort((a, b) => Math.hypot(a.cx - p.x, a.y + a.h - p.y) - Math.hypot(b.cx - p.x, b.y + b.h - p.y)).map((n) => n.id)[0] || p.after || '';
   function plusMenu(p, anchor) {
     setHot(null);
     if (p.kind === 'option') {
       const key = p.from[0].slice(2);
       if (optCount(key) >= MAX_OPTIONS) { say(TT.full, p, true); return; }
-      send('addOption', { scene: key });
+      send('addOption', { scene: key }, false, p.from[0]);
       return;
     }
     const from = p.from.map((id) => sourceOfNode(L, story, id)).filter((x) => x && !x.refuse).map(srcPart);
-    const put = (what) => () => send('insertOnArrow', { gap: p.id, from, to: p.to, what });
+    const put = (what) => () => send('insertOnArrow', { gap: p.id, from, to: p.to, what }, false, workOf(p));
     const f = L.byId.get(p.from[0]), branch = !!p.after;
     const items = [
-      { act: 'message', label: TT.pMsg, sub: branch ? TT.pMsgBranch : p.kind === 'merge' || p.from.length !== 1 || !(f && f.key) ? TT.pMsgStart(name(p.to)) : TT.pMsgEnd(name(f.key)), run: put('message') },
-      { act: 'choice', label: TT.pChoice, sub: branch ? TT.pChoiceBranch : TT.pChoiceMerge, run: put('choice') },
-      { act: 'scene', label: TT.pScene, sub: branch ? TT.pSceneBranch : TT.pSceneMid, run: put('scene') },
+      { act: 'message', label: TT.pMsg, sub: branch ? TT.pMsgBranch : p.kind === 'merge' || p.from.length !== 1 || !(f && f.key) ? TT.pMsgStart(ref(p.to)) : TT.pMsgEnd(ref(f.key)), run: put('message') },
+      { act: 'choice', label: TT.pChoice, sub: branch ? TT.pChoiceBranch : p.to ? TT.pChoiceMerge : TT.pChoiceEnd, run: put('choice') },
+      { act: 'scene', label: TT.pScene, sub: branch ? TT.pSceneBranch : p.to ? TT.pSceneMid : TT.pSceneEnd, run: put('scene') },
     ];
     const lead = branch ? sourceOfNode(L, story, p.after) : null;
     if (lead && !lead.refuse) items.push({ act: 'lead', label: TT.pLead[0], sub: TT.pLead[1], list: () => pickList(lead) });
@@ -355,8 +364,7 @@ export function treeEdit(ctx) {
     if (own.length) items.push(...own, { sep: true });
     if (src) {
       items.push({ act: 'where', label: TT.mWhere, list: () => pickList(src) });
-      const p = plusOf(src);
-      items.push({ act: 'after', label: TT.mAfter, list: () => subPlus(p || { type: 'plus', kind: 'branch', id: null, from: [src.from], to: src.to, after: n.kind === 'option' || n.kind === 'cond' ? id : null, x: n.out.x, y: n.out.y }) });
+      items.push({ act: 'after', label: TT.mAfter, list: () => subPlus(afterOf(id, src)) });
     }
     if (id.startsWith('s:')) {
       const before = plus.find((p) => p.kind !== 'option' && p.to === n.key && !p.after);
@@ -365,7 +373,7 @@ export function treeEdit(ctx) {
     const chKey = n.kind === 'option' ? n.scene : id.startsWith('s:') ? n.key : null, ch = chKey ? exitsOf(story, chKey).choice : null;
     if (ch && !ch.vote && !isReplay(ch) && (n.kind === 'option' || id.startsWith('s:'))) {
       const full = ch.options.length >= MAX_OPTIONS;
-      items.push({ act: 'addopt', label: TT.mAddOpt, sub: full ? TT.full : '', off: full, run: () => send('addOption', { scene: chKey }) });
+      items.push({ act: 'addopt', label: TT.mAddOpt, sub: full ? TT.full : '', off: full, run: () => send('addOption', { scene: chKey }, false, id) });
     }
     if (n.kind === 'option' && src) {
       const { slots, why } = slotsFor(L, story, id);
@@ -374,7 +382,7 @@ export function treeEdit(ctx) {
       else if (why === 'few') items.push({ act: 'move', label: TT.mMove, sub: TT.fewOpts, off: true });
     }
     items.push({ sep: true });
-    if (src && src.kind !== 'end') items.push({ act: 'del-arrow', label: TT.mDelArrow, danger: true, run: () => send('remove', { what: 'arrow', src: srcPart(src) }) });
+    if (src && src.kind !== 'end') items.push({ act: 'del-arrow', label: TT.mDelArrow, danger: true, run: () => send('remove', { what: 'arrow', src: srcPart(src) }, false, id) });
     if (n.kind === 'option' && src) {
       items.push({ act: 'del-opt', label: TT.mDelOpt, danger: true, run: () => send('remove', { what: 'option', option: { scene: n.scene, n: n.n, line: n.line } }) });
       if (branchScenes(story, n.scene, n.n).size) items.push({ act: 'del-branch', label: TT.mDelBranch, danger: true, run: () => send('remove', { what: 'branch', option: { scene: n.scene, n: n.n, line: n.line } }) });
@@ -384,12 +392,22 @@ export function treeEdit(ctx) {
     const title = id.startsWith('s:') ? TT.menuOf(name(n.key)) : TT.menuOf(String(n.tip || '').split('\n')[0]);
     openMenu(at || anchor || g, { title, items }, null, anchor || g);
   }
+  // «+» после карточки; дальше сходятся пути – добавить после этой карточки, а не на общую стрелку
+  function afterOf(id, src) { const n = L.byId.get(id); return one(plusOf(src)) || { type: 'plus', kind: 'branch', id: null, from: [src.from], to: src.to, after: n.kind === 'option' || n.kind === 'cond' ? id : null, x: n.out.x, y: n.out.y }; }
   function subPlus(p) {
     const from = p.from.map((id) => sourceOfNode(L, story, id)).filter((x) => x && !x.refuse).map(srcPart);
-    const put = (what) => () => send('insertOnArrow', { gap: p.id, from, to: p.to, what });
+    const put = (what) => () => send('insertOnArrow', { gap: p.id, from, to: p.to, what }, false, workOf(p));
     // после кнопки – то же, что «+» под ней: только эта ветка (подписи те же)
     const br = !!p.after;
     return [{ act: 'message', label: TT.pMsg, sub: br ? TT.pMsgBranch : '', run: put('message') }, { act: 'choice', label: TT.pChoice, sub: br ? TT.pChoiceBranch : '', run: put('choice') }, { act: 'scene', label: TT.pScene, sub: br ? TT.pSceneBranch : '', run: put('scene') }];
+  }
+
+  // «+ Выбор» под главой – то же, что «Выбор» у «+» на её стрелке; false – стрелки нет
+  function addChoice(id) {
+    const src = L.byId.get(id) && sourceOfNode(L, story, id);
+    if (!src || src.refuse) return false;
+    subPlus(afterOf(id, src)).find((x) => x.act === 'choice').run();
+    return true;
   }
 
   // ---------- меню и пузырёк: заголовок, пункты в две строки, подсписок, внизу – подсказка ----------
@@ -471,9 +489,14 @@ export function treeEdit(ctx) {
     }
     tip.hidden = true;
   }
-  function send(type, fields, sure) {
-    const x = intent(type, fields), r = acts.do(x, !!sure);
+  // at – карточка, с которой работали: она остаётся на своём месте экрана, а в новом поле сразу каретка
+  function send(type, fields, sure, at) {
+    const x = intent(type, fields);
+    if (ctx.hold) ctx.hold(at || '');
+    const r = acts.do(x, !!sure);
     cancel();
+    if (r && r.ok && ctx.typeNew) ctx.typeNew();
+    if (ctx.hold) ctx.hold('');
     if (r && r.ask) confirm(x, r.ask);
     else if (r && r.code === 'into' && type === 'remove' && fields.what === 'scene') openMenu(center(), { title: TT.intoTitle, items: intoList(fields.scene) }, null, null);
     return r;
@@ -518,5 +541,5 @@ export function treeEdit(ctx) {
   function plusAt(list) { for (const p of list) { const g = layer.querySelector(`[data-id="${CSS.escape(p.id)}"]:not(.dot)`), px = g && g.closest('.te-px'); if (px) px.setAttribute('transform', px.getAttribute('transform').replace(/translate\([^)]*\)/, `translate(${p.x},${p.y})`)); } }
 
   // текст серии стал другим: use() – до новой раскладки
-  return { built, zoomed, down, plusAt, menu: nodeMenu, use(st, a) { story = st; acts = a; }, busy: () => !!(drag || pend || menu) };
+  return { built, zoomed, down, plusAt, menu: nodeMenu, addChoice, use(st, a) { story = st; acts = a; }, busy: () => !!(drag || pend || menu) };
 }

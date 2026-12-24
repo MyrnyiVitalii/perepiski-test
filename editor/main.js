@@ -25,6 +25,8 @@ import { openEditor } from './edit.js';
 import { defaultCarry, deadline, TestTimeout, ACTION_MS } from './shared/testrun.js';
 import { sceneItems, renameBlock } from './shared/patch.js';
 import { chatRows, sceneInfo } from './shared/chatview.js';
+import { setReleased, chapterFull, chapterRef, chapterNamed, chapterWords } from './shared/chapterwords.js';
+import { chaptersOf } from './shared/chapters.js';
 import { makeSession } from './session.js';
 import { drawPage } from './page.js';
 import { makeTreeActs } from './tree-acts.js';
@@ -100,9 +102,10 @@ async function start() {
     const ping = await store.ping(false);
     if (ping.updated || ping.outdated) editorUpdated();
     footer(ping);
-    if (ping.engine && /^[0-9a-f]{40}$/.test(ping.engine.sha)) $('foot').append(h('span', { className: 'foot-engine', text: T.engine(ping.engine.ref, ping.engine.sha) })); // окно не широкое – вверху места нет
+    if (ping.engine && /^[0-9a-f]{40}$/.test(ping.engine.sha)) $('foot').append(h('span', { className: 'foot-engine', text: T.engine(ping.engine.ref, ping.engine.sha) })); // видно в «ⓘ» у названия серии
     if (ping.engine && /^[0-9a-f]{40}$/.test(ping.engine.sha)) {
       $('engine').textContent = T.engine(ping.engine.ref, ping.engine.sha);
+      $('engine').classList.add('fine'); // словами – в «ⓘ»; на экране – только когда движка нет
       engineSha = ping.engine.sha;
     } else $('engine').textContent = T.engineNone;
     writable = ping.readOnly === false && !!engineSha;
@@ -193,6 +196,7 @@ async function startOwn(id) {
   try { m = await import('./device.js'); } catch (e) { console.error(e); message(T.liveFail, 'warn'); return; }
   dev = m.makeDevice({ engine: engineApi, win: {
     note: (text, warn) => note(text ? { text, warn: !!warn } : null), ses: () => ses, paint: () => updateTop(), done: () => fieldsDone(),
+    put: (op) => { const r = pageOp(op); if (!r.ok) note({ text: r.msg || T.pgRefused, warn: true }); return r.ok; },
     side: () => drawSide(),
     take: () => reopen(view && view.id, null, true),
     open: async (next) => { groups = await store.stories(); drawSide(); const e = epOf(next); if (e) await openEpisode(e); },
@@ -236,9 +240,11 @@ function banner(text) {
 function footer(ping) {
   const parts = ping.readOnly === false ? [] : [T.viewOnly];
   for (const r of ping.reasons || []) if (r && !parts.includes(r)) parts.push(r);
-  const p = ping.published;
-  parts.push(p && p.ok ? T.pubInfo(p.ref, p.sha, p.date) : T.pubNone);
-  clear($('foot')).append(h('span', { text: parts.join(' · ') }));
+  const p = ping.published, fine = !!(p && p.ok);
+  if (!fine) parts.push(T.pubNone);
+  // всё в порядке – полосы внизу нет: откуда статус и какой движок, сказано в «ⓘ» у названия серии
+  clear($('foot')).append(h('span', { text: parts.join(' · ') }), fine ? h('span', { className: 'foot-quiet', text: (parts.length ? ' · ' : '') + T.pubInfo(p.ref, p.sha, p.date) }) : '');
+  $('foot').classList.toggle('empty', !parts.length);
 }
 
 const shortTitle = (e) => String(e.title).replace(/^.*?серия\s*\d+\s*[:.]\s*/i, '') || e.title;
@@ -369,7 +375,7 @@ async function openSeries(g) {
     // серия не открылась – всё равно блок на схеме, с причиной
     const ep = { id: e.id, n: e.n, title: e.title, model: null, published: e.published, why: T.bad[e.bad] || '' };
     if (e.bad !== 'encoding') {
-      try { ep.model = (await load(e)).model; } catch { ep.why = T.bad.gone; }
+      try { const x = await load(e); ep.model = x.model; if (x.parsed) ep.chapters = chaptersOf(x.parsed.story, { released: lockOf(e) !== 'no' }); } catch { ep.why = T.bad.gone; }
     }
     if (!ep.model && !ep.why) ep.why = T.noMapShort;
     eps.push(ep);
@@ -452,9 +458,24 @@ function episodeMeta(it, pc) {
   if (e.dirty) meta.push(T.dirty);
   return meta.join(' · ');
 }
+// На экране – только то, на что надо смотреть: ошибки, «вышла», «только просмотр»; остальное – в «ⓘ» (наведи или нажми)
+function metaLine(el, it, pc) {
+  const e = it.e, p = it.parsed, c = pc && !pc.skip ? countSev(pc.placed.list) : null, bad = [], ok = [];
+  if (!p && e.bad) bad.push(T.bad[e.bad] || T.viewOnly);
+  if (p && p.errors.length) bad.push(T.parseErr(p.errors.length)); else if (c && c.E) bad.push(T.errs(c.E));
+  if (pc && pc.skip) bad.push(T.notCheckedMeta);
+  if (it.readOnly || !writable) ok.push(T.viewOnly);
+  if (lockOf(e) === 'yes') ok.push(T.published); else if (lockOf(e) !== 'no') ok.push(T.publishedUnknown);
+  const full = episodeMeta(it, pc), tip = [full, ...[...$('foot').children].map((x) => x.textContent.replace(/^ · /, ''))].filter(Boolean).join('\n'), was = el.querySelector('.meta-all'), all = h('span', { className: 'meta-all', text: full });
+  all.hidden = !was || was.hidden;
+  const i = h('button', { className: 'meta-i', type: 'button', 'data-act': 'about', title: tip, 'aria-label': T.about, 'aria-expanded': String(!all.hidden), text: 'ⓘ', onClick: () => { all.hidden = !all.hidden; i.setAttribute('aria-expanded', String(!all.hidden)); } });
+  clear(el).append(...(bad.length ? [h('b', { className: 'meta-bad', text: bad.join(' · ') })] : []), ...(ok.length ? [h('span', { className: 'meta-now', text: ok.join(' · ') })] : []), i, all);
+  return el;
+}
 
 function renderEpisode(it, keep) {
   it = shown(it); // K1: несохранённые правки окна – их и показываем
+  setReleased(lockOf(it.e) !== 'no'); // у вышедшей серии главы – всегда с именем из файла
   applyWay();
   liveShow(it);
   if (mediaApi) { mediaApi.close(); mediaApi = null; }
@@ -482,13 +503,13 @@ function renderEpisode(it, keep) {
     writable && it.undo && !it.draftView ? h('button', { className: 'tb undo', type: 'button', 'data-act': 'undo', onClick: () => undoLast(it), text: T.undo }) : null) : null;
   const prevTop = $('main').scrollTop;
   const main = stay ? $('main') : clear($('main'));
-  const metaEl = h('p', { className: 'meta', text: episodeMeta(it, pc) }), head = dev ? dev.head(it, (op) => { const r = pageOp(op); if (!r.ok) note({ text: r.msg || T.pgRefused, warn: true }); }) : h('div', { className: 'head' }, h('h2', { text: T.episode(e.n, shortTitle(e)) }), metaEl, tabs);
+  const metaEl = metaLine(h('p', { className: 'meta' }), it, pc), head = dev ? dev.head(it, (op) => { const r = pageOp(op); if (!r.ok) note({ text: r.msg || T.pgRefused, warn: true }); }) : h('div', { className: 'head' }, h('h2', { text: T.episode(e.n, shortTitle(e)) }), metaEl, tabs);
   if (stay) { main.querySelector('.head').replaceWith(head); const p = main.querySelector('.problems'); if (p) p.remove(); } else main.append(head);
   if (!it.parsed && e.bad) main.append(h('p', { className: 'msg warn', text: skipLine(e, skipOf(e)) }));
   if (!it.model && e.bad !== 'parse' && format) main.append(h('p', { className: 'msg warn', text: T.noMap }));
   if (tab === 'map') {
     const editable = writable && !it.readOnly && !e.bad;
-    const now = { model: it.model, story: it.parsed.story, hand: places.of(e.id, it.parsed.story), fresh: freshCards, counts: placed ? placed.byScene : null, at: atNow(it), edit: treeIo(it), acts: editable ? makeTreeActs({ released: lockOf(e) !== 'no', onNote: (text, warn) => note({ text, warn }), engine: engineApi, text: () => (ses && ses.id === e.id ? ses.text : null), apply: (op, f) => treeApply(op, f), refuse: (st) => (ses && ses.id === e.id ? releasedNo(e, ses.base, st) : null) }) : null };
+    const now = { model: it.model, story: it.parsed.story, hand: places.of(e.id, it.parsed.story), counts: placed ? placed.byScene : null, at: atNow(it), edit: treeIo(it), acts: editable ? makeTreeActs({ released: lockOf(e) !== 'no', onNote: (text, warn) => note({ text, warn, brief: !warn }), engine: engineApi, text: () => (ses && ses.id === e.id ? ses.text : null), apply: (op, f) => treeApply(op, f), refuse: (st) => (ses && ses.id === e.id ? releasedNo(e, ses.base, st) : null) }) : null };
     if (stay) mapApi.update(now);
     else {
       const host = h('div', { className: 'mapwrap' });
@@ -528,7 +549,7 @@ function renderEpisode(it, keep) {
     const fill = (x) => {
       const st = (x.checked.stats.episodes || []).find((s) => s && s.file === e.id);
       drawProblems(pr, {
-        placed: x.placed, skipped: x.skip ? skipLine(e, x.skip) : '', stopped: !!(st && st.stopped),
+        placed: x.placed, say: (t) => chapterWords(t, it.parsed && it.parsed.story), chapter: (k) => chapterFull(it.parsed.story, k), skipped: x.skip ? skipLine(e, x.skip) : '', stopped: !!(st && st.stopped),
         stats: x.skip || dev ? '' : statsLine(x.checked.stats, e.id, e.n, x.checked.ms),
         notes: g.episodes.filter((o) => o.id !== e.id && skipOf(o, x.checked)).map((o) => skipLine(o, skipOf(o, x.checked))),
       }, show, dev ? (p) => { if (!fieldsDone()) return; const r = pageOp({ op: 'own-end', at: {}, scene: p.end }); if (!r.ok) note({ text: r.msg || T.pgRefused, warn: true }); } : null);
@@ -539,7 +560,7 @@ function renderEpisode(it, keep) {
       checkLater(g, () => view && view.kind === 'episode' && view.id === e.id && pr.isConnected, () => {
         const x = placedOf(it);
         if (!x) return;
-        metaEl.textContent = episodeMeta(it, x);
+        metaLine(metaEl, it, x);
         if (mapApi && tab === 'map') mapApi.counts(x.placed.byScene);
         fill(x);
       }, (msg) => drawProblems(pr, { error: msg }, show));
@@ -630,7 +651,7 @@ function startEdit(it, key, sp, again) {
   const e = it.e, g = seriesOf(e), api = { parseStory2: format.parseStory2, decisionIds: format.decisionIds, detectFormat: format.detectFormat, sceneKey: parser.sceneKey };
   const send = (act, o, more) => sendLocked(act, e, Object.assign({ ops: [o] }, more), T.unlockAsk);
   const ed = openEditor({
-    text: it.text, body: it.lines.slice(sp.start, sp.end), key, name: sp.name, api,
+    text: it.text, body: it.lines.slice(sp.start, sp.end), key, name: chapterRef(it.parsed.story, key), api,
     check: (text) => checkDraft(g, e, text),
     preview: (o) => send('preview', o),
     refuse: (st) => releasedNo(e, it.text, st),
@@ -766,17 +787,23 @@ async function poll() {
 }
 
 // Строка внизу окна: итог сохранения, отмены, чужой правки; null – убрать
+const storyNow = () => { const it = view && view.kind === 'episode' ? cache.get(view.id) : null; return ses && it && ses.id === view.id ? ses.parsed().story : it && it.parsed ? it.parsed.story : null; };
 let noteNow = null;
 function note(n) {
   noteNow = n;
   const old = $('note');
   if (old) old.remove();
   if (!n) return;
-  const el = h('div', { className: 'note' + (n.warn ? ' warn' : ''), role: 'status' }, h('span', { text: our(n.text) }),
+  const el = h('div', { className: 'note' + (n.warn ? ' warn' : ''), role: 'status' }, h('span', { text: chapterWords(our(n.text), storyNow()) }),
     n.act ? h('button', { className: 'tb note-act', type: 'button', 'data-act': 'note-act', onClick: () => { note(null); n.act.run(); }, text: n.act.label }) : null,
     h('button', { className: 'panel-close', type: 'button', 'aria-label': T.close, title: T.close, text: '×', onClick: () => note(null) }));
   el.id = 'note';
   $('app').append(el);
+  // «Вариант добавлен» и подобное: внизу схемы, а не поверх проверки под ней, и само уходит через 6 секунд
+  if (!n.brief) return;
+  const r = mapOn() && mapApi.host.getBoundingClientRect();
+  if (r && r.bottom < innerHeight - 48 && r.bottom > 200) el.style.bottom = Math.round(innerHeight - r.bottom + 5) + 'px';
+  setTimeout(() => { if (noteNow === n) note(null); }, 6000);
 }
 
 // ---- Тестовый режим (E6): прогон серии в памяти окна, помощника не спрашивает и ничего не пишет ----
@@ -906,11 +933,16 @@ async function restoreDraft(s, e) {
   if (dev) return; // своя история записана вся
   let d;
   try { d = await store.draft(e.id); } catch { return; }
-  if (ses !== s || s.dirty || !d || !d.draft || !Array.isArray(d.draft.ops) || !d.draft.ops.length) return;
+  if (ses !== s || s.dirty || !d) return;
+  if (d.other) note({ text: T.draftOther, warn: true });
+  // убранное «Отменить» в прошлый раз – снова за кнопкой «Вернуть»: текст прежний, шаг тот же
+  const cut = d.cut && d.cutFresh && Array.isArray(d.cut.ops) ? d.cut.ops : null;
+  if (cut && !s.canUndo && s.restore(cut).ok && s.drop()) { s.cutSent = JSON.stringify(s.cut() || ''); updateTop(); if (!d.draft) note({ text: T.cutBack(cut.length), act: { label: T.stepFwd, run: () => step(false) } }); }
+  if (!d.draft || !Array.isArray(d.draft.ops) || !d.draft.ops.length) return;
   const r = s.restore(d.draft.ops);
   s.drafted = true; // черновик лежит у помощника: «Шаг назад» до конца или «Сохранить» его уберут
   if (r.ok) places.drafted(e.id, s.parsed().story);
-  if (r.ok) note({ text: T.draftBack(s.count) });
+  if (r.ok) note({ text: T.draftBack(s.count), brief: true });
   else { note({ text: T.draftLost, warn: true }); sendDraft({ id: e.id, drop: true }); }
   updateTop();
   const it = cache.get(e.id);
@@ -926,9 +958,12 @@ function flushDraft(s, hide) {
   if (!s) return;
   const e = groups.flatMap((g) => g.episodes).find((x) => x.id === s.id);
   if (!e) return;
-  const ops = s.dirty ? s.pending() : [];
+  const ops = s.dirty ? s.pending() : [], cut = s.cut(), key = JSON.stringify(cut || ''), cutNew = key !== (s.cutSent || '""');
+  if (cutNew && cut) sendDraft({ id: s.id, baseSha: e.sha, ops: cut, cut: true }, hide); // сначала убранное, потом черновик: оборвётся между ними – ничего не пропало
   if (s.dirty && ops && ops.length) { s.drafted = true; sendDraft({ id: s.id, baseSha: e.sha, ops }, hide); }
   else if (!s.dirty && s.drafted) { s.drafted = false; sendDraft({ id: s.id, drop: true }, hide); }
+  if (cutNew && !cut) sendDraft({ id: s.id, drop: true, cut: true }, hide);
+  s.cutSent = key;
 }
 // по одному, в том порядке, в каком правили; keepalive браузер разрешает до 64 КБ
 function sendDraft(body, hide) {
@@ -973,7 +1008,8 @@ function treeIo(it) {
       openPage(disk(), key, item, opt);
       if (Number.isInteger(opt)) { view.choice = { key, item, opt }; renderEpisode(disk()); }
     },
-    move: (key, i, t) => moveRowTo(shown(disk()), key, i, t), save: () => saveAll(),
+    move: (key, i, t) => moveRowTo(shown(disk()), key, i, t), save: () => saveAll(), back: () => step(true),
+    people: () => openPeople(), person: (x) => personOp(e, x), fixed: namesFixed(e), upload: (name, pic) => personPhoto(e, name, pic),
   });
 }
 
@@ -993,7 +1029,7 @@ function renderChoice(it, host, c) {
   pageApi = drawChoice(host, {
     story, key, item, focus: opt, views, mode,
     lock: locked ? { state: lock === 'yes' ? 'yes' : 'unknown', onUnlock: () => { unlocked.set(it.e.id, lock); renderEpisode(disk, true); } } : null,
-    scenes: story.sceneOrder.map((k) => ({ key: k, name: story.scenes[k].name })),
+    scenes: story.sceneOrder.map((k) => ({ key: k, name: chapterFull(story, k) })),
     onOp: (op, mark) => pageOp(op, mark), words: setTyped,
     onNote: (text, warn) => note({ text, warn: !!warn }),
     assets: () => assetsOf(it.e.id),
@@ -1012,12 +1048,12 @@ const optSrc = (story, key, node, i) => { const o = node.options[i], real = !!st
 // Где условия «если» читают имя flag: эта серия (текст окна) и следующие серии сериала → [{ episode, scenes }]
 async function readersOf(it, flag) {
   const g = seriesOf(it.e), eps = g ? g.episodes : [it.e], at = eps.findIndex((x) => x.id === it.e.id);
-  const out = [{ episode: T.thisEpisode, scenes: flagReaders(it.parsed.story, flag) }];
+  const out = [{ episode: T.thisEpisode, scenes: flagReaders(it.parsed.story, flag).map((x) => chapterNamed(it.parsed.story, x)) }];
   for (const e of eps.slice(at + 1)) {
     if (e.bad) continue;
     // текст с диска: правки окна – только в открытой серии (shown() здесь не зовём – он переключил бы сессию)
     const x = await load(e);
-    if (x && x.parsed) out.push({ episode: e.n ? T.episodeN(e.n, shortTitle(e)) : shortTitle(e), scenes: flagReaders(x.parsed.story, flag) });
+    if (x && x.parsed) out.push({ episode: e.n ? T.episodeN(e.n, shortTitle(e)) : shortTitle(e), scenes: flagReaders(x.parsed.story, flag).map((q) => chapterNamed(x.parsed.story, q)) });
   }
   return out;
 }
@@ -1103,7 +1139,7 @@ function moveRowTo(it, fromKey, i, t) {
   if (after < -1) { note({ text: T.pgMoveNoPlace, warn: true }); return { ok: false }; }
   if (same && (after === i || after === i - 1)) return null; // то же место
   const op = rowOps.move(L, from, i, after, same ? undefined : to, L2), r = treeApply(op, null, ['room', 'bg']);
-  const said = r && r.ok ? [same ? '' : T.pgMovedInto(to), op.gone && op.gone.length ? T.pgBgGone(op.gone[0]) : '', lockOf(it.e) !== 'no' ? T.pgMoveReleased : ''].filter(Boolean).join(' ') : '';
+  const said = r && r.ok ? [same ? '' : T.pgMovedInto(chapterRef(story, t.key)), op.gone && op.gone.length ? T.pgBgGone(op.gone[0]) : '', lockOf(it.e) !== 'no' ? T.pgMoveReleased : ''].filter(Boolean).join(' ') : '';
   if (r && !r.ok) note({ text: r.msg || T.pgRefused, warn: true });
   else if (said) note({ text: said, warn: lockOf(it.e) !== 'no' });
   return r;
@@ -1237,6 +1273,10 @@ async function openPeople() {
   const it = cache.get(e.id);
   if (it) renderEpisode(it);
 }
+// переименовали – сказать, где старое имя осталось: слова в сообщениях этой серии, другие серии истории (сами не меняем)
+const personOp = (e, x) => { const r = pageOp(x); if (r && r.ok && x.act === 'set' && x.name && x.name !== x.who) afterRename(e, x.who); return r; };
+const personPhoto = async (e, name, pic) => { const key = await uploadPhoto({ store }, e.id, name, pic); freshAssets(e.id); return key; };
+const namesFixed = (e) => (lockOf(e) !== 'no' ? NT.fixed(lockOf(e)) : '');
 function renderPeople(it) {
   if (pageApi) { pageApi.close(); pageApi = null; }
   closePanel();
@@ -1249,16 +1289,14 @@ function renderPeople(it) {
   outlineAt(null);
   if (!story) { host.append(h('p', { className: 'msg warn', text: T.noMap })); return; }
   const on = writable && !it.readOnly && !e.bad && !!ses && ses.id === e.id;
-  // переименовали – сказать, где старое имя осталось: слова в сообщениях этой серии, другие серии истории (сами не меняем)
-  const op = (x) => { const r = pageOp(x); if (r && r.ok && x.act === 'set' && x.name && x.name !== x.who) afterRename(e, x.who); return r; };
   newApi = drawPeople(host, {
-    story, write: on, fixed: lockOf(e) !== 'no' ? NT.fixed(lockOf(e)) : '', op, photo: mediaOf(e.id), onBack: back,
-    upload: async (name, pic) => { const key = await uploadPhoto({ store }, e.id, name, pic); freshAssets(e.id); return key; },
+    story, write: on, fixed: namesFixed(e), op: (x) => personOp(e, x), photo: mediaOf(e.id), onBack: back,
+    upload: (name, pic) => personPhoto(e, name, pic),
   });
 }
 async function afterRename(e, old) {
   const it = cache.get(e.id), s = it ? shown(it) : null, parts = [];
-  if (s && s.spans) { const l = nameLeft(s.lines, s.spans, old); if (l.count) parts.push(NT.renameLeft(old, l.count, l.scenes)); }
+  if (s && s.spans) { const l = nameLeft(s.lines, s.spans, old); if (l.count) parts.push(NT.renameLeft(old, l.count, l.scenes.map((x) => chapterNamed(s.parsed.story, x)))); }
   const g = seriesOf(e), others = [];
   for (const x of g ? g.episodes : []) {
     if (x.id === e.id || x.bad) continue;
@@ -1278,7 +1316,7 @@ function freshAssets(id) {
 }
 // Где стоят файлы и звуки: эта серия (с правками окна) и другие серии сериала → Map(имя → [{ ep, scenes }])
 async function usesFor(it) {
-  const out = new Map(), add = (ep, story) => { for (const [n, scenes] of usesOf(story)) { if (!out.has(n)) out.set(n, []); out.get(n).push({ ep, scenes }); } };
+  const out = new Map(), add = (ep, story) => { for (const [n, scenes] of usesOf(story)) { if (!out.has(n)) out.set(n, []); out.get(n).push({ ep, scenes: scenes.map((x) => chapterNamed(story, x)) }); } };
   if (it.parsed) add('', it.parsed.story);
   const g = seriesOf(it.e);
   for (const e of g ? g.episodes : []) {
@@ -1301,7 +1339,7 @@ function renderMedia(it) {
   if (sc && on) {
     const at = m.target.at, rows = chatRows(story, m.target.key, null);
     const words = (i) => { const r = rows.find((x) => x.item === i); return r ? String(r.text || r.mediaWords || r.label || '').replace(/\s+/g, ' ').slice(0, 40) : ''; };
-    target = Number.isInteger(at.i) ? { scene: sc.name, words: words(at.i), replace: true } : { scene: sc.name, words: at.after >= 0 ? words(at.after) : '', first: at.after < 0 };
+    target = Number.isInteger(at.i) ? { scene: chapterRef(story, m.target.key), words: words(at.i), replace: true } : { scene: chapterRef(story, m.target.key), words: at.after >= 0 ? words(at.after) : '', first: at.after < 0 };
   }
   const back = () => { const k = m.target && m.target.key; view.media = null; if (k && story && story.scenes[k] && !m.fromMap) view.page = k; renderEpisode(cache.get(e.id) || it); if (k && mapOn() && mapApi.show) mapApi.show(k); };
   // список сцен слева: щелчок – страница сцены
@@ -1373,7 +1411,8 @@ function releasedNo(e, baseText, story) {
 const groupEvents = (s) => Object.values(s.scenes).flatMap((x) => x.items.map(innerNode).filter((n) => n && (n.t === 'removed' || n.t === 'returned')).map((n) => n.t + n.who)).sort().join('|');
 // tidy – что прибрать после переноса строки: 'room' – пустая личка (всегда), 'bg' – фон, которого никто не увидит (только у
 // перетаскивания: клавишами строку ведут мимо соседней по шагу)
-function pageOp(op, mark, tidy = ['room']) {
+function pageOp(...a) { const r = pageOp0(...a); return r && !r.ok && r.msg ? Object.assign(r, { msg: chapterWords(r.msg, storyNow()) }) : r; }
+function pageOp0(op, mark, tidy = ['room']) {
   if (saving || writing) return { ok: false, msg: T.saving };
   if (!ses) return { ok: false, msg: T.pgRefused };
   // вышедшая серия: отказ до правки, а не только при сохранении
@@ -1407,8 +1446,7 @@ function pageOp(op, mark, tidy = ['room']) {
   // карточки, расставленные руками, – на своих местах и с новым текстом; шаг помнит, как стояли
   if (hand0) { ses.tag({ before: hand0, after: places.of(ses.id, ses.parsed().story) }); placesSoon(ses.id); }
   const at = placeAfter(op, false, view.mark);
-  freshCards = true;
-  try { afterStep(); } finally { freshCards = false; }
+  afterStep();
   if (at) selectAt(null, at.key, at.item, at.opt);
   if (op.more) r.land = op.land;
   return r;
@@ -1424,13 +1462,11 @@ function treeApply(op, focus, tidy) {
   return r;
 }
 // Карточки дерева переставили или растянули (cardmove.js): текст тот же, но это шаг – «Шаг назад» вернёт и его.
-// key null – дерево само поставило новую карточку рядом с её «родителем»: это часть последней правки
-let freshCards = false;
 function handMoved(id, before, after, key) {
   const mine = ses && ses.id === id, it = cache.get(id), story = mine ? ses.parsed().story : it && it.parsed ? it.parsed.story : null;
   if (!story) return;
   places.set(id, story, after);
-  if (mine) { if (key === null) ses.tag({ before, after }); else ses.place({ before, after }, key); }
+  if (mine) ses.place({ before, after }, key);
   placesSoon(id);
   updateTop();
 }
@@ -1462,7 +1498,7 @@ function step(back) {
   const at = s.op && s.op.at ? s.op.at : {}, name = s.op.op === 'moveItem' && !back ? s.op.to.scene : s.op.op === 'renameScene' && !back ? s.op.name : at.scene;
   if (view && view.page && name && parser.sceneKey(name) !== view.page) {
     const k = parser.sceneKey(name), st = ses.parsed().story;
-    if (st.scenes[k]) { view.page = k; note({ text: T.otherScene(st.scenes[k].name) }); }
+    if (st.scenes[k]) { view.page = k; note({ text: T.otherScene(chapterRef(st, k)) }); }
   }
   view.mark = Number.isInteger(at.item) ? at.item : Number.isInteger(at.after) ? at.after + 1 : null;
   if (back && treeViews.has(s.op)) setView(view.id, treeViews.get(s.op)); // схема – как до правки мышью
@@ -1483,6 +1519,7 @@ function dropAll() {
   view.mark = null;
   note({ text: T.dropped(n), stale: true, act: { label: T.stepFwd, run: () => step(false) } });
   afterStep();
+  flushDraft(ses); // убранное – сразу к помощнику: окно могут закрыть
 }
 const setTyped = (yes) => { if (typed !== yes) { typed = yes; updateTop(); } };
 
@@ -1509,8 +1546,9 @@ async function saveAll() {
     writing = true;
     let done = false;
     // черновик, который ещё ждёт отправки или в пути, пришёл бы уже после записи и остался бы у помощника: отменили
-    // сохранение – и старая правка вернулась бы сама. Поэтому таймер гасим и ждём очередь; запись не вышла – черновик снова нужен
-    clearTimeout(draftTimer); draftTimer = 0;
+    // сохранение – и старая правка вернулась бы сама. Поэтому шлём его сразу (у помощника мог лежать черновик до «Шага назад») и
+    // ждём очередь: помощник уберёт черновик, который совпал с записью; запись не вышла – черновик снова нужен
+    if (draftTimer) flushDraft(s);
     try { await draftChain; await sendLocked('save', e, Object.assign({ ops }, more), T.unlockAsk); done = true; } finally { if (!done) { writing = false; saveDraftSoon(); } }
     s.saved(text);
     s.drafted = false;
@@ -1561,7 +1599,7 @@ function askSave(p) {
     const box = h('div', { className: 'ask-bar', role: 'alertdialog', 'aria-label': T.saveAsk },
       p.emptied ? h('p', { text: T.askEmpty }) : null,
       p.comments && p.comments.length ? h('div', null, h('p', { text: T.askComments }), h('ul', null, p.comments.slice(0, 6).map((x) => h('li', { text: x.trim().replace(/^\/\/\s*/, '') }))), p.lostComments > 6 ? h('p', { text: T.askMore(p.lostComments - 6) }) : null) : null,
-      p.newErrors.length ? h('div', null, h('p', { text: T.askErrors }), h('ul', null, p.newErrors.slice(0, 6).map((x) => h('li', { text: x.msg })))) : null,
+      p.newErrors.length ? h('div', null, h('p', { text: T.askErrors }), h('ul', null, p.newErrors.slice(0, 6).map((x) => h('li', { text: chapterWords(x.msg, storyNow()) })))) : null,
       h('div', { className: 'edit-btns' }, h('button', { className: 'tb danger', type: 'button', 'data-act': 'save-yes', text: T.askYes, onClick: () => done(true) }), no));
     box.id = 'ask';
     box.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); done(false); } });
@@ -1571,19 +1609,20 @@ function askSave(p) {
 }
 
 // Верхняя полоса: «Шаг назад», «Вернуть»; справа, всегда на одном месте – «Не сохранено: N правок», «Отменить», «Сохранить»
+// (у своей истории – только «Готово»: она записывается сама, возвращают «Шаг назад» и «Прошлые сохранения»)
 function topBar() {
   const back = h('button', { className: 'top-btn', type: 'button', 'data-act': 'step-back', title: T.stepBackTip, onClick: () => step(true) }, h('span', { className: 'top-ic', 'aria-hidden': 'true', text: '↶' }), T.stepBack);
   const fwd = h('button', { className: 'top-btn', type: 'button', 'data-act': 'step-fwd', title: T.stepFwdTip, onClick: () => step(false) }, h('span', { className: 'top-ic', 'aria-hidden': 'true', text: '↷' }), T.stepFwd);
   const state = h('span', { className: 'top-state', role: 'status' });
   const save = h('button', { className: 'top-save', type: 'button', 'data-act': 'save-all', title: T.saveTip, onClick: () => saveAll(), text: T.saveAll });
   const drop = h('button', { className: 'top-drop', type: 'button', 'data-act': 'drop-all', title: T.dropTip, onClick: () => dropAll(), text: T.dropAll });
-  const box = h('div', { className: 'top-edit' }, h('div', { className: 'top-steps' }, back, fwd), h('div', { className: 'top-saveBox' }, state, drop, dev ? null : save));
+  const box = h('div', { className: 'top-edit' }, h('div', { className: 'top-steps' }, back, fwd), h('div', { className: 'top-saveBox' }, state, dev ? null : drop, dev ? dev.finB : save));
   box.id = 'topEdit';
   box.hidden = !writable;
   $('engine').before(box);
   ways = makeWays({ first: prefs.get('way'), onSet: (w) => prefs.set('way', w), onPick: pickWay, onWidth: applyWay });
   $('engine').before(ways.el);
-  live = makeLive($('app'), { onPick: fromChat, onKeys: keys });
+  live = makeLive($('app'), { onPick: fromChat, onHead: toChatCard, onKeys: keys });
   makeSplit({ app: $('app'), live: live.el, first: prefs.get('chatW'), onSet: (w) => prefs.set('chatW', w), onDone: () => redraw() });
   applyWay();
 }
@@ -1702,6 +1741,16 @@ function placeAfter(op, back, mark) {
 }
 // Нажали на сообщение в переписке: «Рядом» – редактор открывает его строку; одна переписка – сообщение обведено в чате
 function fromChat({ line }) { if (wayNow() === 'both') openAt(line); }
+// Нажали на шапку переписки: «Рядом» – карточка «Чат» над первой главой; одна переписка – там, как у зрителя, участники
+function toChatCard() {
+  if (wayNow() !== 'both' || !fieldsDone()) return false;
+  const it = shown(cache.get(view.id));
+  if (!it || !it.model) return false;
+  if (!mapOn()) { Object.assign(view, { page: null, choice: null, people: false, media: null, mark: null, tab: 'map' }); renderEpisode(cache.get(view.id)); }
+  if (!mapApi || !mapApi.showChat) return false;
+  mapApi.showChat();
+  return true;
+}
 function openAt(line) {
   if (!view || view.kind !== 'episode' || view.media || view.people || $('panel') || !fieldsDone()) return;
   const it = shown(cache.get(view.id));
@@ -1759,7 +1808,7 @@ function updateTop() {
   box.querySelector('[data-act="step-fwd"]').disabled = busy || !on || !ses.canRedo;
   box.querySelector('.top-state').classList.toggle('bad', !!dev && dev.failed);
   box.querySelector('.top-state').textContent = dev ? (on ? dev.words() : '') : busy ? T.saving : !on ? '' : ses.dirty || open ? T.unsaved(much || 1) : T.allSaved;
-  for (const b of box.querySelectorAll('.top-save, .top-drop')) b.disabled = busy || !on || !(ses.dirty || open);
+  for (const b of box.querySelectorAll('.top-save, .top-drop')) b.disabled = busy || !on || !(ses.dirty || open || (dev && b === dev.finB));
 }
 
 // Ctrl + Z, Ctrl + Y (и Ctrl + Shift + Z), Ctrl + S; пока набирают текст – Z и Y принадлежат полю

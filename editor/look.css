@@ -1,0 +1,244 @@
+/* Тёмный вид редактора: «Телеграм + стекло» (техзадание 23, пункт 8; макет – «Дизайн_хоррор/Редактор_стекло»).
+   Идёт ПОСЛЕ всех стилей редактора и меняет только вид: места, надписи и работу кнопок не трогает. Цвета – переменными,
+   все они в начале style.css (по нему рисуется и «Пока закрыто»). Вид один, тёмный.
+   1 – имена, 2 – фон и стекло, 3 – верх и левая панель, 4 – глава, 5 – сообщения, 6 – варианты, 7 – стрелки, 8 – полоса фона,
+   9 – обзор, масштаб, меню, 10 – остальные экраны.
+   Размытие (backdrop-filter) – только у верха, левой панели, обзора и открытого меню: на карточках его нет и быть не должно */
+
+/* ===== 1. Имена героев ===== */
+html:root .h-violet { color: var(--h-violet); } html:root .h-orange { color: var(--h-orange); } html:root .h-pink { color: var(--h-pink); } html:root .h-green { color: var(--h-green); } html:root .h-red { color: var(--h-red); } html:root .h-blue { color: var(--h-blue); }
+html:root .h-sky, html:root .h-teal { color: var(--h-teal); } html:root .h-yellow { color: var(--h-yellow); } html:root .h-brown { color: var(--h-brown); } html:root .h-black { color: var(--h-black); } html:root .h-gray { color: var(--h-gray); }
+
+/* ===== 2. Фон и стекло ===== */
+html:root body { background: var(--bg); }
+html:root .app { background: var(--tile), var(--wall); background-size: 360px 300px, auto, auto, auto; background-attachment: fixed; color: var(--ink); }
+html:root .top, html:root .side, html:root .mini, html:root .te-menu, html:root .cp, html:root .mn {
+  border: 0; border-radius: 20px; color: var(--ink);
+  background: linear-gradient(180deg, var(--glass-lo), transparent 60%), var(--glass);
+  -webkit-backdrop-filter: blur(9px) saturate(170%); backdrop-filter: blur(9px) saturate(170%);
+  box-shadow: inset 0 0 0 1px var(--rim), inset 0 1px 1px var(--glass-lo), inset 0 -8px 14px -10px var(--glass-lo), var(--glass-shade);
+}
+html:root .te-menu, html:root .cp, html:root .mn { --glass: rgba(22, 34, 42, .88); }
+/* блик по краю: ярче сверху слева, гаснет, чуть виден снизу справа (у прокручиваемых – обычная рамка) */
+html:root .top, html:root .mini { box-shadow: inset 0 1px 1px var(--glass-lo), inset 0 -8px 14px -10px var(--glass-lo), var(--glass-shade); }
+html:root .mini { position: relative; }
+html:root .top::before, html:root .mini::before {
+  content: ''; position: absolute; inset: 0; z-index: 1; padding: 1.2px; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(135deg, var(--glass-hi), var(--glass-lo) 26%, var(--glass-lo) 70%, var(--glass-hi));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+/* кто просил меньше прозрачности – получает плотные панели */
+@media (prefers-reduced-transparency: reduce) { html:root .top, html:root .side, html:root .mini, html:root .te-menu, html:root .cp, html:root .mn { background: var(--panel); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+@media (prefers-reduced-motion: reduce) { html:root .app *, html:root .app *::before, html:root .app *::after { animation-duration: .01ms; animation-iteration-count: 1; transition-duration: .01ms; } }
+html:root button:focus-visible, html:root input:focus-visible, html:root textarea:focus-visible, html:root select:focus-visible, html:root a:focus-visible, html:root [tabindex]:focus-visible { outline-color: var(--accent); }
+:root { scrollbar-color: var(--edge) transparent; } /* наследуется всеми. Правил «на каждый элемент» (.app *, ::selection) здесь не ставить: перерисовка схемы становится вдвое дольше */
+html:root input::placeholder, html:root textarea::placeholder, html:root select::placeholder { color: var(--muted); opacity: 1; }
+
+/* ===== 3. Верх и левая панель ===== */
+:root { --topH: 62px; }
+html:root .top { margin: 6px 10px 0; min-height: 50px; padding: 4px 12px; border-radius: 25px; }
+html:root .brand { font-size: 17px; }
+html:root .top-btn { font-size: 13px; color: var(--ink); border-radius: 16px; }
+html:root .top-btn:hover:not(:disabled) { background: var(--hover); }
+html:root .top-btn:disabled { color: var(--muted); opacity: 1; }
+html:root .top-state { font-size: 13px; color: var(--ink); } html:root .top-state.bad { color: var(--death); }
+html:root .top-drop, html:root .tb, html:root .pr-row button { font-size: 13px; border: 1px solid var(--edge); border-radius: 18px; background: var(--panel); color: var(--ink); }
+html:root .top-drop:hover:not(:disabled), html:root .tb:hover:not(:disabled) { border-color: var(--accent); }
+html:root .tb.main, html:root .top-save { background: var(--pick); border-color: transparent; color: var(--pick-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28); }
+html:root .top-ic { font-size: 15px; }
+html:root .top-drop:disabled, html:root .tb:disabled, html:root .top-save:disabled { background: transparent; border-color: var(--edge); color: var(--muted); box-shadow: none; opacity: 1; }
+html:root .ways { border-radius: 20px; background: var(--well); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .16); }
+html:root .way { font-size: 13px; border-radius: 16px; color: var(--ink); }
+html:root .way:hover { background: var(--hover); }
+html:root .way[aria-checked="true"] { background: var(--pick); border-color: transparent; color: var(--pick-ink); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 2px 6px rgba(0, 0, 0, .22); }
+html:root .way[aria-checked="true"] .way-i { stroke: var(--pick-ink); }
+
+html:root .side { margin: 10px 0 10px 10px; padding: 12px 8px 6px; scrollbar-width: thin; }
+html:root .side-title { font-size: 11px; color: var(--muted); }
+html:root .side-new, html:root .ep, html:root .series-btn .sn { font-size: 13px; } html:root .side-new, html:root .ep { border-radius: 13px; }
+html:root .side-new:hover, html:root .ep:hover, html:root .ol:hover, html:root .series-btn:hover { background: var(--hover); }
+html:root .side-new-ic { color: var(--accent); }
+html:root .ep.on { background: var(--pick); color: var(--pick-ink); font-weight: 600; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28); }
+html:root .series-btn.on { background: var(--hover); } html:root .series-btn:is(.on, :hover) .sw { color: var(--ink); }
+html:root .side-foot { border-top-color: var(--edge); }
+html:root .series .outline { margin-left: 14px; padding-left: 4px; border-left: 0; }
+html:root .ol { font-size: 13px; border-radius: 10px; align-items: center; }
+html:root .ol.on { background: var(--hover); }
+html:root .ol-p { color: var(--on-path); } html:root .ol-p.no { background: var(--p0); }
+html:root .ol-n b { font-weight: 700; } html:root .ol-d { font-size: 12px; } html:root .ol.vote { color: var(--gold); }
+html:root .foot { background: transparent; border-top: 0; padding: 0 22px 8px; font-size: 12px; }
+
+html:root .head h2 { font-size: 21px; } html:root .meta { font-size: 12px; color: var(--muted); }
+html:root .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; } html:root .meta-bad { color: var(--death); font-weight: 650; } html:root .meta-now { color: var(--ink); } html:root .meta-all { overflow-wrap: anywhere; } html:root .meta-all[hidden] { display: none; }
+html:root .meta-i { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--accent); font: inherit; font-size: 16px; line-height: 1; cursor: pointer; } html:root .meta-i:is(:hover, [aria-expanded="true"]) { background: var(--hover); }
+html:root .legend { font-size: 11.5px; color: var(--muted); } html:root .link-btn { color: var(--accent); }
+html:root .problems { background: var(--card); border: 1px solid var(--edge); border-radius: 18px; }
+html:root .pr-title { font-size: 15px; } html:root .pr-ok { font-size: 13px; color: var(--h-green); }
+html:root .treehost { border: 1px solid var(--edge); border-radius: 20px; background: var(--well); } html:root .treeview { border-radius: 20px; }
+html:root .treehost.low { background: linear-gradient(var(--panel), var(--panel)) bottom / 100% 42px no-repeat, var(--well); }
+html:root .tab { font-size: 13px; background: var(--panel); border-color: var(--edge); color: var(--ink); } html:root .tab.on { background: var(--pick); border-color: transparent; color: var(--pick-ink); }
+
+/* ===== 4. Глава: шапка, лист переписки, низ с кнопками ===== */
+.t-cards.t-cards > [data-id] { font-size: 13px; line-height: 19px; color: var(--ink); background: var(--card); border: 0; border-radius: 20px; box-shadow: 0 0 0 2px var(--path, var(--frame)), var(--card-shade); }
+.t-cards.t-cards > .card .c-box { display: flex; flex-direction: column; border-radius: 20px; }
+.t-cards.t-cards > .card .c-head { align-items: center; gap: 4px 8px; min-height: 42px; padding: 6px 10px 6px 14px; border-radius: 20px 20px 0 0; background: var(--band); box-shadow: inset 0 1px 0 var(--rim), 0 1px 0 var(--edge); }
+.t-cards.t-cards .c-num { font-size: 15px; line-height: 21px; font-weight: 750; letter-spacing: -.1px; }
+.t-cards.t-cards .c-way { background: var(--path, var(--p0)); color: var(--on-path); font-weight: 750; }
+.t-cards.t-cards .c-name { font-size: 15px; line-height: 21px; font-weight: 500; color: var(--ink); } .t-cards.t-cards .c-head .c-name:empty:not(.on)::before { color: var(--muted); font-size: 12px; }
+.t-cards.t-cards :is(.k-chain, .k-loose) .c-name, .t-cards.t-cards :is(.k-chain, .k-loose) .c-num { font-size: 14px; }
+.t-cards.t-cards .c-meta { font-size: 12px; padding: 0; color: var(--muted); } .t-cards.t-cards .c-badges { padding: 0; }
+html:root .c-ib { color: var(--muted); border-radius: 50%; } html:root .c-ib:hover { background: var(--hover); color: var(--accent); }
+.t-cards.t-cards > .card .c-add { gap: 4px; margin: 0; padding: 8px 10px 9px; border: 0; border-radius: 0 0 20px 20px; background: var(--band); box-shadow: inset 0 1px 0 var(--edge); }
+.t-cards.t-cards .c-ab, .t-cards.t-cards > [data-id]:is(:hover, .sel, :focus-within) .c-ab:not(.prv), .t-cards.t-cards > [data-id]:not(.wide) .c-ab { font-size: 13px; line-height: 19px; min-height: 25px; padding: 1px 8px; border: 1px solid var(--edge); border-radius: 13px; background: var(--card); color: var(--ink); }
+.t-cards.t-cards > [data-id][data-id]:not(.wide) .c-ab.c-ab { padding: 1px 6px; } /* и под мышью: кнопки не сдвигаются в миг нажатия */
+.t-cards.t-cards > [data-id] .c-add .c-ab:hover { border-color: var(--accent); background: var(--card); color: var(--accent); }
+.t-cards.t-cards > [data-id]:is(*, :hover, .sel, :focus-within) .c-ab.prv { border-color: var(--priv-line); background: var(--priv); color: var(--priv-ink); }
+.t-cards.t-cards .c-fold { margin: 0; padding: 0 0 5px; text-align: center; background: var(--chat); font-size: 12px; color: var(--accent); text-decoration: none; border: 0; align-self: stretch; }
+/* выбранная, подсвеченная, та, где сейчас читают */
+.t-cards.t-cards > [data-id]:is(:hover, :focus-visible) { box-shadow: 0 0 0 3px var(--path, var(--accent)), var(--card-shade); }
+.t-cards.t-cards > [data-id]:is(.sel, .at, .lit, .cur, .msel) { background: var(--card); box-shadow: 0 0 0 2px var(--card), 0 0 0 5px var(--accent), var(--card-shade); }
+.t-cards.t-cards > .card.vis:not(.sel, .at, .lit, .cur, .msel) { background: var(--card); box-shadow: 0 0 0 3px #3d9465, var(--card-shade); }
+.t-cards.t-cards > .hl { box-shadow: 0 0 0 2px var(--card), 0 0 0 5px #e0802a, var(--card-shade); }
+.t-cards.t-cards > .c-move { box-shadow: 0 0 0 3px var(--accent), 0 18px 36px rgba(0, 0, 0, .6); }
+.t-cards.t-cards > .card:not(.wide) .c-head { gap: 2px 0; padding: 6px 7px 6px 11px; }
+html:root .c-wgrip::after { background: var(--card); box-shadow: 0 0 0 1.4px var(--frame); } html:root .c-wgrip:hover::after, html:root .mv-width .c-wgrip::after { background: var(--accent); box-shadow: 0 0 0 1.4px var(--accent); }
+/* издалека: крупно номер и имя на плотной плашке */
+.t-cards.t-cards .c-far { border-radius: 20px; background: var(--band); color: var(--ink); }
+html:root .far .t-cards > [data-id]:not(.sel, .lit, .hl, .cur, .vis, .at) { box-shadow: 0 0 0 calc(var(--far) / 6) var(--path, var(--frame)); }
+.t-cards.t-cards > .k-ref, .t-cards.t-cards > .k-split { border-radius: 16px; font-size: 12px; background: var(--card); color: var(--ink); }
+.t-cards.t-cards > .k-loose { --path: #7a6f9c; }
+.t-cards.t-cards > .k-broken { --path: var(--death); background: var(--s-red); }
+.t-cards.t-cards > .k-vote, .t-cards.t-cards > .k-voteopt, .t-cards.t-cards > .k-voteask { --path: #c9973a; background: var(--s-gold); }
+.t-cards.t-cards > .k-cond { --path: #5fa58a; }
+
+/* первая карточка – «Чат» */
+html:root .chatcard { border: 0; border-radius: 20px; padding: 9px 12px; background: var(--band); color: var(--ink); font-size: 13px; box-shadow: inset 0 1px 0 var(--rim), 0 0 0 2px var(--frame), var(--card-shade); }
+html:root .chatcard:is(:focus-visible, .flash) { box-shadow: 0 0 0 4px var(--accent), var(--card-shade); }
+html:root .cc-face { width: 44px; height: 44px; font-size: 19px; } html:root .cc-l { font-size: 12px; color: var(--muted); } html:root .cc-name { font-size: 16px; } html:root .cc-note { font-size: 12px; color: var(--muted); }
+html:root button.cc-name:hover, html:root .cc-who:hover { background: var(--hover); } html:root .cc-who { margin-top: 5px; }
+
+/* ===== 5. Сообщения – пузырями ===== */
+.t-cards.t-cards .c-sec { margin: 0; padding: 4px 12px 6px; border: 0; border-radius: 0; background: var(--chat); }
+.t-cards.t-cards .c-sh { padding: 3px 0 2px; font-size: 12px; line-height: 18px; font-weight: 600; color: var(--muted); justify-content: center; } .t-cards.t-cards .c-sh .end { margin-left: 0; }
+.t-cards.t-cards .c-sec.priv { background: var(--priv); } .t-cards.t-cards .c-sec.priv .c-sh { color: var(--priv-ink); } .t-cards.t-cards .c-sec.mix .c-sh { color: var(--gold); }
+.t-cards.t-cards .c-ava { font-size: 10px; }
+.t-cards.t-cards .c-out { margin: 0; border: 0; border-radius: 0; background: var(--chat); box-shadow: inset 3px 0 0 var(--e-red); } .t-cards.t-cards .c-outh { color: var(--death); font-size: 12px; }
+.t-cards.t-cards .c-row { margin: 0; border-radius: 14px; }
+.t-cards.t-cards .c-row:not(.v-msg) { padding: 1px 12px 4px; }
+/* чат один на всю историю – частей нет, а лист переписки тот же: под строками и пустой главой */
+.t-cards.t-cards > .card .c-box { background: var(--chat); } .t-cards.t-cards > .card .c-box > .c-head + .c-row { margin-top: 7px; } .t-cards.t-cards > .card .c-box > .c-row:not(.v-msg) { padding: 2px 14px 5px; }
+/* имя сверху, слова под ним, время справа внизу */
+.t-cards.t-cards .c-row.v-msg { width: fit-content; min-width: 96px; max-width: calc(100% - 78px); margin: 0 auto 5px 36px; padding: 4px 11px 5px; border-radius: 15px 15px 15px 5px; background: var(--in); box-shadow: inset 0 0 0 1px var(--in-line); display: flow-root; }
+.t-cards.t-cards > [data-id]:not(.wide) .c-row.v-msg { max-width: calc(100% - 34px); }
+.t-cards.t-cards > .card .c-box > .c-row.v-msg { margin-left: 48px; max-width: calc(100% - 102px); } .t-cards.t-cards > .card:not(.wide) .c-box > .c-row.v-msg { max-width: calc(100% - 58px); }
+.t-cards.t-cards > .card .c-box > .c-row.v-msg.me { margin-left: auto; margin-right: 48px; }
+.t-cards.t-cards .c-row.v-msg.me { margin: 0 36px 5px auto; border-radius: 15px 15px 5px 15px; background: var(--out); box-shadow: inset 0 0 0 1px var(--out-line); }
+.t-cards.t-cards .can-edit .c-row.v-msg:hover { background: var(--in); box-shadow: inset 0 0 0 1.5px var(--accent); } .t-cards.t-cards .can-edit .c-row.v-msg.me:hover { background: var(--out); }
+.t-cards.t-cards .v-msg .c-say { display: inline; } .t-cards.t-cards .v-msg .c-by { display: block; white-space: normal; } .t-cards.t-cards .v-msg .c-colon { display: none; }
+/* новое сообщение – такой же пузырь; слова автора – посередине, без пузыря */
+.t-cards.t-cards .c-new:not(.au) .c-who { display: block; } .t-cards.t-cards .c-new .c-txt { display: block; min-width: 90px; }
+.t-cards.t-cards .c-row.v-msg.c-new.au { width: auto; max-width: none; margin: 0 12px 5px; padding: 3px 10px 6px; border-radius: 12px; text-align: center; } .t-cards.t-cards .c-new.au .c-who, .t-cards.t-cards .c-auth { font-size: 12px; font-weight: 650; color: var(--muted); }
+.t-cards.t-cards .v-msg .c-who { font-size: 13px; line-height: 18px; font-weight: 750; } .t-cards.t-cards .v-msg .c-sub { font-size: 12px; color: var(--quiet); }
+.t-cards.t-cards .v-msg[data-l]::before { content: attr(data-l); position: absolute; left: -34px; bottom: 0; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--tone); color: #fff; font-size: 12px; font-weight: 700; line-height: 1; pointer-events: none; }
+.t-cards.t-cards .v-msg.pic[data-l]::before { content: ''; background: var(--face) center / cover; }
+.t-cards.t-cards .v-msg.me[data-l]::before { left: auto; right: -34px; }
+/* время – не слова сообщения: его нет ни в правке, ни в выделении */
+.t-cards.t-cards .v-msg[data-tm]::after, .t-cards.t-cards .c-sound[data-tm]::after { content: attr(data-tm); float: right; margin: 4px -3px -2px 12px; font-size: 11px; line-height: 15px; color: var(--quiet); font-variant-numeric: tabular-nums; pointer-events: none; }
+.t-cards.t-cards .v-msg.me[data-tm]::after, .t-cards.t-cards .me .c-sound[data-tm]::after { padding-right: 18px; color: var(--quiet-out); background: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2215%22 height=%2210%22 viewBox=%220 0 15 10%22%3E%3Cpath d=%22M1,5.4 L3.9,8.4 L9.6,1.6 M7,8 L7.4,8.4 L13.4,1.6%22 fill=%22none%22 stroke=%22%23b4cfdd%22 stroke-width=%221.4%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/%3E%3C/svg%3E") right 3px no-repeat; }
+.t-cards.t-cards .c-sound[data-tm]::after { float: none; margin: 0 0 -8px auto; align-self: flex-end; padding-left: 10px; }
+.t-cards.t-cards > [data-id]:not(.wide) .v-msg[data-tm]::after { margin-left: 8px; }
+.t-cards.t-cards .c-pill { font-size: 12px; line-height: 19px; background: var(--pill); color: var(--pill-ink); } .t-cards.t-cards .c-pill.trans { background: var(--deep); color: var(--ink); } .t-cards.t-cards .c-mid { margin: 0; padding: 1px 0 2px; }
+.t-cards.t-cards .wide .c-mid { margin: 0; }
+.t-cards.t-cards .c-if { background: var(--s-gold); color: var(--warn-ink); }
+/* строка под мышью и строка в правке */
+.t-cards.t-cards .can-edit .c-row:not(.v-msg):hover, .t-cards.t-cards .c-row:not(.v-msg):is(:focus, .row-at) { background: var(--raise); }
+.t-cards.t-cards .c-row.v-msg:is(.row-at, .editing), .t-cards.t-cards .can-edit .c-row.v-msg.editing:hover { background: var(--card); box-shadow: 0 0 0 2px var(--accent); }
+.t-cards.t-cards .c-rp, .t-cards.t-cards .c-okno .c-ib:not(.ok) { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1.2px var(--edge); } .t-cards.t-cards .c-okno .ok { background: var(--accent); color: var(--on-accent); }
+.t-cards.t-cards .c-tl .c-grip { color: var(--muted); } .t-cards.t-cards .c-ob .c-txt.on, .t-cards.t-cards .c-head .c-name.on { background: var(--card); box-shadow: 0 0 0 3px var(--card), 0 0 0 4.5px var(--accent); }
+.t-cards.t-cards .v-msg .c-tl { left: -58px; } .t-cards.t-cards .v-msg.me .c-tl { left: auto; right: calc(100% + 58px); } .t-cards.t-cards .v-msg.me .c-grip { left: 6px; } .t-cards.t-cards .v-msg.me .c-rp { left: 12px; }
+.t-cards.t-cards > [data-id]:not(.wide) .v-msg.me .c-tl { right: calc(100% + 28px); }
+.t-cards.t-cards .v-msg .c-tr, .t-cards.t-cards .wide .v-msg .c-tr, .t-cards.t-cards .wide .v-msg .c-okno { right: auto; left: calc(100% + 5px); } .t-cards.t-cards .v-msg.me .c-tr, .t-cards.t-cards .v-msg.me .c-okno, .t-cards.t-cards .wide .v-msg.me .c-tr, .t-cards.t-cards .wide .v-msg.me .c-okno { left: auto; right: calc(100% + 5px); }
+/* слова кнопки в правке: ✕ ✓ – справа от поля, а не поверх слов */
+.t-cards.t-cards .c-oh.editing { padding-right: 58px; } .t-cards.t-cards .c-oh.editing > .c-okno { top: -1px; } .t-cards.t-cards .c-oh.editing > .c-ib { display: none; } .t-cards.t-cards .c-oh.editing .c-lab.on { box-shadow: 0 0 0 2px var(--card), 0 0 0 3.2px var(--accent); }
+/* голосовое и звук */
+.t-cards.t-cards .c-sound { gap: 9px; min-height: 34px; margin: 2px 0 0; background: none; color: var(--ink); } .t-cards.t-cards .v-msg .c-sound { padding: 0; }
+.t-cards.t-cards .c-row:not(.v-msg) .c-sound { padding: 0 12px 0 1px; border-radius: 17px; background: var(--s-teal); }
+html:root .c-play { width: 32px; height: 32px; background: var(--accent); color: var(--on-accent); } html:root .c-play:hover { background: #8bcbf3; } html:root .c-wave rect { fill: var(--accent); }
+.t-cards.t-cards .c-kind { font-size: 11.5px; color: var(--quiet); font-weight: 600; } .t-cards.t-cards .c-sname { font-size: 13px; } .t-cards.t-cards .can-edit .c-pick:hover { background: var(--hover); }
+/* фото – во всю ширину пузыря */
+.t-cards.t-cards .c-row.v-msg.m-pic { padding: 4px 4px 5px; } .t-cards.t-cards .m-pic .c-say { display: block; padding: 0 7px 3px; } .t-cards.t-cards .m-pic[data-tm]::after { margin-right: 5px; }
+.t-cards.t-cards .c-picl, .t-cards.t-cards .wide .c-picl { left: 0; margin: 0; } .t-cards.t-cards .c-pic { border-radius: 11px; box-shadow: none; background: var(--chat); }
+.t-cards.t-cards .c-pic-k { font-size: 11px; line-height: 18px; border-radius: 9px; }
+.t-cards.t-cards .v-msg .c-cap { display: inline; margin: 0; padding: 0; text-align: left; } .t-cards.t-cards .m-pic .c-cap { padding: 0 8px; } .t-cards.t-cards .v-msg .c-cap:empty:not(.on) { display: none; }
+
+/* ===== 6. Варианты и конец ===== */
+.t-cards.t-cards > .ocard { border-radius: 18px; }
+.t-cards.t-cards > .k-option .c-box { grid-template-columns: 26px minmax(0, 1fr); gap: 10px; padding: 9px 8px 9px 12px; align-items: center; }
+.t-cards.t-cards > .k-voteopt .c-box { grid-template-columns: 26px minmax(0, 1fr); gap: 10px; }
+.t-cards.t-cards .num-o { width: 26px; height: 26px; font-size: 12px; font-weight: 800; background: var(--path, var(--accent)); color: var(--on-path); }
+.t-cards.t-cards .c-ol { font-size: 11px; line-height: 15px; color: var(--muted); }
+.t-cards.t-cards .c-lab { padding: 0; font-weight: 700; }
+.t-cards.t-cards .c-desc { font-size: 12.5px; color: var(--muted); }
+.t-cards.t-cards .c-ob > .c-say { margin-top: 0; font-size: 13px; line-height: 18px; color: var(--muted); }
+.t-cards.t-cards .c-other { color: var(--accent); }
+.t-cards.t-cards > .k-end { --path: var(--p0); background: var(--band); } .t-cards.t-cards .c-nt { font-size: 14px; }
+.t-cards.t-cards .c-ob .c-row.v-msg.own { width: auto; max-width: none; margin: 0 0 4px; }
+
+/* ===== 7. Стрелки: свечение – вторая линия под первой, без размытия ===== */
+.tree.tree .lk { stroke: var(--path, var(--p0)); stroke-width: 2.6; stroke-linecap: round; }
+.tree.tree .lk-glow { fill: none; stroke: var(--path, var(--p0)); stroke-width: 9; stroke-linecap: round; opacity: .17; pointer-events: none; } html:root .cardmove .lk-glow, html:root .cardmove .lk-from, .tree.tree.dragging .lk-glow { display: none; }
+.tree.tree .t-tip { fill: var(--path, var(--p0)); stroke: var(--path, var(--p0)); stroke-width: 1.6; stroke-linejoin: round; }
+.tree.tree path.lk.t-split { stroke: #5fa58a; } .tree.tree path.lk:is(.t-vote, .t-after) { stroke: #c9973a; } .tree.tree path.lk.t-broken { stroke: var(--death); }
+.tree.tree .hd-split { fill: #5fa58a; stroke: #5fa58a; } .tree.tree .hd-vote { fill: #c9973a; stroke: #c9973a; } .tree.tree .hd-broken { fill: var(--death); stroke: var(--death); }
+.tree.tree .lk:is(.lit, .on) { stroke: var(--accent); stroke-width: 3.6; }
+.tree.tree .lk-from { fill: var(--card); stroke: var(--path, var(--p0)); stroke-width: 2.6; pointer-events: none; }
+.tree.tree .dot { fill: var(--card); stroke: var(--path, var(--accent)); stroke-width: 2.4; } .tree.tree .dot:is(.hot, .on) { fill: var(--accent); stroke: var(--accent); }
+.tree.tree .plus circle { fill: var(--card); stroke: var(--path, var(--p0)); stroke-width: 1.6; } .tree.tree .plus path { stroke: var(--ink); }
+.tree.tree .plus.hot circle { fill: var(--accent); stroke: var(--accent); } .tree.tree .plus.hot path { stroke: var(--on-accent); }
+.tree.tree .addopt rect { fill: var(--card); stroke: var(--edge); stroke-dasharray: none; rx: 15px; } .tree.tree .addopt.hot rect { fill: var(--band); stroke: var(--accent); } .tree.tree .addopt text { font-size: 13px; fill: var(--accent); } .tree.tree .addopt.full { opacity: 1; } .tree.tree .addopt.full text { fill: var(--muted); }
+.tree.tree text { font-size: 13px; }
+
+/* ===== 8. Полоса фона ===== */
+html:root .bgcol { background: var(--track); border-right: 1px solid var(--edge); border-radius: 19px 0 0 19px; }
+html:root .bgc-b { border: 0; border-radius: 16px; background: var(--piece); color: var(--piece-ink); font-size: 11.5px; line-height: 15px; box-shadow: 0 0 0 1.5px var(--frame), 0 4px 12px rgba(0, 0, 0, .2); }
+html:root .bgc-b:is(:hover, .on) { box-shadow: 0 0 0 2.5px var(--accent); }
+html:root .bgc-pic { border-radius: 11px; box-shadow: none; }
+html:root .bgc-edge::after { background: linear-gradient(var(--on-accent), var(--on-accent)) 50% 33% / 16px 1.5px no-repeat, linear-gradient(var(--on-accent), var(--on-accent)) 50% 67% / 16px 1.5px no-repeat, var(--accent); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 2px 5px rgba(0, 0, 0, .3); }
+html:root .bgc-plus { font-size: 12px; border-color: var(--accent); background: var(--card); color: var(--accent); }
+
+/* ===== 9. Обзор, масштаб, меню ===== */
+html:root .mini { padding: 8px; border-radius: 18px; }
+html:root .z-row, html:root .z-even { border: 1px solid var(--edge); border-radius: 17px; background: var(--panel); box-shadow: var(--glass-shade); }
+html:root .z-row button { font-size: 13px; color: var(--ink); border-radius: 15px; } html:root .z-row button:hover, html:root .z-even:hover { background: var(--raise); } html:root .z-row button[aria-pressed="true"], html:root .z-even { color: var(--accent); }
+html:root .m-svg rect { fill: var(--path, var(--frame)); } html:root .m-svg .m-option { opacity: .75; } html:root .m-svg .m-box { fill: var(--hover); stroke: var(--accent); opacity: 1; }
+html:root .m-svg .m-vote, html:root .m-svg .m-voteask, html:root .m-svg .m-voteopt { fill: #c9973a; } html:root .m-svg .m-broken { fill: var(--death); }
+html:root .te-menu, html:root .cp, html:root .mn { font-size: 13px; } html:root .te-menu, html:root .mn:not(.mn-grid) { padding: 7px; }
+html:root .mn-title { font-size: 15px; } html:root .mn-group { font-size: 13px; color: var(--ink); } html:root .mn-sub { font-size: 11.5px; color: var(--muted); } html:root .mn-k { font-size: 12px; color: var(--muted); }
+html:root .mn-i { border-radius: 13px; } html:root .mn-i:is(:hover, :focus-visible) { background: var(--hover); } html:root .mn-i.danger { color: var(--death); } html:root .mn-sep { background: var(--edge); } html:root .mn-field { font-size: 14px; background: var(--card); border-color: var(--edge); color: var(--ink); }
+html:root .te-title, html:root .te-l, html:root .cp-t { font-size: 13px; } html:root .te-title, html:root .cp-t { color: var(--muted); } html:root .te-s { font-size: 12px; color: var(--muted); }
+html:root .te-i, html:root .cp-b, html:root .cp-bb { border-radius: 13px; } html:root .cp-own { border-radius: 0 0 13px 13px; } html:root .cp-line { background: var(--edge); } html:root .te-i:is(:hover, :focus-visible), html:root .cp-b:is(:hover, :focus-visible), html:root .cp-own:is(:hover, :focus-visible), html:root .cp-bb:is(:hover, :focus-visible) { background: var(--hover); } html:root .te-sep { background: var(--edge); }
+/* недоступное – не бледное: причину рядом надо прочитать */
+html:root .te-i[aria-disabled="true"], html:root .mn-i[aria-disabled="true"] { opacity: 1; color: var(--muted); background: none; }
+html:root .cp .cp-b:disabled, html:root .mn-cell.off, html:root .start:disabled, html:root .oc-tg:disabled, html:root .ns-radio.off { opacity: 1; color: var(--muted); } html:root .cp .cp-b:disabled .c-ava { filter: grayscale(1); opacity: .6; }
+.t-cards.t-cards .c-pm { opacity: .8; } .t-cards.t-cards .c-sec.unseen .v-msg { opacity: .85; }
+html:root .te-tip { background: var(--deep); color: var(--ink); box-shadow: 0 0 0 1px var(--edge), 0 4px 14px rgba(0, 0, 0, .5); } html:root .te-tip.no { background: var(--red-b); color: #fff; }
+html:root .te-bar { background: var(--panel); border-color: var(--edge); }
+
+/* ===== 10. Остальные экраны: «Рядом», страница главы, выбор, формы, медиа, проверка ===== */
+html:root .pg-head { margin: 0 0 10px; padding: 8px 14px; top: -22px; border-radius: 18px; background: var(--card); box-shadow: 0 0 0 1px var(--edge), var(--card-shade); }
+html:root .pg-chat, html:root .phone-log { background: var(--chat); border-radius: 18px; box-shadow: inset 0 0 0 1px var(--edge); }
+html:root .pg-msg { background: var(--in); border-color: var(--in-line); border-radius: 15px 15px 15px 5px; } html:root .pg-msg.me { background: var(--out); border-color: var(--out-line); border-radius: 15px 15px 5px 15px; } html:root .pg-msg.me .pg-who { color: var(--h-violet); }
+html:root .bubble { background: var(--in); } html:root .bubble.me { background: var(--out); }
+html:root .pg-time { background: var(--pill); color: var(--pill-ink); border-radius: 12px; }
+html:root .panel, html:root .testpanel { margin: 8px 10px 10px 0; bottom: 0; border: 1px solid var(--edge); border-radius: 20px; }
+html:root .testpanel { width: calc(min(740px, 55vw) - 14px); } html:root .app:not([data-way="both"]) > .panel { width: calc(min(460px, 44vw) - 14px); }
+html:root .ns-phone { border: 9px solid var(--deep); background: var(--chat); box-shadow: 0 0 0 1.5px var(--frame), var(--card-shade); }
+html:root .pp-ask p { font-size: 13px; }
+html:root .ep .dot { background: var(--gold); } html:root .ep-bg { fill: var(--card); }
+html:root input[type="checkbox"], html:root input[type="radio"] { accent-color: var(--accent); }
+html:root .live-box { background: var(--bg); } html:root .live-grip-i { background: var(--panel); border-color: var(--frame); }
+/* ширина переписки – ровно та, что поставили границей: поля только сверху и снизу */
+html:root .app[data-way="both"] .live { margin: 10px 0; border: 0; } html:root .app[data-way="both"] .live-box { border-radius: 18px 0 0 18px; box-shadow: 0 0 0 1px var(--edge); }
+html:root .app[data-way="chat"] .live { background: none; } html:root .app[data-way="chat"] .live-box { box-shadow: 0 0 0 1px var(--edge), var(--card-shade); }
+html:root .tb.danger, html:root .danger { color: var(--death); }
+html:root input:not([type="checkbox"], [type="radio"], [type="range"]), html:root textarea, html:root select { background: var(--well-2); color: var(--ink); border-color: var(--edge); }

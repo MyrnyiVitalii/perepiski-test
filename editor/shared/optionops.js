@@ -104,7 +104,7 @@ function openOption(engine, doc, parsed, op) {
   const at = op.at;
   if (!isObj(at) || typeof at.scene !== 'string' || !isIdx(at.item) || !isIdx(at.opt)) return H.refuse('op', OM.noOpt);
   const st = parsed.story, key = engine.sceneKey(at.scene);
-  if (!own(st.scenes, key)) return H.refuse('scene', 'Такой сцены в файле нет');
+  if (!own(st.scenes, key)) return H.refuse('scene', 'Такой главы в файле нет');
   const choice = st.scenes[key].items[at.item];
   if (!choice || choice.t !== 'choice' || !choice.options[at.opt]) return H.refuse('expect', H.STALE);
   if (H.isVoteChoice(choice) || choice.vote || choice.options.some((x) => x.vote)) return H.refuse('vote', H.VOTE_MSG);
@@ -343,7 +343,7 @@ function applyOption(engine, doc, parsed, op) {
         if (w.error) return H.refuse('words', w.error);
         if (typeof op.who !== 'string' || !own(st.characters, op.who)) return H.refuse('who', OM.who(String(op.who)));
         if (op.who === st.me) return H.refuse('who', OM.me);
-        if (!own(st.scenes, o.target)) return H.refuse('scene', 'Кнопка никуда не ведёт – сначала выберите сцену');
+        if (!own(st.scenes, o.target)) return H.refuse('scene', 'Кнопка никуда не ведёт – сначала выберите главу');
         if (H.afterVote(st, o.target)) return H.refuse('dead', OM.afterVote);
         // свой флаг кнопки: его не ставит другая кнопка этого выбора
         const others = new Set(choice.options.filter((_, k) => k !== opt).flatMap((x) => (x.flags || []).concat(x.remember ? [x.remember] : [])));
@@ -415,7 +415,7 @@ function setCond(engine, doc, parsed, op) {
   if (!isObj(at) || typeof at.scene !== 'string' || !isIdx(at.item)) return H.refuse('op', OM.op);
   if (op.cond !== null && !isObj(op.cond)) return H.refuse('op', OM.op);
   const st = parsed.story, key = engine.sceneKey(at.scene);
-  if (!own(st.scenes, key)) return H.refuse('scene', 'Такой сцены в файле нет');
+  if (!own(st.scenes, key)) return H.refuse('scene', 'Такой главы в файле нет');
   const node = st.scenes[key].items[at.item];
   if (!node) return H.refuse('expect', H.STALE);
   if (st.format !== 2) return H.refuse('format', OM.format);

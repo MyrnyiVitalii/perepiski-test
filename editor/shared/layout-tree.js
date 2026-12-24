@@ -13,11 +13,12 @@ import { sceneSize, optionSize, foldSize, voteSize, noteSize, pillSize } from '.
 export { FOLD_MIN, FOLD_SHOW } from './cardsize.js';
 import { route } from './route.js';
 import { exitsOf } from './mapmodel.js';
+import { chapterFull, chapterRef } from './chapterwords.js';
 import { applyHand, cardOf, isOut, movePath, anyHand } from './handplace.js';
 
 export const TL = {
   PAD: 22, SCENE: 500, SCENE_NARROW: 460, MIN: 240, FOLD: 132, FOLD_GAP: 13, RAD: 11, PILL: 30,
-  SPLIT: 42, OWN: 28, NEXT: 46, MERGE: 34, STEM: 32,
+  SPLIT: 54, OWN: 48, NEXT: 46, MERGE: 34, STEM: 32,
 };
 // «+ вариант» в правке мышью: ширина и высота (в размерах дерева при масштабе до 100 %), отступ от последнего варианта
 export const ADD_W = 92, ADD_H = 30, ADD_GAP = 20;
@@ -28,7 +29,7 @@ const base = (fs, lh) => (lh - 1.33 * fs) / 2 + 1.079 * fs; // базовая л
 
 // ---------- линии ----------
 // ветка: плавно из (x1, y1) в (x2, y2)
-const bez = (x1, y1, x2, y2) => { const m = r1((y1 + y2) / 2); return `C${x1},${m} ${x2},${m} ${x2},${y2}`; };
+const bez = (x1, y1, x2, y2) => { const k = (y2 - y1) * 0.62; return `C${x1},${r1(y1 + k)} ${x2},${r1(y2 - k)} ${x2},${y2}`; };
 // ломаная со скруглёнными углами; точки на одной прямой пропускаются
 function poly(pts, rad = TL.RAD) {
   const same = (a, b, c) => (a.x === b.x && b.x === c.x) || (a.y === b.y && b.y === c.y);
@@ -68,6 +69,8 @@ export function pathsTo(model) {
 // model – buildEpisodeMap, story – история движка, avail – ширина места под дерево
 // open – какой вариант раскрыт там, где столбики сложены: Map(сцена → номер варианта); не указан – первый
 // → { width, height, axis, nodes, arrows, gaps, labels, byId, hidden – Map(сцена, которую не видно → id сложенного варианта) }
+// opts.chat – высота карточки «Чат» над первой сценой (chatcard.js): в списке карточек её нет, место – L.chat { x, y, w, h, d }
+// opts.places – нужны только места карточек: обходы стрелок не считаем (примеряем, куда встанет карточка)
 // opts.addopt – правка мышью: справа от каждого выбора место под «+ вариант» (ADD), раскладка его учитывает (QA K6)
 export function layoutTree(model, story, avail = 1200, open = new Map(), opts = {}) {
   const T = treeCards(model, story);
@@ -203,17 +206,18 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
   }
   // Карточка под веткой: конец серии или стрелка в никуда; → низ
   function stop(from, cx, y, w0, kind, title, words, split, open) {
-    const w = hw(`${kind}:${from}`, w0);
-    const n = add(`${kind}:${from}`, kind, cx, y + TL.OWN, w, noteSize(words, w), { owner: from, view: Object.assign({ t: 'note', end: kind === 'end', title, words }, open ? { open } : {}) });
+    const w = hw(`${kind}:${from}`, w0), plus = ADD && kind === 'end' && from.startsWith('s:'); // правка мышью: «+» – перед самым концом тоже
+    const n = add(`${kind}:${from}`, kind, cx, y + (plus ? TL.NEXT : TL.OWN), w, noteSize(words, w), { owner: from, view: Object.assign({ t: 'note', end: kind === 'end', title, words }, open ? { open } : {}) });
     arrow(from, n.id, `M${cx},${y} V${n.y - 1}`, { x: cx, y }, { x: cx, y: n.y }, { kind: kind === 'broken' ? 'broken' : split ? 'split' : 'branch' });
+    if (plus) gaps.push({ id: `g:${from}>end`, kind: 'between', from: [from], to: null, x: cx, y: r1((y + n.y) / 2 - 5) });
     return n.y + n.h;
   }
-  const brokenBox = (from, cx, y, w, to) => stop(from, cx, y, w, 'broken', 'Стрелка никуда не ведёт', to ? `Сцены «${human(to)}» нет.` : 'Не написано, какая сцена дальше.');
+  const brokenBox = (from, cx, y, w, to) => stop(from, cx, y, w, 'broken', 'Стрелка никуда не ведёт', to ? `Главы «${human(to)}» нет.` : 'Не написано, какая глава дальше.');
   // Ветка уходит назад или в соседнюю ветку: слова и стрелка в обход карточек; → низ
   // t – ветки, которые сошлись под выбором и идут в эту плашку (тогда from – сцена с выбором)
   function refPill(from, cx, y, w, to, split, t) {
     const at = nodes.find((n) => n.id === sid(to));
-    const b = pillSize(`${at && at.y < y ? 'Назад к' : 'Дальше –'} «${human(story.scenes[to].name)}»`, w);
+    const b = pillSize(`${at && at.y < y ? 'Назад к' : 'Дальше –'} «${chapterFull(story, to)}»`, w);
     const n = add(`ref:${from}${t ? '+' : ''}`, 'ref', cx, y + (t ? TL.STEM : TL.OWN), b.w, { h: b.h }, { owner: from, to, view: { t: 'pill', text: b.text } });
     if (t) lead(t, n.id, n.y);
     else arrow(from, sid(to), `M${cx},${y} V${n.y - 1}`, { x: cx, y }, { x: cx, y: n.y }, { kind: split ? 'split' : 'branch', tid: n.id });
@@ -289,7 +293,9 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
     const span = (l) => Math.max(...l.map((q) => q.at + q.w / 2)) - Math.min(...l.map((q) => q.at - q.w / 2));
     const under = !!wide && (folds(narrow) > folds(wide) || span(narrow) > W - ADD + 1), room = wide && !under ? ADD : 0;
     const n = p.rows.length, sp = wide ? (under ? wide : narrow) : lanes(subs, W, p.from, ids), tails = [];
-    const cx0 = cx - room / 2, stem = under ? ADD_H + 10 : 0;
+    // кнопки – ровно под главой (вид по макету, S23); влево – только если «+ вариант» иначе не помещается
+    const wOf = (r, i) => Math.min(r.sub && r.sub.steps.some((s) => s.pocket) ? TL.SCENE : pref(n < 3 || sp.some((q) => q.fold) ? 2 : n), sp[i].w), last = sp[n - 1];
+    const cx0 = cx - Math.min(room / 2, Math.max(0, last.at + (last.fold ? last.w : wOf(p.rows[n - 1], n - 1)) / 2 + room - W / 2)), stem = under ? ADD_H + 10 : 0;
     let from = card.id;
     if (split) { // «если …» без кнопок: сначала пояснение
       const b = pillSize('Кнопок нет, история решает сама', W - 26);
@@ -300,28 +306,30 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
     }
     const top = y + (split ? 38 : TL.SPLIT) + stem;
     let node = null, low = y;
+    // стрелки вариантов выходят из своих точек, а не из одной; рядом стрелки «если …» – точки теснее
+    const half = condBeforeChoice(p.from).length || condBeforeChoice(p.from, true).length ? 34 : Math.max(0, (split ? 120 : card.w) / 2 - 40), step = stem || n < 2 ? 0 : Math.min(34, half / ((n - 1) / 2));
     p.rows.forEach((r, i) => {
+      const x0 = r1(cx + (i - (n - 1) / 2) * step);
       const { w, fold } = sp[i], x = cx0 + sp[i].at, o = T.options.get(`${p.from}:${r.n}`), id = `${o.cond ? 'c' : 'o'}:${p.from}:${r.n}`;
       const tip = [o.label, o.say ? `${o.say.who}: ${o.say.text}` : '', ...o.effects.map((e) => e.text), o.tip].filter(Boolean).join('\n');
       const more = { scene: p.from, n: r.n, line: o.line, tip }, kind = o.cond ? 'cond' : 'option', branch = (l) => ({ ids: l, x, y: node.y + node.h, lane: true, split: o.cond });
       if (fold) {
         const z = inside(r, { keys: [], links: new Set() }), k = z.keys.length;
-        const inn = k ? plural(k, 'сцена', 'сцены', 'сцен') : r.broken || r.noTarget ? 'никуда не ведёт' : r.end ? our('конец серии') : '';
+        const inn = k ? plural(k, 'глава', 'главы', 'глав') : r.broken || r.noTarget ? 'никуда не ведёт' : r.end ? our('конец серии') : '';
         node = add(id, kind, x, top, w, foldSize(o, w, inn), Object.assign(more, { folded: true, hides: z.keys, view: { t: 'fold', o, note: inn, bad: !!(r.broken || r.noTarget) } }));
         for (const q of z.keys) hidden.set(q, id);
         for (const to of z.links) if (!z.keys.includes(to)) far.push({ from: id, to: sid(to), start: { x, y: node.y + node.h } });
         if (joins(r)) tails.push(branch([id]));
       } else {
-        const nested = r.sub && r.sub.steps.some((s) => s.pocket);
-        const auto = Math.min(nested ? TL.SCENE : pref(n < 3 || sp.some((q) => q.fold) ? 2 : n), w);
+        const auto = wOf(r, i);
         node = add(id, kind, x, top, hw(id, auto), null, Object.assign(more, { auto }));
         Object.assign(node, optionSize(o, node.w), { view: { t: 'option', o } });
         measured(node);
       }
-      arrow(from, id, `M${cx},${y} ${stem ? `V${y + stem} ` : ''}${bez(cx, y + stem, x, top - 1)}`, { x: cx, y }, { x, y: top }, { split: true, kind: split ? 'split' : 'branch' });
+      arrow(from, id, `M${x0},${y} ${stem ? `V${y + stem} ` : ''}${bez(x0, y + stem, x, top - 1)}`, { x: x0, y }, { x, y: top }, { split: true, kind: split ? 'split' : 'branch' });
       let b = node.y + node.h;
       if (!fold) {
-        gaps.push({ id: `g:${id}`, kind: 'branch', from: [id], to: null, x, y: b + 14 });
+        gaps.push({ id: `g:${id}`, kind: 'branch', from: [id], to: null, x, y: b + 19 });
         if (r.sub && r.sub.steps.length) {
           const z = placeLine(r.sub, x, b, w, depth + 1, node.auto, branch([id]));
           if (z.tail) tails.push(z.tail);
@@ -372,8 +380,8 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
     });
     if (!isStep) return low;
     for (const z of ends) arrow(z.node.id, 'next', `M${z.x},${z.b} V${low + 26}`, { x: z.x, y: z.b }, { x: z.x, y: low + 26 }, { kind: 'after', head: false });
-    const words = wrapTo(more ? `После голосования – начнётся следующая серия, со сцены «${human(story.scenes[card.key].name)}»` : 'Отсюда пойдёт следующая серия – по выбору большинства', W, 14, 3);
-    words.forEach((t, i) => labels.push({ x: cx, y: r1(low + 30 + i * 19.6 + base(14, 19.6)), text: t, mid: true, w: textW(t, 14) }));
+    const words = wrapTo(more ? `После голосования – начнётся следующая серия, с главы ${chapterRef(story, card.key)}` : 'Отсюда пойдёт следующая серия – по выбору большинства', W, 14, 3);
+    words.forEach((t, i) => labels.push({ x: cx, y: r1(low + 30 + i * 19.6 + base(14, 19.6)), text: t, mid: true, w: textW(t, 14), of: ends[0].node.id }));
     return low + 30 + words.length * 19.6;
   }
 
@@ -394,7 +402,7 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
   if (loose.length) {
     const half = Math.min(W, 804) / 2;
     let y = bottom + 64;
-    for (const t of wrapTo('Отдельно – до этих сцен история не доходит', 2 * half, 14, 3, { font: 's' })) { labels.push({ x: Math.round(-half), y: r1(y + base(14, 19.6)), text: t, w: textW(t, 14, 's') }); y += 19.6; }
+    for (const t of wrapTo('Отдельно – до этих глав история не доходит', 2 * half, 14, 3, { font: 's' })) { labels.push({ x: Math.round(-half), y: r1(y + base(14, 19.6)), text: t, w: textW(t, 14, 's') }); y += 19.6; }
     y += 14;
     let x = -half, low = y;
     for (const line of loose) {
@@ -429,7 +437,7 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
   };
   const keep = (n) => { extra.push(n); slow = Math.max(slow, n.y + n.h); bottom = Math.max(bottom, slow); return n; };
   const nowhere = (from, t, start) => {
-    const w = Math.min(W, 290), p = spot(w), words = t ? `Сцены «${human(t)}» нет.` : 'Не написано, какая сцена дальше.';
+    const w = Math.min(W, 290), p = spot(w), words = t ? `Главы «${human(t)}» нет.` : 'Не написано, какая глава дальше.';
     const b = keep(add(`broken:${from}~${++nb}`, 'broken', p.x, p.y + TL.OWN, w, noteSize(words, w), { owner: from, view: { t: 'note', end: false, title: 'Стрелка никуда не ведёт', words } }));
     far.push({ from, to: b.id, start });
     return b;
@@ -468,7 +476,7 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
   for (const n of nodes) if (n.hides) for (const g of [goal(fromCard, n.id), goal(fromScene, ownerOf(n.id))]) for (const k of n.hides) g.keys.add(k);
   const shownFrom = (g, t) => !!g && (g.ids.has(sid(t)) || g.keys.has(t) || (g.broken && !has(t)));
   const many = new Set(model.pockets.concat(model.loosePockets || []).filter((p) => p.over).map((p) => p.from)); // строк «если …» тысячи – карточки не у всех
-  const mended = lost.map((k) => 'сцена ' + k);
+  const mended = lost.map((k) => 'глава ' + k);
   for (const k of Object.keys(story.scenes)) {
     if (!at.has(sid(k))) continue;
     const ex = exitsOf(story, k), need2 = [];
@@ -498,8 +506,16 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
     gaps.splice(0, gaps.length, ...H.gaps);
     for (const a of H.jobs) jobs.push({ from: a.from, to: a.tid || a.to, start: a.a, arrow: a });
   }
+  // карточка «Чат» – над первой сценой, где бы та ни стояла; занято – ещё выше
+  let chat = null;
+  if (opts && opts.chat) {
+    const n = nodes.find((q) => q.id === sid(main.steps.length ? main.steps[0].key : story.sceneOrder[0])), w = n ? Math.max(n.w, TL.MIN) : sceneW, cx = n ? n.cx : 0, top0 = n ? n.y : TL.PAD, G = 12;
+    let y = top0 - TL.NEXT - opts.chat;
+    for (let i = 0; i < 60; i++) { const q = nodes.concat(adds).find((b) => b !== n && b.x < cx + w / 2 + G && cx - w / 2 < b.x + b.w + G && b.y < y + opts.chat + G && y < b.y + b.h + G); if (!q) break; y = q.y - opts.chat - G; }
+    chat = { id: 'chat', x: Math.round(cx - w / 2), y: r1(y), w, h: opts.chat, cx, to: n ? n.id : '', y2: r1(top0 - 1) };
+  }
   let rough = 0;
-  for (const z of route(adds.length ? nodes.concat(adds) : nodes, far.concat(jobs))) {
+  if (!(opts && opts.places)) for (const z of route(adds.length || chat ? nodes.concat(adds, chat || []) : nodes, far.concat(jobs))) {
     if (z.rough) rough++;
     if (z.job.arrow) { // обычная стрелка, но в обход карточек
       const a = z.job.arrow, g = gaps.find((q) => q.arrow === a.id), k = Math.max(1, z.pts.length >> 1), p = z.pts[k - 1], q = z.pts[k];
@@ -515,6 +531,7 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
   const seen = (a, b) => { lo = Math.min(lo, a); hi = Math.max(hi, b); };
   for (const n of nodes) { seen(n.x, n.x + n.w); low = Math.max(low, n.y + n.h); up = Math.min(up, n.y); }
   for (const b of adds) seen(b.x, b.x + b.w);
+  if (chat) { seen(chat.x, chat.x + chat.w); up = Math.min(up, chat.y); }
   for (const l of labels) seen(l.mid ? l.x - l.w / 2 : l.x, l.mid ? l.x + l.w / 2 : l.x + l.w);
   for (const a of arrows) if (a.pts) for (const p of a.pts) { seen(p.x, p.x); low = Math.max(low, p.y); up = Math.min(up, p.y); }
   const half = Math.max(-lo, hi);
@@ -525,7 +542,9 @@ export function layoutTree(model, story, avail = 1200, open = new Map(), opts = 
   labels.forEach(mv);
   gaps.forEach(mv);
   adds.forEach(mv);
+  if (chat) { mv(chat); chat.cx += dx; chat.y2 = r1(chat.y2 + oy); chat.d = `M${chat.cx},${r1(chat.y + chat.h)} V${chat.y2}`; }
   for (const a of arrows) { mv(a.a); mv(a.b); if (a.pts) a.pts = a.pts.map((p) => ({ x: r1(p.x + dx), y: r1(p.y + oy) })); a.d = movePath(a.d, dx, oy); }
   const out = { width: Math.ceil(hi - lo + 2 * TL.PAD), height: Math.ceil(low + oy + TL.PAD + 8), axis: dx, oy, avail, nodes, arrows, gaps, labels, byId: new Map(nodes.map((n) => [n.id, n])), hidden, mended, rough, adds };
+  if (chat) out.chat = chat;
   return out;
 }

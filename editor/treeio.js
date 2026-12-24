@@ -5,8 +5,9 @@ import { splitDoc } from './shared/lines.js';
 import { optionView } from './shared/optionops.js';
 import { runOps } from './shared/verify.js';
 import { sameChats, tangled } from './shared/chatflow.js';
+import { chatHead } from './shared/chatops.js';
 import { groupEventOp } from './shared/released.js';
-import { colorOf } from './scene.js';
+import { nameColor } from './scene.js';
 import { T } from './texts.js';
 import { CT } from './card-texts.js';
 
@@ -34,9 +35,10 @@ export function makeTreeIo(it, w) {
       if (!d || d.length !== 1) return { ok: false, msg: CT.refused };
       return w.op(d[0], mark, key);
     },
-    note: w.note, typing: w.typing, words: w.words, select: w.select, assets: w.assets, sound: w.sound, media: w.media, own: w.own, ownPic: w.ownPic || null, open: w.open, move: w.move, save: w.save,
+    note: w.note, typing: w.typing, words: w.words, select: w.select, assets: w.assets, sound: w.sound, media: w.media, own: w.own, ownPic: w.ownPic || null, open: w.open, move: w.move, save: w.save, back: w.back,
+    chatHead: () => chatHead(text().lines), people: w.people, person: w.person, fixed: w.fixed || '', upload: w.upload,
     lineOf: (n) => { const l = text().lines[n - 1]; return l ? l.text : ''; },
     renameWhy: (key) => (w.lock === 'yes' ? T.pgRenameReleased : w.lock !== 'no' ? T.pgRenameUnknown : renameBlock(story, key)),
-    color: (who) => colorOf(story, who),
+    color: (who) => nameColor(story, who),
   };
 }

@@ -5,7 +5,7 @@ import { makeStore } from './store.js';
 import { titleShown, storyInfo } from './info.js';
 import { h, ic, screen, leaveScreen, onLeave, arrived, alive, pageHead, iconBtn, btn, note, li, sheet, toast, toastNext, showNext, stripe, go, back } from './ui.js';
 import { openNew, openBegin, openZero } from './new.js';
-import { openWrite, dropWaits, takeJump } from './write.js';
+import { openWrite, dropWaits, takeJump, forgetMarks } from './write.js';
 import { wideTree, showFace } from '../js/own.js';
 import { openRead } from './read.js';
 import { openPaths } from './paths.js';
@@ -32,6 +32,7 @@ export async function openOwn(root, from) {
   if (!hash.startsWith('#own')) return;
   arrived(hash, from);
   const [, page = '', id = '', inner = ''] = hash.split('/');
+  forgetMarks('wrpscv'.includes(page || '-') ? id : ''); // список или другая история – прежнюю закрыли
   try {
     if (page === 'w' && wideTree() && await toTree(id)) return;
     if (page === 'w') await openWrite(root, store, id);
@@ -60,7 +61,7 @@ async function toTree(id) {
   return true;
 }
 // ушли из своих историй (на главную, в серию) – дописать начатое
-window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#own')) leaveScreen(); });
+window.addEventListener('hashchange', () => { if (!location.hash.startsWith('#own')) { leaveScreen(); forgetMarks(); } });
 // Стереть насовсем то, что удалили больше получаса назад
 export const sweep = () => store.list();
 // Картинка чата в старой записи (js/own.js)

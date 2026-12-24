@@ -4,11 +4,12 @@
 import { w as our, named } from './words.js';
 import { kindOf, innerNode } from './kinds.js';
 import { exitsOf, isReplay } from './mapmodel.js';
+import { chapterRef } from './chapterwords.js';
 import { condWords as lockWords, sayCond } from './condwords.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const plain = (s) => String(s == null ? '' : s).replace(/_/g, ' ');
-const sceneName = (story, key) => (own(story.scenes, key) ? story.scenes[key].name : String(key || ''));
+const sceneName = (story, key) => chapterRef(story, String(key || '')); // «2, путь 1 «Лестница»»
 
 // Эффекты экрана словами; незнакомый – «эффект: …»
 const FX = {
@@ -90,7 +91,7 @@ function rowOf(story, n, i, info) {
     case 'flag': return r('line', { icon: 'memo', text: (n.on === false ? 'история забудет: ' : 'история запомнит: ') + plain(n.name) });
     case 'trust': return r('line', { icon: 'measure', text: `доверие ${n.who} ${n.delta < 0 ? '−' : '+'}${Math.abs(n.delta)}` });
     case 'end': return r('end', { text: our(n.kind === 'good' ? 'Конец серии, хорошая концовка' : n.kind === 'bad' ? 'Конец серии, плохая концовка' : 'Конец серии') });
-    case 'jump': return r('jump', { text: `дальше – сцена «${sceneName(story, n.target)}»`, target: n.target });
+    case 'jump': return r('jump', { text: `дальше – глава ${sceneName(story, n.target)}`, target: n.target });
     case 'vote': return r('vote', { text: n.question || 'Голосование зрителей' });
     case 'result': return r('vote', { text: 'Итог голосования зрителей' });
     case 'because': return r('vote', { text: 'Расплата за прошлое решение: ' + (n.text || '') });
@@ -133,23 +134,23 @@ export function sceneInfo(story, key) {
   order.forEach((k) => {
     const sc = story.scenes[k];
     const ex = exitsOf(story, k);
-    if (ex.kind === 'fall' && ex.targets[0] === key) from.push(`Из сцены «${sc.name}», сразу`);
-    if (ex.kind === 'jump' && ex.targets[0] === key) from.push(`Из сцены «${sc.name}», переходом`);
+    if (ex.kind === 'fall' && ex.targets[0] === key) from.push(`Из главы ${sceneName(story, k)}, сразу`);
+    if (ex.kind === 'jump' && ex.targets[0] === key) from.push(`Из главы ${sceneName(story, k)}, переходом`);
     if ((ex.kind === 'choice' || ex.kind === 'vote') && ex.choice) {
       const opts = ex.choice.options.filter((o) => o.target === key).map((o) => `«${o.label}»`);
-      if (opts.length) from.push(`Из сцены «${sc.name}», кнопка ${opts.join(', ')}`);
+      if (opts.length) from.push(`Из главы ${sceneName(story, k)}, кнопка ${opts.join(', ')}`);
     }
-    for (const c of ex.cond) if (c.target === key) from.push(`Из сцены «${sc.name}», ${ifWords(story, c.cond)}`);
+    for (const c of ex.cond) if (c.target === key) from.push(`Из главы ${sceneName(story, k)}, ${ifWords(story, c.cond)}`);
   });
-  if (i === 0) from.unshift(our('Серия начинается с этой сцены'));
+  if (i === 0) from.unshift(our('Серия начинается с этой главы'));
   const ex = exitsOf(story, key);
   let next;
   if (ex.kind === 'choice') {
     const t = [...new Set(ex.targets)];
-    next = `${story.me || 'Владелец телефона'} выбирает: ${ex.targets.length} ${ex.targets.length < 5 ? 'варианта' : 'вариантов'}` + (t.length === 1 ? `, все ведут в сцену «${sceneName(story, t[0])}»` : '');
+    next = `${story.me || 'Владелец телефона'} выбирает: ${ex.targets.length} ${ex.targets.length < 5 ? 'варианта' : 'вариантов'}` + (t.length === 1 ? `, все ведут в главу ${sceneName(story, t[0])}` : '');
   } else if (ex.kind === 'vote') next = 'Голосование зрителей';
-  else if (ex.kind === 'jump') next = `Дальше – сцена «${sceneName(story, ex.targets[0])}»`;
-  else if (ex.kind === 'fall') next = `Дальше по порядку – сцена «${sceneName(story, ex.targets[0])}»`;
+  else if (ex.kind === 'jump') next = `Дальше – глава ${sceneName(story, ex.targets[0])}`;
+  else if (ex.kind === 'fall') next = `Дальше по порядку – глава ${sceneName(story, ex.targets[0])}`;
   else if (ex.kind === 'end') next = our('Конец серии');
   else next = 'Дальше ничего нет';
   const sc = story.scenes[key];

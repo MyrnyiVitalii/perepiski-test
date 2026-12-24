@@ -6,7 +6,7 @@ import { h, clear } from './dom.js';
 import { s } from './svg.js';
 import { TT } from './tree-texts.js';
 import { fitCard } from './cards.js';
-import { cardOf, isOut, clampW, withTail, commit, freePlace, snap, relink } from './shared/handplace.js';
+import { cardOf, isOut, clampW, withTail, commit, putCards, firm, snap, relink } from './shared/handplace.js';
 
 const MOVE = 5, SNAP = 6, STEP = 10;
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -57,7 +57,7 @@ export function cardMove(tree) {
     if (!n || n.folded) return false;
     const w = e.target.closest('.c-wgrip');
     if (w) e.preventDefault();
-    d = { kind: w ? 'width' : 'move', side: w ? w.dataset.side : '', id: n.id, pid: e.pointerId, x: e.clientX, y: e.clientY, l: view.scrollLeft, t: view.scrollTop, on: false, raf: 0, alt: false, dx: 0, dy: 0 };
+    d = { kind: w ? 'width' : 'move', side: w ? w.dataset.side : '', id: n.id, pid: e.pointerId, x: e.clientX, y: e.clientY, l: view.scrollLeft, t: view.scrollTop, ax: tree.get().L.axis, oy: tree.get().L.oy, on: false, raf: 0, alt: false, dx: 0, dy: 0 };
     for (const [k, fn] of LISTEN) document.addEventListener(k, fn, true);
     return true;
   }
@@ -125,7 +125,8 @@ export function cardMove(tree) {
     if (dy) view.scrollTop = t + dy;
     return view.scrollLeft !== l || view.scrollTop !== t;
   }
-  const way = () => { const { z } = tree.get(); return { x: (d.cx - d.x + view.scrollLeft - d.l) / z, y: (d.cy - d.y + view.scrollTop - d.t) / z }; };
+  // ax, oy – где было начало дерева: карточка стала шире – оно сдвигается вместе с прокруткой, а мышь там же
+  const way = () => { const { z, L } = tree.get(); return { x: (d.cx - d.x + view.scrollLeft - d.l) / z + d.ax - L.axis, y: (d.cy - d.y + view.scrollTop - d.t) / z + d.oy - L.oy }; };
   function drag() {
     const { L, z } = tree.get(), p = way(), box = Object.assign(rel(L, d.n));
     box.x += p.x; box.y += p.y;
@@ -141,9 +142,10 @@ export function cardMove(tree) {
     const r = relink(d.arrows, d.gaps, d.by, L.nodes, true), kids = d.g.children;
     r.arrows.forEach((a, i) => {
       const k = kids[i] || d.g.appendChild(s('path', {}));
-      k.setAttribute('class', `lk t-${a.kind}`);
-      k.setAttribute('d', a.d);
-      if (a.head) k.setAttribute('marker-end', `url(#tr-${a.kind})`); else k.removeAttribute('marker-end');
+      const path = tree.pathOf(a);
+      k.setAttribute('class', `lk t-${a.kind}`); tree.tone(k, path);
+      k.setAttribute('d', a.head ? tree.under(a.d) : a.d);
+      if (a.head) k.setAttribute('marker-end', `url(#tr-${tree.headOf(a.kind, path)})`); else k.removeAttribute('marker-end');
     });
     while (kids.length > r.arrows.length) kids[kids.length - 1].remove();
     tree.plusAt(r.gaps.map((g, i) => (g.kind === 'option' ? { id: g.id, x: d.gaps[i].x + d.dx, y: d.gaps[i].y + d.dy } : g)));
@@ -201,9 +203,8 @@ export function cardMove(tree) {
 
   // Поставить карточки ids на (dx, dy) от того, где они сейчас: занято – на ближайшее свободное место
   function place(ids, dx, dy, key) {
-    const { L } = tree.get(), hand = tree.hand(), all = withTail(L, hand, ids), lead = ids[0], list = [lead, ...[...all].filter((i) => i !== lead)].map((i) => { const b = rel(L, L.byId.get(i)); b.x += dx; b.y += dy; return b; });
-    const f = freePlace(L, list, all), put = new Map(ids.map((i) => { const b = rel(L, L.byId.get(i)); return [i, { x: b.x + dx + f.dx, y: b.y + dy + f.dy }]; }));
-    tree.setHand(commit(L, hand, put, [], tree.avail()), key);
+    const { hand, all, dx: x, dy: y } = putCards(tree.tryLay, tree.get().L, tree.hand(), ids, dx, dy, tree.avail()), f = { dx: x - dx, dy: y - dy };
+    tree.setHand(hand, key);
     // заняли не то место, куда отпустили, – карточка туда доезжает, а не прыгает
     if ((f.dx || f.dy) && !calm()) for (const i of all) { const g = el(i); if (g && g.animate) g.animate([{ transform: `translate(${-f.dx}px,${-f.dy}px)` }, { transform: 'none' }], { duration: 170, easing: 'cubic-bezier(.2,.7,.2,1)' }); }
   }
@@ -223,7 +224,7 @@ export function cardMove(tree) {
       const c = cardOf(hand, id), w = clampW(n.w + v[0] * 20);
       if (w !== n.w) tree.setHand(commit(L, hand, new Map([[id, isOut(c) ? { w, x: Math.round(c.x - (w - n.w) / 2) } : { w }]]), [], tree.avail()), 'w:' + id);
     } else {
-      const ids = many.has(id) ? [...many].filter((i) => L.byId.has(i)) : [id], all = withTail(L, hand, ids), list = [...all].map((i) => rel(L, L.byId.get(i)));
+      const ids = many.has(id) ? [...many].filter((i) => L.byId.has(i)) : [id], all = withTail(L, hand, ids), list = firm(L, ids, all);
       // рядом занято – перешагнуть в ту же сторону
       let k = 1;
       while (k < 400 && !free(L, list, all, v[0] * STEP * k, v[1] * STEP * k)) k++;

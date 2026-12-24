@@ -46,7 +46,7 @@ export function openZero(root, store) {
   const all = { me, others, odd, ban };
   const keep = () => { try { sessionStorage.setItem(KEEP, JSON.stringify(Object.fromEntries(Object.entries(all).map(([k, f]) => [k, f.input.value])))); } catch (e) { /* нет */ } };
   const chips = (f, list) => h('div', { class: 'o-chips' }, list.map((x) => h('button', { type: 'button', onclick: () => { f.input.value = x; keep(); } }, x)));
-  let busy = false;
+  let busy = false, made = false; // история создана – её ответы новой истории не нужны
   const start = async () => {
     if (busy) return;
     busy = true;
@@ -57,6 +57,7 @@ export function openZero(root, store) {
     const r = await store.create(newText({ me: hero, people: people.length ? people : [hero === T.friend ? T.me : T.friend], time: hhmm(Date.now()) }), { hint: hint.odd || hint.ban ? hint : null });
     busy = false;
     if (!r.ok) { toast(r.code === 'space' ? T.noSpace : T.notSaved); return; }
+    made = true;
     try { sessionStorage.removeItem(KEEP); } catch (e) { /* нет */ }
     go('#own/w/' + r.id, true);
   };
@@ -64,5 +65,5 @@ export function openZero(root, store) {
   const list = Object.values(all).map((f) => f.input);
   scr.addEventListener('input', keep);
   list.forEach((x, i) => x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (list[i + 1]) { list[i + 1].focus(); } else start(); } }));
-  onLeave(keep);
+  onLeave(() => { if (!made) keep(); });
 }

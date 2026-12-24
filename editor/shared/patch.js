@@ -27,6 +27,7 @@ import { findHidden, hiddenShow, BAD_CHARS } from './bidi.js';
 import { kindOf, toLine, badFields, innerNode, condText, sameNode } from './kinds.js';
 import { treeOps } from './treeops.js';
 import { peopleOps } from './peopleops.js';
+import { chatOps } from './chatops.js';
 
 export const MAX_LINES = 5000;      // строк в тексте сцены
 export const MAX_LINE_LEN = 10000;  // знаков в строке
@@ -61,25 +62,25 @@ const unchanged = (doc, info) => ({
 // ---- Текст сцены: построчное сравнение тела сцены (без заголовка) ----
 function sceneText(engine, doc, op) {
   const at = op.at;
-  if (!isObj(at) || !okStr(at.scene, MAX_NAME) || !at.scene.trim()) return refuse('op', 'Не указана сцена');
-  if (!Array.isArray(op.lines) || op.lines.length > MAX_LINES) return refuse('op', 'Слишком длинный текст сцены');
+  if (!isObj(at) || !okStr(at.scene, MAX_NAME) || !at.scene.trim()) return refuse('op', 'Не указана глава');
+  if (!Array.isArray(op.lines) || op.lines.length > MAX_LINES) return refuse('op', 'Слишком длинный текст главы');
   for (const l of op.lines) {
     // невидимый знак – отказ с местом: его видно в поле правки меткой, можно стереть
     const bad = typeof l === 'string' && l.length <= MAX_LINE_LEN ? findHidden(l) : null;
     if (bad) return refuse('hidden', `В строке «${hiddenShow(l).trim().slice(0, 60)}» невидимый знак ⟨${bad.name}⟩ – сотрите его, с ним текст в приложении может сломаться`);
-    if (!okStr(l, MAX_LINE_LEN)) return refuse('op', 'В тексте сцены есть недопустимые знаки или слишком длинная строка');
+    if (!okStr(l, MAX_LINE_LEN)) return refuse('op', 'В тексте главы есть недопустимые знаки или слишком длинная строка');
   }
-  if (typeof op.expect !== 'string') return refuse('op', 'Нет старого текста сцены');
+  if (typeof op.expect !== 'string') return refuse('op', 'Нет старого текста главы');
   const key = engine.sceneKey(at.scene);
   const spans = sceneSpans(doc, engine.sceneKey).filter((s) => s.key === key);
-  if (!spans.length) return refuse('scene', 'Такой сцены в файле нет');
-  if (spans.length > 1) return refuse('scene', 'В файле две сцены с этим именем – исправьте в VS Code');
+  if (!spans.length) return refuse('scene', 'Такой главы в файле нет');
+  if (spans.length > 1) return refuse('scene', 'В файле две главы с этим именем – исправьте в VS Code');
   const sp = spans[0];
   const old = doc.lines.slice(sp.start, sp.end);
-  if (old.some((l) => l.text.indexOf('\r') >= 0)) return refuse('cr', 'В сцене есть одиночный знак конца строки – исправьте в VS Code');
-  if (old.map((l) => l.text).join('\n') !== op.expect) return refuse('expect', 'Текст сцены изменился, пока вы его правили');
+  if (old.some((l) => l.text.indexOf('\r') >= 0)) return refuse('cr', 'В главе есть одиночный знак конца строки – исправьте в VS Code');
+  if (old.map((l) => l.text).join('\n') !== op.expect) return refuse('expect', 'Текст главы изменился, пока вы его правили');
   for (const l of op.lines) {
-    if (sceneHeaderName(l) !== null) return refuse('header', 'Строку «== … ==» в тексте сцены писать нельзя: новые сцены добавляют на дереве');
+    if (sceneHeaderName(l) !== null) return refuse('header', 'Строку «== … ==» в тексте главы писать нельзя: новые главы добавляют на дереве');
   }
 
   // тело: keep – строка как была; repl – заменили (конец строки старый); ins – новая (конец строки – как у строки выше)
@@ -161,7 +162,7 @@ function retarget(engine, doc, parsed, op) {
   if (!okStr(op.to, MAX_NAME) || !op.to.trim()) return refuse('op', 'Не указано, куда вести');
   if (typeof op.expect !== 'string') return refuse('op', 'Нет старого текста строки');
   const st = parsed.story;
-  if (!own(st.scenes, at.scene)) return refuse('scene', 'Такой сцены в файле нет');
+  if (!own(st.scenes, at.scene)) return refuse('scene', 'Такой главы в файле нет');
   const node = st.scenes[at.scene].items[at.item];
   let ln, kind;
   if (at.opt !== undefined) {
@@ -174,7 +175,7 @@ function retarget(engine, doc, parsed, op) {
   const idx = ln - 1;
   if (!doc.lines[idx] || doc.lines[idx].text !== op.expect) return refuse('expect', 'Строка изменилась, пока вы её правили');
   const toKey = engine.sceneKey(op.to);
-  if (!own(st.scenes, toKey)) return refuse('to', `Нет сцены «${op.to.trim()}»`);
+  if (!own(st.scenes, toKey)) return refuse('to', `Нет главы «${op.to.trim()}»`);
   const text = doc.lines[idx].text;
   const span = targetSpan(text, kind);
   if (!span) return refuse('parse', 'Не нашёл в строке, куда она ведёт');
@@ -230,14 +231,14 @@ const voteEnd = (parsed, key, node) => innerNode(node).t === 'end' && afterVote(
 
 // Сцена правки: { key, scene, sp, spans } или отказ
 function openAt(engine, doc, parsed, name) {
-  if (!okStr(name, MAX_NAME) || !name.trim()) return refuse('op', 'Не указана сцена');
+  if (!okStr(name, MAX_NAME) || !name.trim()) return refuse('op', 'Не указана глава');
   const key = engine.sceneKey(name), st = parsed.story;
-  if (!own(st.scenes, key)) return refuse('scene', 'Такой сцены в файле нет');
+  if (!own(st.scenes, key)) return refuse('scene', 'Такой главы в файле нет');
   const all = sceneSpans(doc, engine.sceneKey).filter((s) => s.key === key);
-  if (all.length > 1) return refuse('scene', 'В файле две сцены с этим именем – исправьте в VS Code');
-  if (!all.length) return refuse('scene', 'У этой сцены нет строки «== … ==» – исправьте в VS Code');
+  if (all.length > 1) return refuse('scene', 'В файле две главы с этим именем – исправьте в VS Code');
+  if (!all.length) return refuse('scene', 'У этой главы нет строки «== … ==» – исправьте в VS Code');
   const scene = st.scenes[key], sp = all[0];
-  if (linesOf(doc, sp.start, sp.end).some((t) => t.indexOf('\r') >= 0)) return refuse('cr', 'В сцене есть одиночный знак конца строки – исправьте в VS Code');
+  if (linesOf(doc, sp.start, sp.end).some((t) => t.indexOf('\r') >= 0)) return refuse('cr', 'В главе есть одиночный знак конца строки – исправьте в VS Code');
   return { ok: true, key, scene, sp, spans: itemSpans(doc, scene, sp) };
 }
 
@@ -248,7 +249,7 @@ const STALE = 'Текст изменился, пока вы его правил�
 
 // Пункт по номеру: { …openAt, i, node, at } или отказ
 function openItem(engine, doc, parsed, op) {
-  if (!isObj(op.at) || !isIdx(op.at.item)) return refuse('op', 'Не указана строка сцены');
+  if (!isObj(op.at) || !isIdx(op.at.item)) return refuse('op', 'Не указана строка главы');
   const o = openAt(engine, doc, parsed, op.at.scene);
   if (!o.ok) return o;
   const i = op.at.item, node = o.scene.items[i];
@@ -436,7 +437,7 @@ function nodeLines(engine, parsed, node) {
   for (let d = 0; n && n.t === 'cond' && d < 50; d++) n = n.node; // цикл, не рекурсия: глубину задаёт запрос
   if (!kindOf(n) || n.t === 'cond') return refuse('op', 'Такую строку редактор пока не умеет');
   if (kindOf(n).vote) return refuse('vote', VOTE_MSG);
-  if (kindOf(n).structure) return refuse('structure', 'Кнопки, стрелки и сцены редактор пока не меняет');
+  if (kindOf(n).structure) return refuse('structure', 'Кнопки, стрелки и главы редактор пока не меняет');
   const bad = badFields(node);
   if (bad) return refuse('field', bad[0].toUpperCase() + bad.slice(1));
   let lines;
@@ -471,7 +472,7 @@ function insertItem(engine, doc, parsed, op) {
   const r = nodeLines(engine, parsed, op.node);
   if (!r.ok) return r;
   const node = cleanNode(op.node), last = o.after + 1 === o.scene.items.length;
-  if (isEnd(node) && !last) return refuse('dead', 'После конца серии остались строки сцены – ставьте конец последней строкой');
+  if (isEnd(node) && !last) return refuse('dead', 'После конца серии остались строки главы – ставьте конец последней строкой');
   const lines = nodeLines(engine, parsed, node).lines;
   const info = { kind: 'insertItem', scene: o.key, item: o.after + 1, node, touch: [] };
   return build(doc, { ins: new Map([[o.line, lines.map((text) => ({ text }))]]) }, info);
@@ -480,7 +481,7 @@ function insertItem(engine, doc, parsed, op) {
 // Пункт, который можно убрать, перенести или переписать: не голосование, не кнопки и не стрелка
 function plainItem(o) {
   if (isVoteKind(o.node) || isVoteChoice(o.node)) return refuse('vote', VOTE_MSG);
-  if (isStructure(o.node)) return refuse('structure', 'Кнопки, стрелки и сцены редактор пока не меняет');
+  if (isStructure(o.node)) return refuse('structure', 'Кнопки, стрелки и главы редактор пока не меняет');
   return null;
 }
 const between = (items, i) => i > 0 && i + 1 < items.length && items[i - 1].t === 'choice' && items[i + 1].t === 'choice';
@@ -513,7 +514,7 @@ function moveItem(engine, doc, parsed, op) {
   const info = { kind: 'moveItem', scene: o.key, item: o.i, to: { scene: p.key, after: p.after }, touch: [[o.at.lead, o.at.end]], travel: commentLines(o.at).map((i) => doc.lines[i].text) };
   if (p.key === o.key && (p.after === o.i || p.after === o.i - 1)) return unchanged(doc, info);
   if (between(o.scene.items, o.i)) return refuse('merge', 'Между двумя выборами должна остаться хотя бы одна строка');
-  if (isEnd(o.node) && p.after + 1 < p.scene.items.length) return refuse('dead', 'После конца серии остались строки сцены – ставьте конец последней строкой');
+  if (isEnd(o.node) && p.after + 1 < p.scene.items.length) return refuse('dead', 'После конца серии остались строки главы – ставьте конец последней строкой');
   const del = new Set(), list = [];
   for (let i = o.at.lead; i < o.at.end; i++) { del.add(i); list.push({ text: doc.lines[i].text, eol: doc.lines[i].eol, src: i }); }
   return build(doc, { del, ins: new Map([[p.line, list]]) }, info);
@@ -531,7 +532,7 @@ function setItem(engine, doc, parsed, op) {
   const node = cleanNode(op.node);
   if (sameNode(node, o.node)) return unchanged(doc, { kind: 'setItem', scene: o.key, item: o.i, node, touch: [] });
   if (voteEnd(parsed, o.key, o.node) && innerNode(node).t !== 'end') return refuse('dead', VOTE_END);
-  if (isEnd(node) && o.i + 1 < o.scene.items.length) return refuse('dead', 'После конца серии остались строки сцены – ставьте конец последней строкой');
+  if (isEnd(node) && o.i + 1 < o.scene.items.length) return refuse('dead', 'После конца серии остались строки главы – ставьте конец последней строкой');
   let [first, ...more] = nodeLines(engine, parsed, node).lines;
   const old = doc.lines[o.at.start].text, at = innerAt(old, o.node);
   if (at && sameConds(o.node, node, parsed)) {
@@ -557,6 +558,8 @@ function sameConds(a, b, parsed) {
 Object.assign(OPS, treeOps({ refuse, unchanged, build, afterVote, isVoteKind, isVoteChoice, targetSpan, STALE, VOTE_MSG, AFTER_VOTE }));
 // R6: герои серии ({ op: 'people' }) – в editor/shared/peopleops.js
 Object.assign(OPS, peopleOps({ refuse, unchanged, build, checkLines }));
+// название и картинка чата ({ op: 'chat' }) – в editor/shared/chatops.js
+Object.assign(OPS, chatOps({ refuse, build, checkLines }));
 
 // ---- Пункты сцены для окна: что показать, что можно и готовые expect ----
 // у выбора can.text – можно ли менять слова кнопок и сообщений Иры (setText с opt); words у него null
@@ -637,24 +640,24 @@ const HEAD_RE = /^(\s*==\s*)(.*?)(\s*==\s*)$/;
 // номера решений и голоса зрителей держатся за имена сцен
 export function renameBlock(story, key) {
   const sc = story.scenes[key];
-  if (sc && sc.items.some((n) => isVoteKind(n) || isVoteChoice(n))) return 'В этой сцене голосование зрителей – её название меняют только в файле серии';
+  if (sc && sc.items.some((n) => isVoteKind(n) || isVoteChoice(n))) return 'В этой главе голосование зрителей – её название меняют только в файле серии';
   for (const k of story.sceneOrder) for (const n of story.scenes[k].items) {
-    if (n.t === 'choice' && isVoteChoice(n) && n.options.some((x) => x.target === key)) return 'На эту сцену ведёт голосование зрителей – её название меняют только в файле серии';
+    if (n.t === 'choice' && isVoteChoice(n) && n.options.some((x) => x.target === key)) return 'На эту главу ведёт голосование зрителей – её название меняют только в файле серии';
   }
   return '';
 }
 
 function renameScene(engine, doc, parsed, op) {
-  if (!isObj(op.at)) return refuse('op', 'Не указана сцена');
+  if (!isObj(op.at)) return refuse('op', 'Не указана глава');
   const o = openAt(engine, doc, parsed, op.at.scene);
   if (!o.ok) return o;
   if (op.expect !== doc.lines[o.sp.header].text) return refuse('expect', STALE);
   if (typeof op.name !== 'string' || !okStr(op.name, MAX_NAME)) return refuse('name', 'Непонятное название');
   const name = op.name.trim().replace(/\s+/g, ' ');
-  if (!name) return refuse('name', 'Напишите название сцены');
-  if (!nameOk(name)) return refuse('name', 'В названии сцены – только буквы, цифры, пробел, «_» и «-»');
+  if (!name) return refuse('name', 'Напишите название главы');
+  if (!nameOk(name)) return refuse('name', 'В названии главы – только буквы, цифры, пробел, «_» и «-»');
   const st = parsed.story, key = engine.sceneKey(name);
-  if (key !== o.key && own(st.scenes, key)) return refuse('name', `Сцена «${st.scenes[key].name}» уже есть – выберите другое название`);
+  if (key !== o.key && own(st.scenes, key)) return refuse('name', `Глава «${st.scenes[key].name}» уже есть – выберите другое название`);
   const info = { kind: 'renameScene', scene: o.key, to: key, name };
   if (name === o.scene.name) return unchanged(doc, info);
   const why = renameBlock(st, o.key);
@@ -668,7 +671,7 @@ function renameScene(engine, doc, parsed, op) {
           lines.push([x.line - 1, 'option']);
         }
       } else if (innerNode(n) && innerNode(n).t === 'jump' && innerNode(n).target === o.key) {
-        if (n.t !== 'jump') return refuse('parse', `Переход в строке ${n.line} стоит под «если …:» – переименуйте сцену в VS Code`);
+        if (n.t !== 'jump') return refuse('parse', `Переход в строке ${n.line} стоит под «если …:» – переименуйте главу в VS Code`);
         lines.push([n.line - 1, n.cond ? 'condJump' : 'jump']);
       }
     }
@@ -676,11 +679,11 @@ function renameScene(engine, doc, parsed, op) {
   for (const [idx, kind] of lines) {
     const text = repl.has(idx) ? repl.get(idx) : doc.lines[idx] && doc.lines[idx].text;
     const span = typeof text === 'string' ? targetSpan(text, kind) : null;
-    if (!span) return refuse('parse', `Не нашёл в строке ${idx + 1}, куда она ведёт – переименуйте сцену в VS Code`);
+    if (!span) return refuse('parse', `Не нашёл в строке ${idx + 1}, куда она ведёт – переименуйте главу в VS Code`);
     repl.set(idx, text.slice(0, span[0]) + name + text.slice(span[1]));
   }
   const m = HEAD_RE.exec(doc.lines[o.sp.header].text);
-  if (!m) return refuse('parse', 'Не понял строку «== … ==» этой сцены – переименуйте в VS Code');
+  if (!m) return refuse('parse', 'Не понял строку «== … ==» этой главы – переименуйте в VS Code');
   repl.set(o.sp.header, m[1] + name + m[3]);
   info.lines = lines.length;
   return build(doc, { repl }, info);

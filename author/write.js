@@ -3,7 +3,7 @@
 import { parseStory2 } from '../js/narrative/format.js';
 import { innerNode } from '../editor/shared/kinds.js';
 import { makeEdit, clean, otherName } from './edit.js';
-import { buildFeed, goodMark, placeAt, startRoom } from './model.js';
+import { buildFeed, carryMark, goodMark, placeAt, startRoom } from './model.js';
 import { storyInfo, titleShown, NO_TITLE } from './info.js';
 import { findHoles } from './holes.js';
 import { makeFeedView, pathColor } from './feedview.js';
@@ -29,6 +29,9 @@ const jumps = new Map();
 export const jumpTo = (id, j) => { jumps.set(id, j); };
 // для редактора на компьютере: место забирает он (home.js)
 export const takeJump = (id) => { const j = jumps.get(id) || null; jumps.delete(id); return j; };
+// Отметка «новое встанет сюда», пока историю не закрыли: ушли в «Переписку» или «Поделиться» и вернулись – она на месте
+const stays = new Map();
+export const forgetMarks = (id = '') => { for (const k of [...stays.keys()]) if (k !== id) stays.delete(k); };
 
 const likeAuthor = (n) => /^(?:автор|рассказчик|слова автора)$/i.test(n); // имя, под которым пишут слова автора
 export async function openWrite(root, store, id) {
@@ -49,7 +52,8 @@ export async function openWrite(root, store, id) {
   if (left.picks && typeof left.picks === 'object') for (const k of Object.keys(left.picks)) if (Object.prototype.hasOwnProperty.call(E.story.scenes, k) && Number.isInteger(left.picks[k])) S.picks[k] = left.picks[k];
   if (E.story.charOrder.includes(left.who)) S.who = left.who;
   S.author = left.author === true;
-  if (typeof left.room === 'string') S.room = left.room;
+  const stay = stays.get(id); stays.delete(id);
+  if (typeof left.room === 'string' && (!left.mark || stay)) S.room = left.room; // чат выбирали для того места, а пишем теперь в конце
   if (left.rec && typeof left.rec.name === 'string') S.rec = { name: left.rec.name, own: !!left.rec.own, quiet: !!left.rec.quiet };
   const shelf = await makeShelf(store, id);
   const jump = jumps.get(id); jumps.delete(id);
@@ -67,7 +71,8 @@ export async function openWrite(root, store, id) {
   const msg = h('textarea', { rows: '1', enterkeyhint: 'send', maxlength: '4000', autocomplete: 'off' });
   const plusB = iconBtn('plus', T.add, () => togglePanel(), '', 26), sendB = h('button', { type: 'button', class: 'o-send', 'aria-label': T.send, onclick: () => send() }, ic('send', 21));
   const inp = h('div', { class: 'o-inp' }, plusB, msg, sendB), comp = h('div', {}, who, inp), acts = h('div', { class: 'o-hide' });
-  const foot = h('div', { class: 'o-foot' }, comp, acts), panel = h('div', { class: 'o-panel o-hide', role: 'group' });
+  const endB = h('button', { type: 'button', class: 'o-toend o-hide', onclick: () => toEnd() }, ic('dn1', 19), T.markHere); // отметку прокрутили – конец всё равно под рукой
+  const foot = h('div', { class: 'o-foot' }, endB, comp, acts), panel = h('div', { class: 'o-panel o-hide', role: 'group' });
   const bgEl = h('div', { class: 'o-bgl', 'aria-hidden': 'true' }), me = screen(root, bgEl, bar, modes, net, tipB, pathbar, feedEl, foot, panel);
   // картинка из этой истории: только своя, из телефона; нет её – буква
   const picOf = (name) => { const m = name ? shelf.get(name) : null; return m && m.w ? m.url : ''; };
@@ -82,7 +87,7 @@ export async function openWrite(root, store, id) {
     addWay: (rid) => addWay(rowOf(rid)), dropPick: (rid) => dropPick(rowOf(rid)),
     join: (rid) => { const r = rowOf(rid); if (act(() => E.join(r.scene, { scene: r.lane.scene, i: r.lane.i }, mark()))) { S.mark = S.room = null; draw('end'); } },
     endHere: (rid) => { const r = rowOf(rid); if (act(() => E.end(r.scene, T.endName, mark()))) draw('keep'); },
-    morePick: (rid) => addChoice(endOf(rowOf(rid).scene)),
+    morePick: (rid) => addChoice(endOf(rowOf(rid).scene)), toEnd: () => toEnd(),
     edBind: (el) => bindField(el, () => endEdit(true)),
   });
 
@@ -225,10 +230,11 @@ export async function openWrite(root, store, id) {
   window.addEventListener('pagehide', onGone);
 
   // Одна правка: удалась – сохраняем, нет – говорим словами. → ответ edit.js или null
-  function act(fn) {
-    const r = fn();
+  // hint – что именно убрали и куда поставили: отметка остаётся между теми же сообщениями
+  function act(fn, hint = null) {
+    const was = E.story, r = fn();
     if (!r || !r.ok) { toast(whyNot(r && r.code)); return null; }
-    if (r.changed !== false) { hideToast(); if (past) past.push(E.text); save(); }
+    if (r.changed !== false) { if (S.mark) S.mark = carryMark(was, E.story, S.picks, S.mark, hint ? hint(r) : {}); hideToast(); if (past) past.push(E.text); save(); }
     return r;
   }
 
@@ -240,6 +246,7 @@ export async function openWrite(root, store, id) {
   let bgWait = 0;
   function paintBg() {
     bgWait = 0;
+    paintEnd();
     if (closed || !feed) return;
     let name = '';
     if (feed.rows.some((r) => r.bg)) { const y = feedEl.getBoundingClientRect().bottom - 20; for (let j = feed.rows.length - 1; j >= 0; j--) { const el = view.el(feed.rows[j].id); if (el && (el.getBoundingClientRect().top < y || !j)) { name = feed.rows[j].bg; break; } } }
@@ -248,11 +255,23 @@ export async function openWrite(root, store, id) {
     bgEl.dataset.u = url;
     bgEl.style.backgroundImage = url ? `linear-gradient(rgba(11,18,27,.4), rgba(11,18,27,.4)), url("${url}")` : '';
   }
+  // «Писать в конце» над полем – когда саму отметку на экране не видно: у неё такая же кнопка
+  function paintEnd() {
+    const m = !closed && feed && S.mark && !S.sel && !S.move && !S.panel ? view.el('mark') : null, f = feedEl.getBoundingClientRect(), r = m && m.getBoundingClientRect(), hide = !m || (r.bottom > f.top + 30 && r.top < f.bottom - 30);
+    if (endB.classList.contains('o-hide') === hide) return;
+    const low = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 4; // лента в конце – там и остаётся
+    endB.classList.toggle('o-hide', hide);
+    feedEl.classList.toggle('endb', !hide); // место внизу: последнее сообщение не под кнопкой
+    if (low) feedEl.scrollTop = feedEl.scrollHeight;
+    measure();
+  }
+  function toEnd() { S.mark = S.room = null; draw('end'); draftSoon(); }
   const ro = new ResizeObserver(() => {
     if (feedEl.clientHeight === seenH) return;
     feedEl.scrollTop = feedEl.scrollHeight - feedEl.clientHeight - gap;
     seenH = feedEl.clientHeight;
     keepSight();
+    paintEnd();
   });
   ro.observe(feedEl);
   function showEl(el, pad = 10) {
@@ -263,12 +282,15 @@ export async function openWrite(root, store, id) {
     measure();
   }
   // то, с чем сейчас работают, всегда видно над клавиатурой
-  function keepSight() { if (S.edit) showEl(view.el(S.edit)); else if (S.mark && kb()) showMark(); }
+  let said = ''; // только что написанное: клавиатура открылась или поле стало ниже – оно остаётся на экране, пока ленту не тронули
+  for (const e of ['touchmove', 'wheel']) feedEl.addEventListener(e, () => { said = ''; }, { passive: true });
+  function keepSight() { if (S.edit) showEl(view.el(S.edit)); else if (kb()) { if (S.mark && view.el('mark')) showMark(); else if (said) showEl(view.el(said), 6); } }
   // место для нового – не у самого края: видно и что до него, и что после
   const showMark = () => showEl(view.el('mark'), Math.round(feedEl.clientHeight * 0.32));
 
   // how: 'end' – в конец, 'keep' – не двигать, иначе ключ строки: показать её; top – ставить её у верха
   function draw(how = 'keep', top = false) {
+    said = '';
     const f0 = feedEl.getBoundingClientRect();
     const held = how === 'keep' ? [...box.children].filter((x) => { const r = x.getBoundingClientRect(); return r.bottom > f0.top && r.top < f0.bottom; }).map((el) => ({ el, y: el.getBoundingClientRect().top })) : [];
     feed = buildFeed(E.story, S.picks);
@@ -354,21 +376,24 @@ export async function openWrite(root, store, id) {
         inp.style.setProperty('--hc', S.author ? '#9fb0c1' : colorOf(E.story, S.who));
         inp.classList.toggle('me', !S.author && S.who === E.story.me);
         inp.classList.toggle('au', S.author);
-        msg.placeholder = S.author ? T.authorWrites : T.writes(S.who);
-        msg.setAttribute('aria-label', S.author ? T.authorWrites : `${T.message}. ${T.writes(S.who)}`);
+        // личка: видно, кто кому пишет
+        inp.classList.toggle('priv', !!r && !S.author);
+        msg.placeholder = S.author ? T.authorWrites : r ? T.writesTo(S.who, S.who === r ? E.story.me : r) : T.writes(S.who);
+        msg.setAttribute('aria-label', S.author ? T.authorWrites : `${T.message}. ${r ? T.privateOf(E.story.me, r) + '. ' : ''}${T.writes(S.who)}`);
       }
       sendB.disabled = !clean(msg.value);
       return;
     }
     const b = (icon, label, fn, cls = '', long = '') => h('button', { type: 'button', class: cls, 'aria-label': long || null, onclick: fn }, ic(icon), label);
+    const two = (words) => h('span', { class: 'two' }, words); // в две строки
     if (mode === 'move') { acts.replaceChildren(h('div', { class: 'o-acts' }, b('x', T.noMove, () => { S.move = null; draw(); }))); return; }
     const r = rowOf(S.sel), said = r.t === 'item' ? innerNode(r.node) : null, isAuthor = !!said && said.t === 'author', msgRow = r.t === 'item' && (r.look === 'msg' || isAuthor);
     const edit = ins.editOf(r), st = E.story, inHere = st.charOrder.filter((n) => n === r.who || n === st.me || (r.room ? n === r.room : !st.characters[n].outside));
     const line = msgRow || edit ? h('div', { class: 'o-who', role: 'group', 'aria-label': msgRow ? T.who : null }, edit ? h('button', { type: 'button', class: 'o-chip act', onclick: () => { stopSound(); edit(); } }, ic('edit', 19), T.change) : null, isAuthor || (msgRow && said.kind === 'text') ? authorChip(isAuthor, () => { if (!isAuthor) speak(''); }) : null, msgRow ? chips(isAuthor ? null : r.who, (n) => (isAuthor ? speak(n) : setAuthor(n)), inHere) : null) : null;
     acts.replaceChildren(...(line ? [line] : []), h('div', { class: 'o-acts' },
       b('trash', T.del, () => remove(), 'del'),
-      r.t === 'opt' ? null : b('up1', T.above, () => putMark(-1), '', T.aboveL), r.t === 'end' ? null : b('dn1', T.below, () => putMark(0), '', T.belowL),
-      r.t === 'item' && !r.fixed ? b('move', T.move, () => { const rid = S.sel; endEdit(); S.move = rid; draw(rid); showEl(view.el(rid), Math.round(feedEl.clientHeight * 0.4)); }) : null, b('ok', T.done, () => endEdit(true), 'ok')));
+      r.t === 'item' && !r.fixed ? b('move', T.move, () => { const rid = S.sel; endEdit(); S.move = rid; draw(rid); showEl(view.el(rid), Math.round(feedEl.clientHeight * 0.4)); }) : null,
+      r.t === 'opt' ? null : b('up1', two(T.above), () => putMark(-1), '', T.above), r.t === 'end' ? null : b('dn1', two(T.below), () => putMark(0), '', T.below), b('ok', T.done, () => endEdit(true), 'ok')));
     if (line) showChip(line);
   }
   function setWho(n) { S.who = n; S.author = false; drawFoot(); draftSoon(); }
@@ -431,6 +456,7 @@ export async function openWrite(root, store, id) {
     if (how) return r;
     // метку рисуем не всегда (конец пути – сразу над «Что дальше?»): тогда показываем само новое сообщение
     if (!S.mark) showNew(); else if (!view.el('mark')) showEl(view.el(key), 6);
+    said = key;
     return r;
   }
   // путь не последний на экране – новое может быть не в самом низу ленты
@@ -443,6 +469,7 @@ export async function openWrite(root, store, id) {
     if (S.author && was !== null) { S.room = was; drawFoot(); } // чат, который выбрали сами, ждёт следующего сообщения
     msg.value = '';
     grow(msg, 112);
+    keepSight(); // длинные слова: поле было выше, лента – ниже
     sendB.disabled = true;
     putDraft();
   }
@@ -507,7 +534,7 @@ export async function openWrite(root, store, id) {
     if (r.t === 'pick') { dropPick(r); return; }
     S.edit = S.sel = null;
     const backs = () => (E.text.match(/^\s*\[вернули /gim) || []).length, had = r.node && r.node.t === 'removed' ? backs() : 0;
-    if (!act(() => E.remove(r, mark()))) { draw(); return; }
+    if (!act(() => E.remove(r, mark()), () => ({ gone: r.t === 'item' ? r : null }))) { draw(); return; }
     back2msg = false;
     draw('keep');
     stopSound();
@@ -515,18 +542,20 @@ export async function openWrite(root, store, id) {
   }
   function undo() {
     settle();
-    const r = E.undo();
+    const was = E.story, r = E.undo();
     if (!r) return;
     hideToast();
     save();
     const b = r.op && r.op.back;
     S.room = null;
-    S.mark = b && E.story.scenes[b.scene] ? b : null;
+    // отметку после той правки поставили сами – держится она, иначе – та, что была до правки
+    if (S.mark && S.mark.hand && E.story.scenes[S.mark.scene]) S.mark = Object.assign(carryMark(was, E.story, S.picks, S.mark), { hand: true });
+    else S.mark = b && E.story.scenes[b.scene] ? b : null;
     draw('keep');
     keepSight();
   }
-  function redo() { settle(); if (E.redo()) { hideToast(); save(); draw('keep'); } }
-  // «Выше», «Ниже»: метка встаёт рядом, клавиатура открыта
+  function redo() { settle(); const was = E.story; if (E.redo()) { if (S.mark) S.mark = carryMark(was, E.story, S.picks, S.mark); hideToast(); save(); draw('keep'); } }
+  // «Вписать выше», «Вписать ниже»: метка встаёт рядом, клавиатура открыта
   function putMark(d) {
     const r = rowOf(S.sel);
     let m = { scene: r.scene, after: r.i + d };
@@ -535,7 +564,7 @@ export async function openWrite(root, store, id) {
     comp.classList.remove('o-hide');
     focus(msg);
     S.sel = S.edit = null; back2msg = false;
-    S.mark = m; S.room = null;
+    S.mark = m && Object.assign(m, { hand: true }); S.room = null;
     draw('keep');
     if (S.mark) showMark(); else draw('end');
   }
@@ -543,7 +572,7 @@ export async function openWrite(root, store, id) {
     const r = rowOf(S.move);
     S.move = null;
     const hid = () => feed.rows.filter((x) => x.out && x.room === '' && x.look === 'msg').length, had = hid();
-    const d = act(() => E.move(r, to, mark()));
+    const d = act(() => E.move(r, to, mark()), (x) => ({ gone: r, put: x.at }));
     if (!d) { draw(); return; }
     draw(`i:${d.at.scene}:${d.at.i}`);
     toast(hid() > had ? T.outBelow : T.moved, { label: T.giveBack, act: undo });
@@ -582,21 +611,26 @@ export async function openWrite(root, store, id) {
     settle(); draw('keep');
     const r = rowOf('p:' + scene), node = innerNode(E.story.scenes[scene].items[r.i]), o = node.options[n], fresh = r.options[n].fresh;
     const own = o.msgs && o.msgs.length ? o.msgs[0].text : '', more = o.msgs ? o.msgs.length - 1 : 0, hero = E.story.me;
-    const w = field(T.optWords, { value: typed ? typed.label : fresh ? '' : o.label + (o.desc ? ` (${o.desc})` : ''), enterkeyhint: 'done', maxlength: '120' });
+    const w = field(T.optWords, { value: typed ? typed.label : fresh ? '' : o.label + (o.desc ? ` (${o.desc})` : ''), enterkeyhint: both && !n ? 'next' : 'done', maxlength: '120' }), first = both && !n; // первая из двух: дальше сразу вторая
     const s2 = field(T.optSays(hero), { value: typed ? typed.says : own, placeholder: T.optSame, rows: '1', enterkeyhint: 'done', maxlength: '4000' }, 'textarea');
     // поле одно: что уйдёт в чат – тихой строкой, второе поле открывают, когда нужны другие слова
     let two = !!typed && (typed.open || clean(typed.says) !== own);
     const quiet = h('div', { class: 'o-says' }, h('p', { class: 'o-note' }, own ? T.optGoes(own, more) : o.msgs && !o.msgs.length && !fresh ? T.optNone : T.optSameAs(hero)),
       h('button', { type: 'button', class: 'o-lk', onclick: () => { two = true; paintTwo(); keep(); focus(s2.input); tall(); } }, own ? T.change : T.optOther));
-    const paintTwo = () => { s2.el.classList.toggle('o-hide', !two); quiet.classList.toggle('o-hide', two); };
+    const okB = btn(first ? T.next : T.done, 'pri', () => done()); // сразу под полем: клавиатура её не закрывает
+    const warn = h('p', { class: 'o-warnline sayit o-hide', role: 'status' }); // первая кнопка без слов: дальше не пускаем
+    w.input.addEventListener('input', () => warn.classList.add('o-hide'));
+    const paintTwo = () => { s2.el.classList.toggle('o-hide', !two); quiet.classList.toggle('o-hide', two); if (okB.parentNode) (two ? s2.el : warn).after(okB); };
     const tall = () => { s2.input.style.height = 'auto'; s2.input.style.height = s2.input.scrollHeight + 2 + 'px'; };
     const keep = () => { if (S.opt) { Object.assign(S.opt, { label: w.input.value, says: s2.input.value, open: two, typed: true }); draftSoon(); } };
-    paintTwo();
     let drop = false;
     // «Готово» и Enter; следующая шторка открывается в тот же миг нажатия – клавиатура айфона остаётся
-    const done = () => { const next = both && !n && !!clean(w.input.value); s.close(); if (next && alive(me)) optSheet(scene, 1, null, true); };
+    const done = () => {
+      if (first && !clean(w.input.value)) { warn.textContent = T.optEmpty; warn.classList.remove('o-hide'); focus(w.input); w.el.scrollIntoView({ block: 'nearest' }); return; }
+      s.close(); if (first && alive(me)) optSheet(scene, 1, null, true);
+    };
     const tr = r.call ? null : trustPart(scene, r, n);
-    const s = sheet(both ? T.optTitleOf(n + 1, 2) : T.optTitle(n + 1), [w.el, quiet, s2.el, ...(tr ? tr.els : []), btn(T.done, 'pri', done), btn(T.optDrop, 'txt rd', () => { drop = true; s.close(); dropWay(scene, n); })], {
+    const s = sheet(both ? T.optTitleOf(n + 1, 2) : T.optTitle(n + 1), [w.el, warn, okB, quiet, s2.el, ...(tr ? tr.els : []), btn(T.optDrop, 'txt rd', () => { drop = true; s.close(); dropWay(scene, n); })], {
       onClose: () => {
         S.opt = null; draftSoon();
         if (drop) return;
@@ -606,10 +640,13 @@ export async function openWrite(root, store, id) {
         draw('keep');
       },
     });
+    paintTwo();
     S.opt = { scene, n, was: o.label, label: w.input.value, says: s2.input.value, open: two, typed: !!typed };
     for (const x of [w.input, s2.input]) x.addEventListener('input', keep);
     for (const x of [w.input, s2.input]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); if (x === w.input && two && !clean(s2.input.value)) focus(s2.input); else done(); } });
     s2.input.addEventListener('input', tall);
+    // два поля на маленьком экране: клавиатура встала – кнопка под вторым полем видна
+    s2.input.addEventListener('focus', () => setTimeout(() => { if (s.open) okB.scrollIntoView({ block: 'nearest' }); }, 320));
     if (two) tall();
     if (fresh) focus(w.input);
   }
@@ -683,6 +720,7 @@ export async function openWrite(root, store, id) {
   }
   function drawPanel() {
     panel.classList.toggle('o-hide', !S.panel);
+    paintEnd();
     plusB.replaceChildren(ic(S.panel ? 'x' : 'plus', 26));
     plusB.setAttribute('aria-label', S.panel ? T.close : T.add);
     if (!S.panel) { panel.replaceChildren(); return; }
@@ -919,7 +957,7 @@ export async function openWrite(root, store, id) {
   onLeave(() => {
     stopSound();
     setTimeout(() => shelf.close(), 0);
-    if (!closed) { commit(); clearTimeout(draftTimer); store.draft.set(id, draftNow()).catch(() => {}); }
+    if (!closed) { commit(); if (S.mark) stays.set(id, { mark: S.mark, story: E.story }); clearTimeout(draftTimer); store.draft.set(id, draftNow()).catch(() => {}); }
     closed = true;
     clearInterval(tick); clearTimeout(busyTimer); clearTimeout(draftTimer);
     ro.disconnect();
@@ -932,8 +970,9 @@ export async function openWrite(root, store, id) {
 
   // ---------- Первый показ ----------
   if (typeof left.text === 'string') msg.value = left.text.slice(0, 4000);
-  if (left.mark && typeof left.mark === 'object' && !jump) S.mark = left.mark;
+  // открыли заново – пишем в конце; отметка возвращается, только если историю не закрывали
   if (jump && jump.scene) { feed = buildFeed(E.story, S.picks); S.mark = endOf(jump.scene); }
+  else if (stay) S.mark = Object.assign(carryMark(stay.story, E.story, S.picks, stay.mark), { hand: !!stay.mark.hand });
   draw('end');
   if (wait) save(); else if (!turn) tidy();
   // в другом окне остались слова, которые в базу не легли, – спрашиваем, а не стираем

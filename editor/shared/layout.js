@@ -189,7 +189,7 @@ export function layoutEpisode(model, story, maxCols = 6) {
   // 5. сцены вне линии – строкой «Отдельно»
   if (model.loose.length) {
     y0 = Math.max(y0, maxY + 24);
-    labels.push({ x: L.PAD, y: y0 + 4, text: 'Отдельно – до этих сцен линия не доходит' });
+    labels.push({ x: L.PAD, y: y0 + 4, text: 'Отдельно – до этих глав линия не доходит' });
     let col = 0, yy = y0 + 20;
     for (const key of model.loose) {
       if (col >= maxCols) { col = 0; yy += L.CH + 24; }

@@ -6,6 +6,7 @@
 import { h } from './dom.js';
 import { s } from './svg.js';
 import { CT } from './card-texts.js';
+import { chapterAt, chapterFull, titleOf } from './shared/chapterwords.js';
 import { TT } from './tree-texts.js';
 import { colorOf } from './scene.js';
 import { whyNot } from '../js/narrative/rules.js';
@@ -14,6 +15,7 @@ import { pastOf } from './shared/chatview.js';
 import { TRUST, FEAR, autoWords } from './shared/locks.js';
 import { picBox, wideCard } from './shared/cardsize.js';
 import { FOLD_MIN, FOLD_SHOW } from './shared/layout-tree.js';
+import { exitsOf } from './shared/mapmodel.js';
 
 export const ratios = new Map(); // файл → ширина к высоте: узнали, когда картинка загрузилась
 export const isScene = (n) => n.id.startsWith('s:');
@@ -25,8 +27,10 @@ export const ICON = {
   group: 'M5.6,7.6 a2.3,2.3 0 1,0 -.1,0 Z M10.9,7.6 a1.9,1.9 0 1,0 -.1,0 Z M1.4,13.2 c0,-3 1.6,-4.3 4.1,-4.3 s4.1,1.3 4.1,4.3 M10.4,9.1 c2.4,-.2 4.1,1 4.1,4.1',
   one: 'M8,7.8 a2.7,2.7 0 1,0 -.1,0 Z M3,13.6 c0,-3.2 2,-4.6 5,-4.6 s5,1.4 5,4.6',
   bin: 'M3,4.6 H13 M6.2,4.6 V3 H9.8 V4.6 M4.4,4.6 L5.2,13.2 H10.8 L11.6,4.6 M6.9,7 V11 M9.1,7 V11',
+  left: 'M10,3.4 L5.4,8 L10,12.6',
   dots: 'M3.4,8 h.01 M8,8 h.01 M12.6,8 h.01', grip: 'M6,4 h.01 M10,4 h.01 M6,8 h.01 M10,8 h.01 M6,12 h.01 M10,12 h.01',
   ok: 'M3.2,8.6 L6.6,12 L13,4.6', no: 'M4,4 L12,12 M12,4 L4,12', plus: 'M8,3.4 V12.6 M3.4,8 H12.6', memo: 'M4,2.6 H12 V13.6 L8,10.8 L4,13.6 Z',
+  words: 'M3,4 H13 M3,7 H13 M3,10 H13 M3,13 H9',
   cross: 'M8,3 V13.4 M4.8,6.2 H11.2', flag: 'M4,14 V2.6 H12.6 L10.4,5.6 L12.6,8.6 H4', dot: 'M8,8 h.01',
   lock: 'M3.8,7.4 H12.2 V13.6 H3.8 Z M5.6,7.4 V5 a2.4,2.4 0 0,1 4.8,0 V7.4 M8,10 V11.2', unlock: 'M3.8,7.4 H12.2 V13.6 H3.8 Z M5.6,7.4 V4.2 a2.4,2.4 0 0,1 4.6,-1 M8,10 V11.2',
   out: 'M9.4,3 H3.4 V13 H9.4 M7,8 H13.8 M11.2,5.2 L14,8 L11.2,10.8', back: 'M6.6,3 H12.6 V13 H6.6 M2,8 H9 M6.2,5.2 L9,8 L6.2,10.8',
@@ -42,6 +46,22 @@ export function btn(act, title, ic, cls, text) {
 const words = (tag, cls, a, text, ph) => h(tag, { className: 'c-txt ' + cls, 'data-a': a, 'data-ph': ph || null, text: text || '' });
 const avatar = (story, who, cls) => { const a = h('span', { className: cls || 'c-ava', 'aria-hidden': 'true', text: Array.from(String(who || '?'))[0] }); a.style.background = colorOf(story, who); return a; };
 export { avatar };
+// Кружок у сообщения рисует look.css (::before строки, отдельного элемента нет – их были бы сотни): буква на цвете героя,
+// пришла картинка – она. faces – герой → адрес картинки (tree.js)
+export const faceOn = (row, url) => { row.classList.add('pic'); row.style.setProperty('--face', `url("${String(url).replace(/["\\\n]/g, (x) => '%' + x.charCodeAt(0).toString(16).padStart(2, '0'))}")`); };
+export function msgFace(row, story, who, faces) {
+  const url = faces && faces.get(who);
+  row.classList.remove('pic'); row.dataset.l = bidiShow(Array.from(String(who || '?'))[0]); row.dataset.face = who;
+  row.style.setProperty('--tone', colorOf(story, who)); row.style.removeProperty('--face');
+  if (url) faceOn(row, url);
+  return row;
+}
+// Кружок героя с его картинкой: пока её нет – первая буква на цвете имени
+export function faceOf(story, who, media, cls) {
+  const a = avatar(story, who, cls), c = Object.prototype.hasOwnProperty.call(story.characters, who) ? story.characters[who] : null;
+  if (c && c.avatar && media) Promise.resolve(media(c.avatar)).then((url) => { if (!url) return; const i = document.createElement('img'); i.alt = ''; i.src = url; i.addEventListener('load', () => { a.textContent = ''; a.append(i); }); }, () => {});
+  return a;
+}
 
 // волна звука: столбики по имени – у разных звуков разные, у одного всегда одна и та же
 function wave(name) {
@@ -57,16 +77,17 @@ const plural3 = (n) => (n % 10 === 1 && n % 100 !== 11 ? 'строка' : n % 10
 // ---------- строки ----------
 const whoEl = (name, color, act) => h(act ? 'button' : 'span', { className: 'c-who ' + color, type: act ? 'button' : null, tabindex: act ? '-1' : null, 'data-act': act ? 'who' : null, title: act ? CT.who : null, text: name });
 
-export function rowEl(q, n, story) {
+export function rowEl(q, n, story, faces) {
   const r = q.r, i = q.item, a = `r:${i}:text`;
-  const row = h('div', { className: `c-row v-${q.view} i-${r.kind || r.icon || 'x'}`, 'data-row': String(i), tabindex: '-1', role: 'group' });
+  const row = h('div', { className: `c-row v-${q.view} i-${r.kind || r.icon || 'x'}` + (q.me ? ' me' : '') + (q.view === 'msg' && !r.deleted && ['photo', 'video', 'sticker'].includes(r.media) ? ' m-pic' : ''), 'data-row': String(i), 'data-tm': (r.media !== 'audio' && q.tm) || null, tabindex: '-1', role: 'group' });
   if (q.pre) row.append(h('div', { className: 'c-if', text: q.pre.replace(/:\s*$/, '') }));
   const put = (...kids) => { row.append(...kids.filter(Boolean)); return row; };
   switch (q.view) {
-    case 'msg': return put(...msg(q, n, story, a));
+    case 'msg': msgFace(row, story, r.me ? story.me || r.who : r.who, faces); return put(...msg(q, n, story, a));
     case 'time': return put(h('div', { className: 'c-mid' }, words('span', 'c-pill', `r:${i}:value`, r.text)));
     case 'center': return put(h('div', { className: 'c-mid' }, words('span', 'c-pill' + (r.trans ? ' trans' : ''), a, r.text)));
-    case 'author': return put(words('div', 'c-author', a, r.text, CT.phAuthor));
+    // место «Кто пишет» – то же, что у сообщения: нажал – тот же список (cardedit.js)
+    case 'author': return put(h('div', { className: 'c-say' }, whoEl(CT.authorRow, 'c-auth', true)), words('div', 'c-author', a, r.text, CT.phAuthor));
     case 'voice': return put(h('div', { className: 'c-voice' }, r.file ? soundBtn('file', r.file) : null, h('div', null, h('div', { className: 'c-vh' }, h('span', { text: CT.voice + ': ' }), words('span', 'c-vl', `r:${i}:label`, r.label, CT.phLabel)), words('div', 'c-vt', a, r.text, CT.phVoice))));
     case 'dead': return put(h('div', { className: 'c-dead' }, icon('cross'), h('span', { text: r.text })));
     case 'group': return put(h('div', { className: 'c-mid' }, h('span', { className: 'c-gr ' + (r.out ? 'out' : 'in') }, icon(r.out ? 'out' : 'back'),
@@ -90,19 +111,19 @@ function measure(text, r) {
 const stepper = (val) => h('span', { className: 'c-step' }, h('button', { className: 'c-pm', type: 'button', tabindex: '-1', 'data-act': 'minus', title: CT.less, 'aria-label': CT.less, text: '−' }), h('b', { text: val }), h('button', { className: 'c-pm', type: 'button', tabindex: '-1', 'data-act': 'plus', title: CT.bigger, 'aria-label': CT.bigger, text: '+' }));
 
 // «Имя: » одним куском – двоеточие не уезжает на новую строку от имени
-const by = (who, sub) => { const c = h('span', { className: 'c-colon', text: ': ' }); return sub ? [who, sub, c] : h('span', { className: 'c-by' }, who, c); };
+const by = (who, sub) => { const c = h('span', { className: 'c-colon', text: ': ' }); return h('span', { className: 'c-by' }, who, sub, c); };
 function msg(q, n, story, a) {
   const r = q.r, who = whoEl(q.who, q.color, true), out = [];
   const subs = [r.forwarded ? CT.fwd(r.forwarded) : '', r.replyTo ? CT.reply(r.replyTo) : '', r.edited ? CT.edited : '', typeof r.vanish === 'number' ? CT.vanish(r.vanish) : ''].filter(Boolean);
   const sub = subs.length ? h('span', { className: 'c-sub', text: ' · ' + subs.join(' · ') }) : null;
-  if (r.deleted) return [h('div', { className: 'c-say' }, who, sub, h('span', { className: 'c-colon', text: ': ' }), h('span', { className: 'c-quiet', text: CT.deleted }))];
+  if (r.deleted) return [h('div', { className: 'c-say' }, by(who, sub), h('span', { className: 'c-quiet', text: CT.deleted }))];
   if (['photo', 'video', 'sticker'].includes(r.media)) {
     out.push(h('div', { className: 'c-say' }, who, sub), pic(r, n));
     out.push(words('div', 'c-cap', a, r.text, CT.phCap));
     return out;
   }
   if (r.media === 'audio') {
-    out.push(h('div', { className: 'c-say' }, who, sub), h('div', { className: 'c-sound msg' }, soundBtn('file', r.file), wave(r.file), h('button', { className: 'c-pick', type: 'button', tabindex: '-1', 'data-act': 'form', title: CT.replace }, h('span', { className: 'c-kind', text: CT.voiceMsg }), h('span', { className: 'c-sname', text: String(r.file || '').replace(/\.[^.]+$/, '').replace(/_/g, ' ') }))));
+    out.push(h('div', { className: 'c-say' }, who, sub), h('div', { className: 'c-sound msg', 'data-tm': q.tm || null }, soundBtn('file', r.file), wave(r.file), h('button', { className: 'c-pick', type: 'button', tabindex: '-1', 'data-act': 'form', title: CT.replace }, h('span', { className: 'c-kind', text: CT.voiceMsg }), h('span', { className: 'c-sname', text: String(r.file || '').replace(/\.[^.]+$/, '').replace(/_/g, ' ') }))));
     out.push(words('div', 'c-cap', a, r.text, CT.phCap));
     return out;
   }
@@ -134,13 +155,13 @@ export function fitCard(el, w) {
 // ---------- карточки ----------
 // c: { story, edit – можно править }
 export function cardEl(n, c) {
-  const v = n.view, scene = isScene(n), name = n.kind === 'vote' ? TT.voteShort : scene ? String((c.story.scenes[n.key] || {}).name || n.key).replace(/_/g, ' ') : '';
+  const v = n.view, scene = isScene(n), name = n.kind === 'vote' ? TT.voteShort : scene ? chapterFull(c.story, n.key) : '';
   const label = scene ? (n.kind === 'vote' ? TT.vote : TT.scene(name)) : n.n ? TT.option(n.n, String(n.tip || '').split('\n')[0]) : v.text || v.title || '';
   const el = h('div', { className: (scene ? 'card' : 'ocard') + ' k-' + n.kind + (n.folded ? ' folded' : '') + (wideCard(n.w) ? ' wide' : '') + (c.edit ? ' can-edit' : '') + (v.open === true ? ' is-open' : ''), 'data-id': n.id, 'data-key': scene ? n.key : null,
     'data-scene': scene ? null : n.scene, tabindex: '0', role: 'group', 'aria-label': label });
   const box = h('div', { className: 'c-box' });
   el.append(box);
-  if (v.t === 'scene') sceneCard(box, n, v, c, name);
+  if (v.t === 'scene') sceneCard(box, n, v, c);
   else if (v.t === 'vote') voteCard(box, n, v, c);
   else if (v.t === 'option') optionCard(box, n, v.o, c);
   else if (v.t === 'fold') box.append(v.o.cond ? '' : h('span', { className: 'num-o', text: String(n.n) }), v.o.lock ? icon('lock', 'c-lki') : '', h('div', { className: 'c-flab', text: v.o.label }), v.note ? h('div', { className: v.bad ? 'c-fnote bad' : 'c-fnote', text: v.note }) : '');
@@ -151,9 +172,15 @@ export function cardEl(n, c) {
   return el;
 }
 
-function sceneCard(box, n, v, c, name) {
+// Шапка: номер пути (если карточка на пути), «Глава 2», название или тихое «+ название»
+function chapterHead(c, key) {
+  const ch = chapterAt(c.story, key) || { n: 0, path: 0, title: '' };
+  return [ch.path ? h('span', { className: 'c-way', title: CT.wayTip(ch.path), text: String(ch.path) }) : null, h('span', { className: 'c-num', text: `Глава ${ch.n}` }), words('span', 'c-name', 't', titleOf(c.story, key), c.edit ? CT.addTitle : '')];
+}
+export const hasPick = (story, key) => !!exitsOf(story, key).choice; // у главы уже есть выбор
+function sceneCard(box, n, v, c) {
   const sc = v.sc, all = sc.rows || [], long = all.length > FOLD_MIN, list = long && v.folded ? all.slice(0, FOLD_SHOW) : all;
-  box.append(h('div', { className: 'c-head' }, words('span', 'c-name', 't', name), h('span', { className: 'c-badges' }), h('span', { className: 'c-meta', text: sc.meta || '' }), btn('card-menu', CT.more, 'dots', 'c-ib c-more')));
+  box.append(h('div', { className: 'c-head' }, chapterHead(c, n.key), h('span', { className: 'c-badges' }), h('span', { className: 'c-meta', text: sc.meta || '' }), btn('card-menu', CT.more, 'dots', 'c-ib c-more')));
   rowsInto(box, list, n, c);
   if (!all.length) box.append(h('div', { className: 'c-row c-none', text: CT.empty }));
   if (sc.more) box.append(h('div', { className: 'c-row c-none', text: sc.more }));
@@ -161,7 +188,7 @@ function sceneCard(box, n, v, c, name) {
     const more = all.length - FOLD_SHOW;
     box.append(h('button', { className: 'c-fold', type: 'button', 'data-fold': '1', tabindex: '-1', text: v.folded ? `ещё ${more} ${plural3(more)} – развернуть` : 'свернуть' }));
   }
-  if (c.edit) box.append(addBar(n.w, sectionsOf(c, sc.gone), 'end'));
+  if (c.edit) box.append(addBar(n.w, Object.assign(sectionsOf(c, sc.gone), { pick: !hasPick(c.story, n.key) }), 'end')); // выбор уже есть – рядом «+ вариант»
 }
 const sectionsOf = (c, gone) => ({ group: !!c.story.isGroup, any: !!c.anyRoom, gone: gone || null, me: c.story.me || 'Ира' });
 // «Аня вне чата»: всё, что внутри, зритель видит, пока её не вернули, – только лички
@@ -189,7 +216,7 @@ function rowsInto(box, list, n, c) {
       host = sec;
       (out || box).append(sec);
     }
-    host.append(rowEl(q, n, c.story));
+    host.append(rowEl(q, n, c.story, c.faces));
   }
 }
 
@@ -199,7 +226,7 @@ export function addBar(w, secs, where) {
   const b = (act, t, cls) => h('button', { className: 'c-ab ' + (cls || ''), type: 'button', tabindex: where === 'end' ? '-1' : '0', 'data-act': 'add-' + act, 'data-t': t, text: T[t] });
   return h('div', { className: 'c-add', 'data-where': where, role: 'group', 'aria-label': CT.addTo },
     g ? h('div', { className: 'c-ah' }, icon('out'), h('span', { text: all ? CT.goneHint(secs.me) : CT.goneHintSome(secs.me) })) : null,
-    all ? null : b('room', chats ? 'room' : 'msg'), chats ? b('priv', 'priv', 'prv') : null, all && g.shut ? null : b('pic', 'pic'), b('sound', 'sound'), b('more', 'more'));
+    all ? null : b('room', chats ? 'room' : 'msg'), chats ? b('priv', 'priv', 'prv') : null, all && g.shut ? null : b('pic', 'pic'), b('sound', 'sound'), secs.pick ? b('choice', 'choice') : null, b('more', 'more'));
 }
 
 function voteCard(box, n, v, c) {
@@ -209,21 +236,24 @@ function voteCard(box, n, v, c) {
   rowsInto(box, rows.filter((q) => q !== ask).map((q) => Object.assign({}, q, { sec: null })), n, c);
 }
 
+const goes = (first) => (first ? h('span', { className: 'c-goes', text: CT.sayIs + ': ' }) : null);
 function optionCard(box, n, o, c) {
   const at = o.raw && Number.isInteger(o.item) ? `o:${o.item}:${o.opt}` : '', l = at && !o.vote ? o.lock : null, me = c.story.me || 'Ира';
   if (!o.cond) box.append(h('span', { className: 'num-o', title: at && c.edit && !o.vote ? TT.orderTip : null, text: String(n.n) }));
   const body = h('div', { className: 'c-ob' });
   box.append(body);
+  if (at && c.edit && !o.vote) body.append(h('div', { className: 'c-ol', text: CT.btnText }));
   body.append(h('div', { className: 'c-oh' }, l ? icon('lock', 'c-lki') : null, at ? words('span', 'c-lab', at + ':label', o.raw.label || o.raw.text) : h('span', { className: 'c-lab', text: o.label }),
     !l && at && !o.vote && c.free ? btn('lock-on', CT.lockOn, 'unlock', 'c-ib c-lockb') : null, at ? btn('card-menu', CT.more, 'dots', 'c-ib c-more') : null));
   if (at) body.append(words('div', 'c-desc', at + ':desc', o.raw.desc, CT.phDesc)); else if (o.desc) body.append(h('div', { className: 'c-desc', text: o.desc }));
   if (at) {
-    const m = o.raw.msgs, who = () => whoEl(me, 'h-me', false);
-    if (Array.isArray(m) && !m.length) body.append(h('div', { className: 'c-say' }, h('span', { className: 'c-quiet', text: CT.silent(me) })));
-    else if (Array.isArray(m)) m.forEach((x, k) => body.append(h('div', { className: 'c-say' }, who(), h('span', { text: ': ' }), x.kind === 'text' ? words('span', '', `${at}:say:${k}`, x.text) : h('span', { className: 'c-quiet', text: CT.photo.toLowerCase() }))));
-    else if (o.say && o.say.text !== o.label) body.append(h('div', { className: 'c-say' }, who(), h('span', { text: ': ' }), words('span', '', at + ':say:0', o.say.text)));
-    else body.append(h('div', { className: 'c-say same' }, who(), h('span', { text: ': ' }), words('span', 'c-quiet', at + ':say:0', '', CT.same)));
-    for (const x of body.querySelectorAll('.h-me')) x.style.color = colorOf(c.story, me);
+    // Одно поле – слова на кнопке. Что уйдёт в чат, сказано под ним; другие слова – по ссылке (техзадание 23, пункт 2)
+    const m = o.raw.msgs, can = c.edit && !o.vote;
+    const other = (text, link) => { const t = h('div', { className: 'c-say same' }, h('span', { className: 'c-quiet', text })); if (can) t.append(' ', h('button', { className: 'c-other', type: 'button', tabindex: '-1', 'data-act': 'say-own', text: link }), words('span', 'c-own', at + ':say:0', '', CT.phSay(me))); return t; };
+    if (Array.isArray(m) && !m.length) body.append(other(CT.silent(me), CT.saySome));
+    else if (Array.isArray(m)) m.forEach((x, k) => body.append(h('div', { className: 'c-say' }, goes(k === 0), x.kind === 'text' ? words('span', '', `${at}:say:${k}`, x.text) : h('span', { className: 'c-quiet', text: CT.photo.toLowerCase() }))));
+    else if (o.say && o.say.text !== o.label) body.append(h('div', { className: 'c-say' }, goes(true), words('span', '', at + ':say:0', o.say.text)));
+    else body.append(other(CT.same(me), CT.sayOwn));
   }
   const chips = [];
   for (const e of o.effects || []) chips.push(h('span', { className: 'c-chip ' + e.tone, 'data-ei': Number.isInteger(e.ei) ? String(e.ei) : null, 'data-src': e.src ? `${e.src.item}` : null, 'data-scene': e.src ? e.src.scene : null }, chipBody(e)));

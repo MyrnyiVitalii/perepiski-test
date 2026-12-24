@@ -3,7 +3,7 @@
 // за ним), ни память браузера, ни папка author/ не трогаются.
 const W = { closed: 'Пока закрыто', toHome: 'На главную', fail: 'Страница не загрузилась. Попробуй обновить её.' };
 // вид редактора; style.css уже в странице – по ней рисуется и «Пока закрыто». Порядок важен: дальше – сильнее
-const STYLES = ['./page.css', './tree.css', './card.css', './optcard.css', './media.css', './newstory.css', './ways.css'];
+const STYLES = ['./page.css', './tree.css', './card.css', './optcard.css', './media.css', './newstory.css', './ways.css', './look.css'];
 
 const add = (tag, props, to) => { const e = Object.assign(document.createElement(tag), props); to.append(e); return e; };
 const say = (text) => { const m = document.getElementById('main'); m.textContent = ''; add('p', { className: 'msg', textContent: text }, m); return m; };

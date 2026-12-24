@@ -2,7 +2,7 @@
 // полоса «добавить», короткая причина «почему нельзя». Одно за раз; Esc, щелчок мимо и прокрутка колесом – закрыть.
 // Всё – через textContent; картинки – адреса blob: от окна.
 import { h, clear } from './dom.js';
-import { icon, btn, avatar } from './cards.js';
+import { icon, btn, avatar, faceOf } from './cards.js';
 import { CT } from './card-texts.js';
 import { EFFECTS } from './shared/addkinds.js';
 import { w as our } from './shared/words.js';
@@ -121,14 +121,21 @@ function arrows(box, sel) {
 }
 const item = (label, on, kids, run, act) => { const b = h('button', { className: 'cp-b' + (on ? ' on' : ''), type: 'button', 'data-act': act || 'cp-pick', 'data-v': label, 'aria-selected': String(!!on), role: 'option', onClick: () => { closePop(); run(); } }, kids); return b; };
 
-// Герои: кружок и имя; extra – строка внизу; subs – { имя: пояснение }, off – { имя: почему его выбрать нельзя }
-export function pickHero(at, story, { title, list, cur, run, extra, subs = {}, off = {} }) {
+// Герои: кружок и имя; extra – строка внизу; subs – { имя: пояснение }, off – { имя: почему его выбрать нельзя };
+// author – { on, run }: первой строкой «Слова автора» – отдельный признак, а не имя: героя могут звать так же;
+// edit(имя) – «⋯» у имени: поменять самого героя (editor/heroedit.js); photo(файл) → адрес картинки
+export function pickHero(at, story, { title, list, cur, run, extra, subs = {}, off = {}, edit, photo, author }) {
   const box = h('div', { className: 'cp-l', role: 'listbox', 'aria-label': title }, title ? h('div', { className: 'cp-t', text: title }) : null,
+    author ? [item(CT.authorRow, author.on, [h('span', { className: 'cp-au', 'aria-hidden': 'true' }, icon('words')), h('span', { text: CT.authorRow })], author.run, 'cp-author'), h('div', { className: 'cp-line', role: 'separator' })] : null,
     list.map((n) => {
       const why = Object.prototype.hasOwnProperty.call(off, n) ? off[n] : '', sub = why || (Object.prototype.hasOwnProperty.call(subs, n) ? subs[n] : '');
-      const b = item(n, n === cur, [avatar(story, n), h('span', { text: n }), sub ? h('span', { className: 'cp-sub', text: sub }) : null], () => run(n));
+      const b = item(n, n === cur, [faceOf(story, n, photo), h('span', { text: n }), sub ? h('span', { className: 'cp-sub', text: sub }) : null], () => run(n));
       if (why) b.disabled = true;
-      return b;
+      if (!edit || !story.characters[n].declared) return b;
+      const more = btn('hero-edit', CT.heroEdit(n), 'dots', 'c-ib cp-more');
+      more.dataset.v = n;
+      more.addEventListener('click', () => edit(n));
+      return h('div', { className: 'cp-r' }, b, more);
     }));
   if (extra) box.append(extra);
   arrows(box, '.cp-b');
@@ -195,7 +202,7 @@ export function pickMedia(at, o) {
     h('div', { className: 'cp-row' }, o.none ? h('button', { className: 'cp-own', type: 'button', 'data-act': 'bg-none', text: o.none.label, onClick: () => { closePop(); o.none.run(); } }) : null, own(o)));
   grid.append(h('p', { className: 'cp-no', text: CT.loading }));
   arrows(box, '.cp-c, .cp-f');
-  const p = openPop(at, box, { label: o.title || CT.photo, side: o.side });
+  const p = openPop(at, box, { label: o.title || CT.photo, side: o.side, onClose: o.onClose });
   const io = new IntersectionObserver((l) => { for (const x of l) if (x.isIntersecting) { io.unobserve(x.target); load(x.target); } }, { root: grid, rootMargin: '120px' });
   const load = (c) => Promise.resolve(o.media(c.dataset.v)).then((url) => {
     if (!url || !c.isConnected) return;

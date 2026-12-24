@@ -39,14 +39,14 @@ const AUTHOR = [
   'author/backs.js', 'author/begins.js', 'author/check.js', 'author/copyfile.js', 'author/download.js', 'author/edit.js', 'author/feedview.js', 'author/file.js', 'author/heroops.js', 'author/holes.js', 'author/home.js', 'author/icons.js',
   'author/info.js', 'author/insert.js', 'author/keepicon.js', 'author/media.js', 'author/model.js', 'author/new.js', 'author/oldvoice.js', 'author/pathmap.js', 'author/paths.js', 'author/photo.js', 'author/player.js', 'author/read.js', 'author/readrun.js', 'author/record.js', 'author/rooms.js', 'author/send.js', 'author/shelf.js', 'author/soundlen.js', 'author/soundlist.js', 'author/store.js',
   'author/tabs.js', 'author/texts.js', 'author/trust.js', 'author/ui.js', 'author/wait.js', 'author/wav.js', 'author/write.js',
-  'editor/shared/bgflow.js', 'editor/shared/bidi.js', 'editor/shared/chapters.js', 'editor/shared/chatflow.js', 'editor/shared/chatview.js', 'editor/shared/condwords.js', 'editor/shared/diff.js', 'editor/shared/history.js', 'editor/shared/handplace.js', 'editor/shared/kinds.js', 'editor/shared/lines.js', 'editor/shared/mapmodel.js', 'editor/shared/markup.js',
+  'editor/shared/bgflow.js', 'editor/shared/bidi.js', 'editor/shared/chatflow.js', 'editor/shared/msgtime.js', 'editor/shared/chapterpaths.js', 'editor/shared/chapters.js', 'editor/shared/chapterwords.js', 'editor/shared/chatops.js', 'editor/shared/chatview.js', 'editor/shared/condwords.js', 'editor/shared/diff.js', 'editor/shared/history.js', 'editor/shared/handplace.js', 'editor/shared/kinds.js', 'editor/shared/lines.js', 'editor/shared/mapmodel.js', 'editor/shared/markup.js',
   'editor/shared/mediause.js', 'editor/shared/newstory.js', 'editor/shared/optionops.js', 'editor/shared/patch.js', 'editor/shared/pathops.js', 'editor/shared/peopleops.js', 'editor/shared/scales.js', 'editor/shared/tree-intents.js', 'editor/shared/treeops.js',
   'editor/shared/verify.js',
   // дерево на компьютере (editor/index.html#own/…): тот же выключатель
   'editor/index.html', 'editor/preview.html',
-  'editor/card.css', 'editor/media.css', 'editor/newstory.css', 'editor/optcard.css', 'editor/page.css', 'editor/style.css', 'editor/tree.css', 'editor/ways.css', 'editor/device.css',
-  'editor/api.js', 'editor/bgtrack.js', 'editor/card-texts.js', 'editor/cardedit.js', 'editor/cardmove.js', 'editor/cards.js', 'editor/check-worker.js', 'editor/device-words.js', 'editor/device.js',
-  'editor/dom.js', 'editor/edit.js', 'editor/form.js', 'editor/keep.js', 'editor/livechat.js', 'editor/main.js', 'editor/map.js', 'editor/media-texts.js', 'editor/mediascreen.js',
+  'editor/card.css', 'editor/look.css', 'editor/media.css', 'editor/newstory.css', 'editor/optcard.css', 'editor/page.css', 'editor/style.css', 'editor/tree.css', 'editor/ways.css', 'editor/device.css',
+  'editor/api.js', 'editor/bgtrack.js', 'editor/card-texts.js', 'editor/cardedit.js', 'editor/cardmove.js', 'editor/cards.js', 'editor/chatcard.js', 'editor/check-worker.js', 'editor/device-words.js', 'editor/keepdock.js', 'editor/device.js',
+  'editor/dom.js', 'editor/edit.js', 'editor/form.js', 'editor/heroedit.js', 'editor/keep.js', 'editor/livechat.js', 'editor/main.js', 'editor/map.js', 'editor/media-texts.js', 'editor/mediascreen.js',
   'editor/menu.js', 'editor/new-texts.js', 'editor/newstory.js', 'editor/opt-texts.js', 'editor/optcard.js', 'editor/outline.js', 'editor/owncheck.js', 'editor/page.js', 'editor/people.js',
   'editor/pop.js', 'editor/preview.js', 'editor/previewrun.js', 'editor/problems.js', 'editor/scene.js', 'editor/series.js', 'editor/session.js', 'editor/split.js', 'editor/start.js', 'editor/store-device.js',
   'editor/store-helper.js', 'editor/svg.js', 'editor/test-mode.js', 'editor/texts.js', 'editor/tree-acts.js', 'editor/tree-edit.js', 'editor/tree-texts.js', 'editor/tree.js', 'editor/treeio.js',
@@ -130,18 +130,25 @@ self.addEventListener('install', (e) => {
     const cache = await caches.open(CACHE);
     // Только то, что нужно: тексты кода – проверить свежесть, звуки/шрифты/иконки – только если их ещё нет в памяти.
     // По 6 файлов сразу; полоска загрузки в приложении показывает «N из M».
-    let done = 0, failed = null, had = false;
+    let done = 0, failed = null, had = false, twice = true;
     report('shell', 0, NEED.length);
     await pool(NEED, PARALLEL, async (u) => {
+      if (failed) return; // установка уже сорвалась: что скачалось – в памяти, остальное возьмёт следующая
       try {
         const url = new URL(u, self.registration.scope);
         const old = await cache.match(url.href, { ignoreVary: true });
         if (old) { had = true; return; } // код, который уже есть, меняет checkCode – весь разом
-        await limited(async (signal) => {
+        const load = () => limited(async (signal) => {
           const r = await fetch(url.href, { cache: 'no-cache', signal });
-          if (!r.ok) { if (!AUTHOR.includes(u)) failed = u; return; }
+          if (!r.ok) throw new Error('Ответ ' + r.status);
           await cache.put(url.href, r);
-        }, 300000);
+        }, 90000);
+        // один сбой не срывает установку: через полторы секунды – ещё раз. Не вышло и так – дальше без вторых попыток
+        try { await load(); } catch (err) {
+          if (!twice) throw err;
+          await new Promise((ok) => setTimeout(ok, 1500));
+          try { await load(); } catch (e) { twice = false; throw e; }
+        }
       } catch (err) {
         if (!AUTHOR.includes(u) && !(await cache.match(new URL(u, self.registration.scope).href, { ignoreVary: true }))) failed = u;
       } finally { report('shell', ++done, NEED.length); }

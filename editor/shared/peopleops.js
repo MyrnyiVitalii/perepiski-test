@@ -10,6 +10,7 @@ import { nameProblem, COLOR_NAMES, personLine } from './newstory.js';
 import { innerNode } from './kinds.js';
 import { chatFlow, chatAt } from './chatflow.js';
 import { autoLines, withNames, believers } from './scales.js';
+import { chapterNamed } from './chapterwords.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -186,7 +187,7 @@ export function peopleOps(H) {
       const rest = believers(st).filter((n) => n !== op.who), used = usesOfPerson(doc, st, op.who, rest.length ? auto : []);
       if (used.length) {
         const sc = [...new Set(used.map((u) => u.scene || 'шапка серии'))];
-        return refuse('used', `«${op.who}» есть в сценах: ${sc.slice(0, 5).join(', ')}${sc.length > 5 ? ` и ещё ${sc.length - 5}` : ''} – сначала уберите или передайте эти сообщения`, { scenes: sc });
+        return refuse('used', `«${op.who}» ещё есть здесь: ${sc.slice(0, 5).map((x) => chapterNamed(st, x)).join('; ')}${sc.length > 5 ? ` и ещё ${sc.length - 5}` : ''} – сначала уберите или передайте эти сообщения`, { scenes: sc });
       }
       const repl = new Map();
       every(rest, (i, t) => repl.set(i, t));

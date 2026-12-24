@@ -81,7 +81,11 @@
 .o-r.editing > .o-b { width: 78%; }
 .o-pill.sel .o-ed { width: 62vw; max-width: 320px; text-align: center; }
 .o-mark { display: flex; align-items: center; gap: 8px; color: var(--au); font-size: .9rem; margin: 8px 0 5px; min-height: 28px; }
-.o-mark::before, .o-mark::after { content: ''; flex: 1; height: 2px; background: var(--au); border-radius: 1px; }
+.o-mark::before { content: ''; flex: 1; height: 2px; background: var(--au); border-radius: 1px; }
+.own .o-mark button { min-height: 44px; padding: 0 2px 0 6px; color: var(--o-blue); font-weight: 600; flex: none; }
+.own .o-toend { position: absolute; right: 10px; bottom: calc(100% + 10px); z-index: 14; display: flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 16px 0 12px; border-radius: 22px; background: #2f3f50; color: #fff; font-weight: 600; font-size: .95rem; box-shadow: 0 4px 18px rgba(0, 0, 0, .5); }
+.o-toend svg { color: var(--o-blue); }
+.o-feed.endb .o-in0 { padding-bottom: 52px; }
 .own .o-slot { align-self: stretch; min-height: 44px; margin: 4px 0; border: 1.5px dashed var(--au-line); border-radius: 10px; color: var(--au); text-align: center; font-size: .95rem; background: rgba(34, 29, 64, .5); }
 .o-moving { opacity: .45; }
 .o-hintrow { align-self: center; color: var(--au); font-size: .95rem; padding: 10px 12px; text-align: center; max-width: 330px; overflow-wrap: anywhere; }
@@ -134,7 +138,8 @@
 .o-send { width: 44px; height: 44px; border-radius: 50%; background: var(--o-blue); color: #0c141d; display: grid !important; place-items: center; flex: none; margin-left: 4px; }
 .o-send[disabled] { background: #223140; color: #6f8294; }
 .o-acts { display: flex; padding: 2px 4px 6px; }
-.own .o-acts button { flex: 1; min-width: 0; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: .875rem; color: #d6e0ea; border-radius: 10px; text-align: center; }
+.own .o-acts button { flex: 1; min-width: 0; min-height: 52px; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 2px; padding: 6px 0 0; line-height: 1.2; font-size: .875rem; color: #d6e0ea; border-radius: 10px; text-align: center; }
+.o-acts .two { max-width: 4.8em; }
 .o-acts svg { width: 21px; height: 21px; color: var(--au); }
 .own .o-acts .del, .o-acts .del svg { color: var(--o-red); }
 .own .o-acts .ok { font-weight: 600; color: #fff; }
@@ -173,10 +178,11 @@
 .own .o-btn.blue { background: var(--o-blue); color: #0c141d; }
 .own .o-btn.txt { background: none; color: var(--o-blue); font-weight: 500; }
 .own .o-btn.red { background: #3a1d22; color: #ffb3ae; }
-.own .o-btn[disabled] { background: #222d38; color: #7e90a2; }
+.own .o-btn[disabled], .own .o-btn[aria-disabled="true"] { background: #222d38; color: #7e90a2; }
 .own .o-btn.tall { min-height: 60px; font-size: 1.06rem; }
 .o-btn + .o-btn { margin-top: 8px; }
-.o-li + .o-btn, .o-note + .o-btn, .o-f + .o-btn, .o-chips + .o-btn { margin-top: 14px; }
+.o-sheet .o-btn.pri { scroll-margin-bottom: 10px; }
+.o-li + .o-btn, .o-note + .o-btn, .o-f + .o-btn, .sayit + .o-btn, .o-chips + .o-btn { margin-top: 14px; }
 .o-f { display: block; margin: 12px 0 0; font-size: .95rem; color: #c9d6e2; overflow-wrap: anywhere; }
 .o-f input, .o-f textarea { display: block; width: 100%; margin: 6px 0 0; min-height: 48px; padding: 12px 14px; border-radius: 12px; border: 1px solid #33465a; background: var(--o-field); resize: none; font-size: 1rem; color: #fff; -webkit-appearance: none; appearance: none; }
 .o-f input::placeholder, .o-f textarea::placeholder { color: #8fa1b4; }
@@ -216,6 +222,8 @@
 .o-empty .o-btn { margin-top: 12px; }
 .o-empty .o-btn + .o-btn { margin-top: 8px; }
 .o-fict { color: #e8c48c; font-size: .9rem; }
+.o-foot.pad .o-sw { border: 0; min-height: 50px; padding: 0 2px; }
+.o-foot.pad .o-sw + .o-btn { margin-top: 6px; }
 .o-foot.pad { padding: 12px 14px calc(14px + var(--safe-bottom)); }
 .own h2.o-h2 { font-size: 1.06rem; font-weight: 600; margin: 18px 0 4px; }
 .o-gone { display: flex; align-items: center; gap: 12px; min-height: 52px; color: var(--o-sub); }
@@ -397,7 +405,7 @@
 .o-chip.au { --hc: #9fb0c1; padding: 0 12px 0 9px; gap: 5px; border-radius: 12px; }
 .o-chip.au svg { color: #a9b8c7; }
 .o-inp.au textarea { border-radius: 12px; }
-.o-inp.au textarea::placeholder { white-space: nowrap; }
+.o-inp.au textarea::placeholder, .o-inp.priv textarea::placeholder { white-space: nowrap; }
 .own .o-notme { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; margin-top: 4px; text-align: left; }
 /* что уйдёт в чат – под текстом кнопки */
 .o-says { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 10px; }

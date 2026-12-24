@@ -14,6 +14,7 @@ import { SUB_RE } from './markup.js';
 import { sameNode, innerNode } from './kinds.js';
 import { treeGuard } from './treeops.js';
 import { peopleGuard } from './peopleops.js';
+import { chatGuard } from './chatops.js';
 
 export { VOTE_MSG };
 export const MAX_OPS = 200; // правок за один раз
@@ -290,6 +291,8 @@ export function guardModel(engine, oldParsed, newParsed, step) {
   if (step.info && step.info.kind === 'tree') return treeGuard(engine, oldParsed, newParsed, step, { fwd, map: fullMap(step.map, step.moves), stable, remapLines, voteNodes, firstDiff, sameCast, errorDiff });
   // герои серии (R6): своя проверка в peopleops.js
   if (step.info && step.info.kind === 'people') return peopleGuard(engine, oldParsed, newParsed, step, { fwd, map: fullMap(step.map, step.moves), remapLines, firstDiff, errorDiff });
+  // название и картинка чата: своя проверка в chatops.js
+  if (step.info && step.info.kind === 'chat') return chatGuard(oldParsed, newParsed, step, { fwd, map: fullMap(step.map, step.moves), remapLines, firstDiff, errorDiff });
   const oldStory = oldParsed.story, newStory = newParsed.story;
   const vOld = stable(remapLines(voteNodes(oldStory), fwd));
   const vNew = stable(voteNodes(newStory));
@@ -301,7 +304,7 @@ export function guardModel(engine, oldParsed, newParsed, step) {
   }
   const order = step.info && step.info.kind === 'renameScene' ? oldStory.sceneOrder.map((k) => (k === step.info.scene ? step.info.to : k)) : oldStory.sceneOrder;
   if (stable(order) !== stable(newStory.sceneOrder)) {
-    problems.push({ code: 'scenes', msg: 'Правка добавила или убрала сцену – так можно только в VS Code' });
+    problems.push({ code: 'scenes', msg: 'Правка добавила или убрала главу – так можно только в VS Code' });
   }
   const exp = expectedStory(engine, oldStory, newStory, step.info, fwd);
   const where = firstDiff(exp, newStory);

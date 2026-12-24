@@ -135,8 +135,9 @@ export function drawMedia(host, p) {
     const n = l.reduce((s, x) => s + x.scenes.length, 0);
     if (!n) return p.heroOf && p.heroOf(name) ? MT.hero(p.heroOf(name)) : MT.unused;
     if (n > 2) return MT.inScenes(n);
-    return l.map((x) => (x.ep ? x.ep + ', ' : '') + x.scenes.join(', ')).join('; ');
+    return l.map((x) => (x.ep ? x.ep + ', ' : '') + x.scenes.map(inQuotes).join(', ')).join('; ');
   }
+  const inQuotes = (x) => `«${x}»`; // «Глава 2, путь 2 · Подвал» – со своей запятой внутри
   // сцены, где стоит файл: первые пять и «и ещё N» → строка или ''
   function placesOf(name) {
     const l = uses.get(name) || [], total = l.reduce((s, x) => s + x.scenes.length, 0);
@@ -146,7 +147,7 @@ export function drawMedia(host, p) {
       if (left <= 0) break;
       const sc = x.scenes.slice(0, left);
       left -= sc.length;
-      if (sc.length) parts.push((x.ep ? x.ep + ', ' : '') + sc.join(', '));
+      if (sc.length) parts.push((x.ep ? x.ep + ', ' : '') + sc.map(inQuotes).join(', '));
     }
     return parts.length ? parts.join('; ') + (total > 5 ? MT.andMore(total - 5) : '') : '';
   }

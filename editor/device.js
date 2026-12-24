@@ -7,12 +7,15 @@ import { makeStore } from '../author/store.js';
 import { deviceStore } from './store-device.js';
 import { useWords, D } from './device-words.js';
 import { T as P, hhmm, countLine, whyNot } from '../author/texts.js';
-import { storyInfo, OPEN_END, NO_TITLE } from '../author/info.js';
+import { storyInfo, titleShown, OPEN_END, NO_TITLE } from '../author/info.js';
+import { findHoles } from '../author/holes.js';
 import { clean } from '../author/edit.js';
 import { withHidden } from '../author/heroops.js';
 import { shutChoices } from '../author/trust.js';
-import { checkText } from '../author/copyfile.js';
+import { pastLimit } from '../author/copyfile.js';
 import { handOver } from '../author/download.js';
+import { fromIcon } from '../author/keepicon.js';
+import { mayWipeOnMac } from './keepdock.js';
 import { picksTo, sceneEnd } from '../author/model.js';
 import { BACKS, backFile } from '../author/backs.js';
 import { readPhoto } from '../author/photo.js';
@@ -23,7 +26,7 @@ import { SOUND_SEC } from '../author/media.js';
 import { SOUNDS } from '../author/soundlist.js';
 import { pathOp } from './shared/pathops.js';
 import { runOps } from './shared/verify.js';
-import { ownProblems, lineOf } from './owncheck.js';
+import { ownProblems, lineOf, stubs } from './owncheck.js';
 import { setNames } from './shared/words.js';
 import { setSynth, bar as smallBar } from './pop.js';
 import { h, clear } from './dom.js';
@@ -34,7 +37,7 @@ const PIC = /\.(jpe?g|png|webp|gif|heic|heif)$/i;
 export { D };
 
 // engine() – разбор и правила; win – окно: { note(текст, тревога), open(id), take() – показать то, что новее, ses(), paint(),
-// done(правка) – поле закрыть, false – не прошло }
+// done(правка) – поле закрыть, false – не прошло, put(правка) – сделать правку → прошла ли }
 export function makeDevice({ engine, win }) {
   useWords();
   setNames(SOUNDS.map((s) => [s.name, s.title]).concat(BACKS.map((b) => [`фон-${b.id}.jpg`, b.title]), [['конец ' + OPEN_END, OPEN_END]]));
@@ -80,9 +83,9 @@ export function makeDevice({ engine, win }) {
     if (!r.ok || r.text === text) return r;
     if (r.text.length > text.length && (r.text.length > MAX_LONG || (r.text.match(/\n==/g) || []).length > MAX_SCENES)) return { ok: false, code: 'long', msg: whyNot('long') };
     if (shut(r.text) > shut(text)) return { ok: false, code: 'allshut', msg: whyNot('allshut') };
-    // такой файл потом не открылся бы ни у друга, ни из копии
-    const c = checkText(r.text);
-    if (!c.ok && checkText(text).ok) return { ok: false, code: c.code, msg: c.code === 'gaps' ? D.gaps : c.code === 'many' ? D.many : c.code === 'long' ? D.long : D.cantOpen };
+    // такой файл потом не открылся бы ни у друга, ни из копии. История уже за пределом – не растёт, но слова править и сокращать можно
+    const c = pastLimit(text, r.text);
+    if (c) return { ok: false, code: c, msg: c === 'gaps' ? D.gaps : c === 'many' ? D.many : c === 'long' ? D.long : D.cantOpen };
     return r.parsed ? r : Object.assign(r, { parsed: E.parseStory2(r.text) });
   }
 
@@ -92,7 +95,7 @@ export function makeDevice({ engine, win }) {
   function write(id, text) {
     const me = ++turn;
     clearTimeout(slow);
-    slow = setTimeout(() => { if (me === turn) set({ kind: 'wait', at: 0, code: '' }); }, 350);
+    slow = setTimeout(() => { if (me !== turn) return; set({ kind: 'wait', at: 0, code: '' }); slow = setTimeout(() => { if (me === turn) win.paint(); }, 4000); }, 350); // место освобождается долго – слова другие
     last = store.save({ id, baseSha: cur && cur.id === id ? cur.sha : '', text }).then((r) => {
       if (me !== turn) return;
       clearTimeout(slow); set({ kind: 'saved', at: r.at || Date.now(), code: '' }); if (!asks) hideBar();
@@ -105,14 +108,14 @@ export function makeDevice({ engine, win }) {
     });
     return last;
   }
-  const words = () => (st.kind === 'wait' ? P.saving : st.kind === 'fail' ? P.notSaved : st.kind === 'saved' && Date.now() - st.at < 60000 ? P.savedNow : st.at ? P.savedAt(hhmm(st.at)) : '');
+  const words = () => (st.kind === 'wait' ? (own.freeing() > 3500 ? P.freeing : P.saving) : st.kind === 'fail' ? P.notSaved : st.kind === 'saved' && Date.now() - st.at < 60000 ? P.savedNow : st.at ? P.savedAt(hhmm(st.at)) : '');
 
   // ---------- Полоса: открыта ещё раз, удалили, нет места ----------
   let asks = false; // на полосе вопрос о словах другой вкладки: своя запись его не закрывает
   function hideBar() { if (box) box.remove(); box = null; asks = false; }
-  function showBar(title, text, btns) {
+  function showBar(title, text, btns, more = null) {
     hideBar();
-    box = h('div', { className: 'ask-bar own-bar', role: 'alertdialog', 'aria-label': title, 'data-act': 'own-bar' }, h('p', { className: 'own-bar-t', text: title }), h('p', { text }),
+    box = h('div', { className: 'ask-bar own-bar', role: 'alertdialog', 'aria-label': title, 'data-act': 'own-bar' }, h('p', { className: 'own-bar-t', text: title }), text ? h('p', { text }) : null, more,
       h('div', { className: 'edit-btns' }, btns.map(([act, label, fn], i) => h('button', { className: 'tb' + (i ? '' : ' main'), type: 'button', 'data-act': act, text: label, onClick: fn }))));
     document.getElementById('app').append(box);
   }
@@ -143,18 +146,25 @@ export function makeDevice({ engine, win }) {
   }
 
   // ---------- Копия, уход на экраны телефона ----------
+  // Копия потом не откроется – говорим до скачивания, как на телефоне (author/download.js): слова в ней всё равно есть → да или нет
+  const askShut = (many) => new Promise((yes) => {
+    const end = (r) => { hideBar(); if (!r && st.kind === 'fail') trouble(st.code); yes(r); };
+    showBar(P.shutTitle, D.shutOne(many), [['own-shut-yes', P.shutGo, () => end(true)], ['own-shut-no', P.shutNo, () => end(false)]]);
+  });
   async function copy() {
     const s = win.ses();
     if (!s) return;
-    let done = '', lost = 0;
+    let done = '', lost = 0, shut = false;
     try {
       const rec = await own.open(s.id).catch(() => null), f = await own.packOne({ title: storyInfo(s.text).title, icon: rec ? rec.icon : '', text: s.text }, s.id);
       if (f && f.heavy) { win.note(D.copyHeavy, true); return; }
       lost = f ? f.lost : 0;
+      shut = !!f && !!f.shut && f.shut.length > 0;
+      if (shut && !(await askShut(f.shut[0].code === 'many'))) return;
       done = f ? await handOver(f, false) : '';
     } catch (e) { console.warn(e); }
     if (done === 'stop') return;
-    if (done) own.copied(s.id).catch(() => {});
+    if (done && !shut) own.copied(s.id).catch(() => {}); // такая копия – не копия: напоминать про неё не перестаём
     win.note(!done ? D.copyFail : lost ? P.copyLost(lost) : D.copyDone, !done || lost > 0);
   }
   async function leave(page) {
@@ -163,6 +173,54 @@ export function makeDevice({ engine, win }) {
     await last;
     if (st.kind === 'fail' && page !== '') { trouble(st.code); return; }
     location.href = `${HOME}#own${page ? '/' + page : ''}`;
+  }
+
+  // ---------- «Готово»: история появится в «Читать». Порядок и слова – как на телефоне (author/write.js) ----------
+  const oneTitle = (v) => clean(v).replace(/\s+/g, ' ').replace(/->/g, '→').slice(0, 80).trim();
+  const finB = h('button', { className: 'top-save own-fin', type: 'button', 'data-act': 'own-finish', text: P.done, onClick: () => finish() });
+  let toCheck = null, finBusy = false;
+  function finBar(title, text, btns, more) {
+    showBar(title, text, btns, more);
+    asks = true; // запись её не закрывает – только сам человек
+    box.classList.add('own-finbar'); box.tabIndex = -1;
+    box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finClose(); } });
+    (box.querySelector('input') || box).focus();
+  }
+  // вопрос о словах другой вкладки мог ждать под этой полосой – возвращаем его
+  function finClose() { hideBar(); if (cur) askLeft(cur.id); finB.focus(); }
+  async function finish() {
+    if (finBusy || !win.done()) return; // поле не закрылось – о нём уже сказали
+    finBusy = true;
+    try { await finGo(); } finally { finBusy = false; }
+  }
+  async function finGo() {
+    const s = win.ses(), info = s && storyInfo(s.text);
+    if (!s) return;
+    if (!info.msgs) { win.note(P.rdyEmpty, true); return; }
+    if (info.title === NO_TITLE) { askName(); return; }
+    await last;
+    if (!cur || cur.id !== s.id) return;
+    if (st.kind === 'fail') { trouble(st.code); return; }
+    const ok = await own.setReady(s.id, true).catch(() => false), media = await own.media.list(s.id).catch(() => []);
+    if (!cur || cur.id !== s.id) return;
+    if (!ok) { win.note(P.notSaved, true); return; }
+    win.note('');
+    const parsed = E.parseStory2(s.text), n = findHoles(parsed, s.text, media).bad.filter((x) => x.title !== P.hole.end).length + stubs(parsed.story).length; // не дописана – не «недоделанное»
+    finBar(P.rdyTitle, P.finText, [
+      ['own-fin-read', P.finRead, async () => { hideBar(); await own.place.set(s.id, null, true).catch(() => {}); leave(`r/${s.id}/lib`); }],
+      ['own-fin-send', P.toFriend, () => { hideBar(); leave('s/' + s.id); }], ['own-fin-more', P.toEdit, finClose]],
+    n ? h('p', { className: 'own-finbad' }, P.finBad(n) + ' ', h('button', { className: 'lnk', type: 'button', 'data-act': 'own-fin-look', text: P.finLook, onClick: () => { finClose(); if (toCheck) toCheck(); } })) : null);
+  }
+  function askName() {
+    const f = h('input', { className: 'ns-in', type: 'text', 'data-act': 'own-fin-name', 'aria-label': P.storyName }), warn = h('p', { className: 'own-finwarn', role: 'status' });
+    f.placeholder = P.finHint; f.maxLength = 80;
+    const go = () => {
+      const t = oneTitle(f.value);
+      if (!t || t === NO_TITLE) { warn.textContent = P.finNoName; f.focus(); return; }
+      if (win.put({ op: 'own-head', at: {}, title: t })) { finClose(); finish(); }
+    };
+    f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(); } });
+    finBar(P.finName, '', [['own-fin-ok', P.done, go], ['own-fin-no', P.cancel, finClose]], h('div', { className: 'own-finname' }, f, warn));
   }
 
   // ---------- Место: общее с телефоном – метка «новое встанет сюда» и открытые кнопки в черновике ----------
@@ -191,25 +249,27 @@ export function makeDevice({ engine, win }) {
   const act = (name, icon, label, fn, cls = '') => h('button', { className: 'side-new own-act ' + cls, type: 'button', 'data-act': name, onClick: fn }, h('span', { className: 'side-new-ic', 'aria-hidden': 'true', text: icon }), label);
   // groups – истории; o: { pick(e), people(), check() }
   function side(el, groups, o) {
+    toCheck = o.check;
     clear(el).append(h('h2', { className: 'side-title', text: D.title }),
       act('new-story', '+', D.fresh, () => leave('new')),
-      h('section', { className: 'series' }, h('ul', { className: 'own-list' }, groups.flatMap((g) => g.episodes).map((e) => h('li', null, h('button', { className: 'ep', type: 'button', 'data-id': e.id, title: e.title, onClick: () => o.pick(e) }, h('span', { className: 't', text: e.title })))))),
+      h('section', { className: 'series' }, h('ul', { className: 'own-list' }, groups.flatMap((g) => g.episodes).map((e) => h('li', null, h('button', { className: 'ep', type: 'button', 'data-id': e.id, title: titleShown(e.title), onClick: () => o.pick(e) }, h('span', { className: 't', text: titleShown(e.title) })))))),
       h('div', { className: 'side-foot' }, ...(!cur ? [] : [
         act('open-people', '◉', D.people, o.people, 'side-people'), act('own-check', '✓', D.check, o.check), act('own-send', '↗', D.send, () => leave('s/' + cur.id)),
-        act('own-copy', '↓', D.copy, () => { if (win.done()) copy(); }), act('own-past', '↺', D.past, () => leave('v/' + cur.id))]), act('own-all', '‹', D.all, () => leave(''))));
+        act('own-copy', '↓', D.copy, () => { if (win.done()) copy(); }), act('own-past', '↺', D.past, () => leave('v/' + cur.id))]), act('own-all', '‹', D.all, () => leave('')),
+        mayWipeOnMac(navigator.userAgent, navigator.maxTouchPoints, fromIcon()) ? h('p', { className: 'own-dock' }, h('span', { text: D.dock }), h('small', { text: D.dockHow })) : null));
   }
   let renaming = null, pressed = false;
   addEventListener('pointerdown', () => { pressed = true; }, true);
   for (const n of ['pointerup', 'pointercancel']) addEventListener(n, () => { pressed = false; }, true);
   function head(it, put) {
-    const info = storyInfo(it.text, it.parsed || undefined), name = h('h2', { text: info.title }), row = h('div', { className: 'own-name' }, name);
+    const info = storyInfo(it.text, it.parsed || undefined), name = h('h2', { text: titleShown(info.title) }), row = h('div', { className: 'own-name' }, name);
     const b = h('button', { className: 'tb', type: 'button', 'data-act': 'own-rename', text: D.rename, onClick: () => {
       const f = h('input', { className: 'ns-in', type: 'text', 'data-act': 'own-title', 'aria-label': D.name });
       f.value = info.title === NO_TITLE ? '' : info.title; f.placeholder = D.name; f.maxLength = 80;
       const end = (keep) => {
         if (renaming !== end) return;
         renaming = null;
-        const t = clean(f.value).replace(/\s+/g, ' ').replace(/->/g, '→').slice(0, 80).trim() || NO_TITLE;
+        const t = oneTitle(f.value) || NO_TITLE;
         row.replaceChildren(name, b);
         if (keep && t !== info.title) put({ op: 'own-head', at: {}, title: t });
       };
@@ -265,7 +325,7 @@ export function makeDevice({ engine, win }) {
   });
 
   return {
-    store, D, run, write, words, side, head, placeOf, placeAt, ownFile, trouble, leave, copy,
+    store, D, finB, run, write, words, side, head, placeOf, placeAt, ownFile, trouble, leave, copy,
     // последняя правка записана? нет – полоса со словами и false
     async written() { await last; if (st.kind === 'fail') trouble(st.code); return st.kind !== 'fail'; },
     get failed() { return st.kind === 'fail'; },

@@ -69,8 +69,8 @@ export function decisionsChanged(oldStory, newStory) {
 export function releasedMsg(state, scene, people, why) {
   const head = state === 'yes' ? 'Серия уже вышла: ' : 'Не узнал, вышла ли серия. Если вышла, ';
   if (people) return `${head}у зрителей сохранено, что история помнит о каждом герое, по его имени («${people}»). Имена героев и кто держит телефон («Я») здесь не меняются, героя не добавить и не убрать – цвет и фото менять можно`;
-  const where = scene ? ` (сцена «${String(scene).replace(/_/g, ' ')}»)` : '';
-  if (why === 'event') return `${head}${EVENT_WHY}, и место строки в сцене – тоже${where}`;
+  const where = scene ? ` (глава «${String(scene).replace(/_/g, ' ')}»)` : '';
+  if (why === 'event') return `${head}${EVENT_WHY}, и место строки в главе – тоже${where}`;
   if (why === 'lock') return `${head}${LOCK_WHY}${where}`;
   return `${head}у зрителей сохранено, какие кнопки они нажали${where}. Кнопки, их порядок и куда они ведут здесь не меняются – слова менять можно`;
 }
@@ -98,7 +98,7 @@ export const STRANGER_WHY = 'с кем герой знаком, у зрител�
 export function releasedOp(state, op) {
   if (state === 'no' || !op) return null;
   const yes = state === 'yes';
-  if (op.op === 'renameScene') return `${yes ? 'Серия уже вышла: ' : 'Не узнал, вышла ли серия; если вышла, '}у зрителей место в истории сохранено по названию сцены – переименовать её нельзя`;
+  if (op.op === 'renameScene') return `${yes ? 'Серия уже вышла: ' : 'Не узнал, вышла ли серия; если вышла, '}у зрителей место в истории сохранено по названию главы – переименовать её нельзя`;
   if ((op.op === 'option' && !WORD_ACTS.includes(op.act)) || lockTextOp(op)) return `${yes ? 'Серия уже вышла: ' : 'Не узнал, вышла ли серия; если вышла, '}что меняет и запоминает кнопка, куда она ведёт и условия «если» не меняются – только слова`;
   if (groupEventOp(op)) return `${yes ? 'Серия уже вышла: ' : 'Не узнал, вышла ли серия; если вышла, '}${EVENT_WHY}`;
   if (strangerOp(op)) return `${yes ? 'Серия уже вышла: ' : 'Не узнал, вышла ли серия; если вышла, '}${STRANGER_WHY}`;

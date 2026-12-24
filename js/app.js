@@ -192,11 +192,29 @@ function startOffline() {
   const swc = navigator.serviceWorker;
   if (!swc || typeof swc.register !== 'function') return;
   // Просим помощника докачать картинки новых историй (удалённые и скрытые тестовые – пропустить)
-  const askSync = () => swc.ready
+  let asking = null; // помощника ещё нет – ждём его один раз, а не по разу на каждую просьбу
+  const askSync = () => asking || (asking = swc.ready
     .then((reg) => reg.active && reg.active.postMessage({ type: 'sync', skip: Object.keys(deleted).concat(hiddenTest) }))
-    .catch(() => {});
-  swc.register('sw.js').then(askSync).catch((e) => console.warn('Без интернета не заработает:', e));
+    .catch(() => {}).then(() => { asking = null; }));
+  const setup = () => swc.register('sw.js').then(askSync).catch((e) => console.warn('Без интернета не заработает:', e));
+  setup();
   window.addEventListener('online', askSync);
+  // Первая установка сорвалась (сеть пропала) – сам браузер её не повторит. Повторяем, когда сеть вернулась или
+  // приложение снова на экране, не чаще раза в 30 секунд; рано – ждём остаток
+  let lastSetup = Date.now(), setupTimer = 0;
+  const setupAgain = async () => {
+    clearTimeout(setupTimer);
+    if (document.hidden || navigator.onLine === false) return;
+    const reg = await swc.getRegistration().catch(() => null);
+    if (reg && reg.active) return;
+    clearTimeout(setupTimer);
+    const left = lastSetup + 30000 - Date.now();
+    if (left > 0) { setupTimer = setTimeout(setupAgain, left); return; }
+    lastSetup = Date.now();
+    setup();
+  };
+  window.addEventListener('online', setupAgain);
+  document.addEventListener('visibilitychange', setupAgain);
   // iPhone держит приложение в памяти и при возврате не перезапускает его – тогда тихо проверяем новую версию
   // (не чаще раза в минуту); найдётся – внизу списка историй появится «Есть новая версия – нажмите, чтобы обновить»
   let lastCheck = Date.now();

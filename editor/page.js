@@ -6,7 +6,7 @@
 // Всё – через textContent; картинки, видео и звуки – адреса blob: от окна (media, sound).
 import { h, clear } from './dom.js';
 import { T } from './texts.js';
-import { colorOf, lockEl } from './scene.js';
+import { colorOf, nameColor, lockEl } from './scene.js';
 import { openMenu, closeMenu, openGrid } from './menu.js';
 import { formCard } from './form.js';
 import { soundFrom } from './pop.js';
@@ -14,6 +14,7 @@ import { rowActions, findAct, addOp, rowOps, placeOk, wrapLike, lastWriter } fro
 import { addKinds, addById, formOf, nodeFrom, valuesOf } from './shared/addkinds.js';
 import { condFields, condValues, condOf } from './optcard.js';
 import { fallThrough } from './shared/condwords.js';
+import { titleOf, chapterFull, refNamed, freeTitle } from './shared/chapterwords.js';
 import { OT } from './opt-texts.js';
 import { MT } from './media-texts.js';
 
@@ -53,13 +54,13 @@ export function drawPage(host, p) {
 
   const can = !!(p.edit && p.edit.on && !p.edit.locked);
   const head = p.inline ? h('div', { className: 'pg-head pg-in-head' },
-    h('span', { className: 'pg-in-name', text: info.name }),
+    h('span', { className: 'pg-in-name', text: chapterFull(story, key) }),
     h('span', { className: 'pg-gap' }),
     p.onOpen ? h('button', { className: 'pg-in-btn', type: 'button', 'data-act': 'pg-open', onClick: () => p.onOpen(), text: T.pgInOpen }) : null,
     h('button', { className: 'pg-in-btn pg-in-x', type: 'button', 'data-act': 'pg-close', title: T.pgInClose, 'aria-label': T.pgInClose, onClick: () => p.onBack(), text: '×' })) : h('div', { className: 'pg-head' },
     h('button', { className: 'pg-back', type: 'button', 'data-act': 'pg-back', onClick: () => p.onBack(), text: T.pgBack }),
-    h('h2', { className: 'pg-name', text: info.name }),
-    h('span', { className: 'pg-count', text: T.pgCount(info.index, info.total) }),
+    h('h2', { className: 'pg-name', 'data-key': key, text: chapterFull(story, key) }),
+    h('span', { className: 'pg-count', text: T.pgCount(info.total) }),
     h('span', { className: 'pg-gap' }),
     p.onText ? h('button', { className: 'pg-text', type: 'button', 'data-act': 'pg-text', onClick: () => p.onText(), text: T.pgAsText }) : null,
     p.onRead ? h('button', { className: 'pg-read', type: 'button', 'data-act': 'pg-read', onClick: () => p.onRead(), text: T.pgRead }) : null);
@@ -69,12 +70,12 @@ export function drawPage(host, p) {
   else if (p.edit && p.edit.open) host.append(h('p', { className: 'pg-note', text: T.unlocked[p.edit.open] }));
   else if (!p.edit || !p.edit.on) host.append(h('p', { className: 'pg-note', text: p.edit && p.edit.why ? p.edit.why : T.pgViewOnly }));
 
-  const chat = h('div', { className: 'pg-chat', role: 'list', 'aria-label': T.pgChat(info.name) });
+  const chat = h('div', { className: 'pg-chat', role: 'list', 'aria-label': T.pgChat(chapterFull(story, key)) });
   // название сцены справа: меняется одной правкой вместе со всеми переходами на неё
-  const ren = { can: can && !!p.rename && !p.rename.why && !!p.L, why: p.rename ? p.rename.why : '',
+  const ren = { name: titleOf(story, key), can: can && !!p.rename && !p.rename.why && !!p.L, why: p.rename ? p.rename.why : '',
     submit: (name) => {
       if (open && !finish()) return { ok: true };
-      return p.onOp({ op: 'renameScene', at: { scene: story.scenes[key].name }, expect: p.L.head.expect, name }, null);
+      return p.onOp({ op: 'renameScene', at: { scene: story.scenes[key].name }, expect: p.L.head.expect, name: name.trim() || freeTitle(story, key) }, null);
     } };
   if (p.inline) host.append(chat);
   else host.append(h('div', { className: 'pg-body' }, chat, infoEl(info, p.media, ren)));
@@ -181,7 +182,7 @@ export function drawPage(host, p) {
     const mark = away ? null : a.op.op === 'insertItem' ? a.op.at.after + 1 : a.op.op === 'moveItem' ? (a.op.to.after < i ? a.op.to.after + 1 : a.op.to.after) : i;
     const r = p.onOp(a.op, mark);
     if (r && !r.ok && p.onNote && !a.ask) p.onNote(r.msg || T.pgRefused, true);
-    if (r && r.ok && away && p.onNote) p.onNote(T.pgMovedTo(a.op.to.scene));
+    if (r && r.ok && away && p.onNote) p.onNote(T.pgMovedTo(refNamed(story, a.op.to.scene)));
     return r;
   }
 
@@ -288,7 +289,7 @@ export function drawPage(host, p) {
         if (x.error) return { ok: false, msg: x.error };
         // единственный выход сцены: не выполнится – история провалится дальше по файлу; сказать до правки, «Готово» ещё раз – ставим
         const ft = c.jump && !c.cond ? fallThrough(story, key, c.i) : null, sig = JSON.stringify(x.cond);
-        if (ft && warned !== sig) { warned = sig; f.el.classList.add('pg-warned'); return { ok: false, msg: OT.condFall(ft.name) }; }
+        if (ft && warned !== sig) { warned = sig; f.el.classList.add('pg-warned'); return { ok: false, msg: OT.condFall(refNamed(story, ft.name)) }; }
         const r = p.onOp(condOp(c.i, x.cond, c.jump), c.i);
         if (r && r.ok) open = null;
         return r;
@@ -554,7 +555,7 @@ export function drawPage(host, p) {
 
   function msgEl(row, at, mayText) {
     const who = h('span', { className: 'pg-who', text: row.who });
-    if (!row.me) who.style.color = colorOf(story, row.who);
+    if (!row.me) who.style.color = nameColor(story, row.who);
     const media = row.media ? mediaEl(row) : null;
     const bubble = h('div', { className: 'pg-msg' + (row.me ? ' me' : '') + (row.deleted ? ' del' : '') },
       who,
@@ -574,7 +575,7 @@ export function drawPage(host, p) {
   // Картинка или видео: есть файл – показываем, нет – подпись
   function mediaEl(row) {
     if (row.media === 'audio' || !row.file || !p.media) return null;
-    const box = h('div', { className: 'pg-media' + (row.hidden ? ' hid' : '') });
+    const box = h('div', { className: 'pg-media' + (row.hidden ? ' hid' : '') + (row.media === 'video' ? ' vid' : '') });
     p.media(row.file).then((url) => {
       if (dead || !url) { box.remove(); return; }
       if (row.media === 'video') {
@@ -691,7 +692,7 @@ function infoEl(info, media, ren) {
     return row;
   })();
   return h('aside', { className: 'pg-info', 'aria-label': T.pgInfo },
-    sec(T.pgNameTitle, ...nameEl(info, ren)),
+    sec(T.pgNameTitle, ...nameEl({ name: ren.name }, ren)),
     sec(T.pgFrom, ...(info.from.length ? info.from : [T.pgFromNone]).map((t) => h('p', { text: t }))),
     sec(T.pgNext, h('p', { text: info.next })),
     sec(T.pgBg, bg),
@@ -700,9 +701,9 @@ function infoEl(info, media, ren) {
 
 // Название сцены: поле и «Переименовать» – правка всех переходов на сцену одной правкой; нельзя – причина словами
 function nameEl(info, ren) {
-  if (!ren || !ren.can) return [h('div', { className: 'pg-name-box', text: info.name }), ren && ren.why ? h('p', { className: 'pg-name-note', text: ren.why }) : null];
+  if (!ren || !ren.can) return [h('div', { className: 'pg-name-box', text: info.name || T.pgNoName }), ren && ren.why ? h('p', { className: 'pg-name-note', text: ren.why }) : null];
   const field = h('input', { className: 'pg-name-in', type: 'text', 'data-act': 'pg-rename-field', 'aria-label': T.pgNameTitle });
-  field.value = info.name;
+  field.value = info.name; field.placeholder = T.pgNoName;
   const err = h('span', { className: 'pg-err', role: 'status' });
   const go = () => {
     if (field.value.trim() === info.name) return;

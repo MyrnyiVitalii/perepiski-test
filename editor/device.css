@@ -4,13 +4,20 @@
 .own-act { min-height: 36px; }
 .own-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; min-width: 0; }
 .own-name h2 { overflow-wrap: anywhere; }
-.own-name .ns-in { width: min(420px, 60vw); font-size: 18px; }
-.top-state.bad { color: #b02a2a; }
-.own-bar-t { font-weight: 650; font-size: 16px; }
+.own-name .ns-in { width: min(420px, 60vw); font-size: 17px; }
+.top-state.bad { color: var(--death); }
+.own-bar-t { font-weight: 650; font-size: 15px; }
 .own-tree [data-act="map-kind"] { display: none; } /* прежняя схема – только в помощнике */
 /* ещё не дописано – спокойно, серым: это не ошибка */
-.pr-open h4 { color: #6a645c; }
-.pr-open .pr-item { border-left-color: #cfc8bb; }
-.own-tree .t-cards > .k-end.is-open { border: 1px dashed #b8b1a4; }
-.own-tree .is-open .c-nt { font-weight: 600; color: #6a645c; }
-.own-tree .is-open .c-nw { color: #6a645c; }
+.pr-open h4 { color: var(--muted); }
+.pr-open .pr-item { border-left-color: var(--edge); }
+.own-tree .t-cards > .k-end.is-open { border: 1px dashed var(--edge); }
+.own-tree .is-open .c-nt { font-weight: 600; color: var(--muted); }
+.own-tree .is-open .c-nw { color: var(--muted); }
+.own-dock { margin: 8px 10px 4px; font-size: 11.5px; line-height: 1.4; color: var(--muted); } .own-dock small { display: block; font-size: 11.5px; }
+/* «Готово»: полоса поверх схемы – слова и кнопки те же, что на телефоне */
+.own-finbar { outline: none; }
+.own-finbar .edit-btns { flex-wrap: wrap; }
+.own-finname .ns-in { width: 100%; box-sizing: border-box; font-size: 15px; }
+.own-finwarn { min-height: 1.4em; color: var(--death); }
+.own-finbad .lnk { border: 0; background: none; padding: 2px 4px; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }

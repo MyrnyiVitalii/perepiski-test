@@ -143,7 +143,25 @@ export function goodMark(story, feed, mark) {
   if (!mark || !story.scenes[mark.scene] || !feed.laneOf.has(mark.scene)) return null;
   const items = story.scenes[mark.scene].items, exit = items.findIndex((n) => (n.t === 'jump' && !n.cond) || n.t === 'choice' || n.t === 'end');
   const max = (exit < 0 ? items.length : exit) - 1;
-  return { scene: mark.scene, after: Math.max(-1, Math.min(mark.after, max)) };
+  return Object.assign({ scene: mark.scene, after: Math.max(-1, Math.min(mark.after, max)) }, mark.hand ? { hand: true } : null);
+}
+// Место «новое встанет сюда» после правки: между теми же сообщениями и в том же чате. gone – пункт, который убрали, put – куда
+// его переставили ({ scene, i }); остальное видно по общему началу и концу сцены. Строки «[чат …]» редактор ставит сам – не считаем
+export function carryMark(was, now, picks, mark, { gone = null, put = null } = {}) {
+  const k = mark.scene;
+  if (!was.scenes[k] || !now.scenes[k]) return mark;
+  const own = (st, end = Infinity) => st.scenes[k].items.slice(0, end).filter((n) => n.t !== 'room').map((n) => JSON.stringify(n, (x, v) => (x === 'line' ? undefined : v)));
+  const a = own(was); let c = own(was, mark.after + 1).length, p = 0, s = 0;
+  if (gone && gone.scene === k) { const g = own(was, gone.i).length; a.splice(g, 1); if (c > g) c--; }
+  const b = own(now), min = Math.min(a.length, b.length), top = put && put.scene === k ? own(now, put.i).length : min;
+  while (p < Math.min(min, top) && a[p] === b[p]) p++;
+  while (s < min - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  if (c > p) { if (a.length - c <= s) c += b.length - a.length; else { const j = b.indexOf(a[c - 1], p); c = j >= 0 ? j + 1 : a.length === b.length ? c : p; } }
+  const items = now.scenes[k].items, room = placeAt(buildFeed(was, picks), mark).room, feed = buildFeed(now, picks);
+  let i = -1;
+  while (c > 0) if (items[++i].t !== 'room') c--;
+  for (let j = i; j === i || (items[j] && items[j].t === 'room'); j++) if (placeAt(feed, { scene: k, after: j }).room === room) return { scene: k, after: j };
+  return { scene: k, after: i };
 }
 // Последнее место сцены: перед её выходом
 export const sceneEnd = (story, scene) => goodMark(story, { laneOf: new Map([[scene, null]]) }, { scene, after: 1e9 });
@@ -169,6 +187,9 @@ export function slotsFor(feed, id, story) {
     if (!event && p && p.t === 'item' && p.room && p.room !== r.room && r.scene === p.scene && r.i > p.i + 1) put(j, p.scene, p.i);
     if (r.t === 'fin') { if (me.scene !== r.scene || feed.rows.some((q) => q.t === 'item' && q.scene === r.scene && q.i > me.i)) put(j, r.scene, 1e9 - 1, true); } else if (['item', 'room', 'pick', 'end'].includes(r.t)) put(j, r.scene, r.i - 1);
   });
+  // история не закончена: место и под самым последним
+  const n = feed.rows.length, end = feed.rows[n - 1];
+  if (end.t === 'item' && feed.tail && end.scene === feed.tail.scene) put(n, end.scene, end.i);
   return out;
 }
 

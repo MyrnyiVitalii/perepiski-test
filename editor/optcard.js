@@ -5,13 +5,14 @@
 // только слова. Здесь же поля условия «если» для строки сцены (condFields, condOf). Всё – через textContent.
 import { h, clear } from './dom.js';
 import { OT } from './opt-texts.js';
-import { colorOf, lockEl } from './scene.js';
+import { colorOf, nameColor, lockEl } from './scene.js';
 import { flagFromLabel } from './shared/optionops.js';
 import { whyNot } from '../js/narrative/rules.js';
 import { CT } from './card-texts.js';
 import { lockWho } from './cards.js';
 import { lockAt } from './shared/treecards.js';
 import { autoWords, condOfLock, freshLock, lockScales, scaleOf } from './shared/locks.js';
+import { chapterFull } from './shared/chapterwords.js';
 import { PART_KINDS, HOW, HOW_MOST, condFromParts, partsOfCond, nameOf } from './shared/condwords.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
@@ -39,7 +40,7 @@ export function drawChoice(host, p) {
   const all = p.mode === 'edit', words = all || p.mode === 'words';
 
   const head = h('div', { className: 'pg-head oc-head' },
-    h('button', { className: 'pg-back', type: 'button', 'data-act': 'oc-back', onClick: () => { if (!open || finish()) p.onBack(); }, text: '‹ ' + OT.back(scene) }),
+    h('button', { className: 'pg-back', type: 'button', 'data-act': 'oc-back', onClick: () => { if (!open || finish()) p.onBack(); }, text: '‹ ' + chapterFull(story, key) }),
     h('h2', { className: 'pg-name', text: OT.title(nameOf(me)) }),
     h('span', { className: 'pg-gap' }));
   host.append(head);
@@ -171,7 +172,7 @@ export function drawChoice(host, p) {
     const br = v.branch.map((b) => h('div', { className: 'oc-line' },
       h('span', { className: 'oc-bubble' }, h('span', { className: 'oc-who', text: b.who }), h('span', { text: b.text })),
       more && b.expect ? xBtn('oc-branch-x', () => doOp({ op: 'removeItem', at: { scene: b.scene, item: b.item }, expect: b.expect }, err)) : null));
-    br.forEach((el, k) => { const who = el.querySelector('.oc-who'); if (who) who.style.color = colorOf(story, v.branch[k].who); });
+    br.forEach((el, k) => { const who = el.querySelector('.oc-who'); if (who) who.style.color = nameColor(story, v.branch[k].who); });
     if (!br.length) br.push(h('p', { className: 'oc-small', text: OT.branchNone }));
     if (more) br.push(addLink('oc-branch-add', OT.branchAdd, (btn) => branchForm(btn, base, err)));
     card.append(sec(OT.branch, ...br, why()));
@@ -401,8 +402,8 @@ export function drawChoice(host, p) {
     for (const n of list.includes(cur) || !cur ? list : [cur].concat(list)) { const o = h('option', { text: n }); o.value = n; sel.append(o); }
     sel.value = cur || list[0] || '';
     sel.disabled = !can;
-    sel.style.color = colorOf(story, sel.value);
-    sel.addEventListener('change', () => { sel.style.color = colorOf(story, sel.value); run(sel.value); });
+    sel.style.color = nameColor(story, sel.value);
+    sel.addEventListener('change', () => { sel.style.color = nameColor(story, sel.value); run(sel.value); });
     return sel;
   }
   function soundPick(cur, can, run) {

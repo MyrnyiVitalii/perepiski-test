@@ -7,7 +7,7 @@ import { T } from './texts.js';
 // skipped – почему эта серия не проверена (тогда placed – только ошибки в тексте, а «Проблем нет» не пишется);
 // open у проблемы (своя история не дописана) – отдельным спокойным списком; onEnd(p) – поставить там «Конец»;
 // notes – строки о других непроверенных сериях; stopped – проверены не все пути
-export function drawProblems(host, { loading, error, placed, stats, skipped, notes, stopped }, onShow, onEnd) {
+export function drawProblems(host, { loading, error, placed, stats, skipped, notes, stopped, say = (t) => t, chapter = (k) => k }, onShow, onEnd) {
   clear(host);
   host.append(h('h3', { className: 'pr-title', text: T.problemsTitle }));
   if (loading) { host.append(h('p', { className: 'pr-note', text: T.checking })); return; }
@@ -22,8 +22,8 @@ export function drawProblems(host, { loading, error, placed, stats, skipped, not
     host.append(h('section', { className: 'pr-group pr-' + sev },
       h('h4', { text: `${title} · ${items.length}` }),
       h('ul', null, items.map((p) => h('li', { className: 'pr-item', 'data-addr': p.addr },
-        h('span', { className: 'pr-msg', text: p.words || p.msg }),
-        h('span', { className: 'pr-where', text: p.line ? (p.scene ? T.inScene(p.scene, p.line) : T.lineN(p.line)) : T.wholeEpisode }),
+        h('span', { className: 'pr-msg', text: say(p.words || p.msg) }),
+        h('span', { className: 'pr-where', text: p.line ? (p.scene ? T.inScene(chapter(p.scene), p.line) : T.lineN(p.line)) : T.wholeEpisode }),
         h('span', { className: 'pr-code', text: p.code }),
         p.end && onEnd ? h('button', { className: 'pr-show', type: 'button', 'data-act': 'own-end', onClick: () => onEnd(p), text: T.putEnd }) : null,
         p.line ? h('button', { className: 'pr-show', type: 'button', onClick: () => onShow(p), text: T.show }) : null)))));

@@ -61,6 +61,13 @@ export function makeSession({ id, text, engine, own = null }) {
     place: (hand, key) => hist.place(hand, key),
     tag: (hand) => hist.tag(hand),
     drop: () => hist.drop(),
+    // правки, которые убрало последнее «Отменить», – для помощника; null – нечего или не собрать
+    cut() {
+      const c = hist.cut();
+      if (!c) return null;
+      const ops = c.ops ? flatOps(c.ops) : backOps(engine, hist.base, c.before, run), r = ops && ops.length ? run(hist.base, ops) : null;
+      return r && r.ok && r.text === c.before ? ops : null;
+    },
     // записано: text – то, что теперь на диске (шаги остаются); false – это не наш текст
     saved: (t) => hist.saved(t),
     // Файл на диске стал другим (VS Code, Claude): правки окна – поверх нового текста; не подошли – { ok: false, lost }

@@ -4,7 +4,7 @@
 // Всё – через textContent.
 import { h, clear } from './dom.js';
 import { NT } from './new-texts.js';
-import { COLORS, autoColor, formProblem, SAMPLE, MAX_PEOPLE } from './shared/newstory.js';
+import { COLORS, autoColor, formProblem, likeAuthor, SAMPLE, MAX_PEOPLE } from './shared/newstory.js';
 
 const hexOf = (name) => (COLORS.find((c) => c.name === name) || COLORS[2]).hex;
 
@@ -61,7 +61,7 @@ export function photoPart(pd, redraw, note) {
     pd.pic = { blob: r.blob, url: r.url, source: '', from: '' };
     redraw();
   });
-  const pick = h('button', { className: 'md-link ns-photo-btn', type: 'button', 'data-act': 'ns-photo', text: pd.pic ? NT.photoOther : NT.photo, onClick: () => input.click() });
+  const pick = h('button', { className: 'md-link ns-photo-btn', type: 'button', 'data-act': 'ns-photo', text: pd.pic ? NT.photoOther : pd.label || NT.photo, onClick: () => input.click() });
   const out = [pick, input];
   if (pd.pic) {
     out.push(h('button', { className: 'md-link', type: 'button', 'data-act': 'ns-photo-drop', text: NT.photoDrop, onClick: () => { pd.pic = null; redraw(); } }));
@@ -83,6 +83,25 @@ export function photoPart(pd, redraw, note) {
     }
   }
   return out;
+}
+// Фото героя у готовой серии (экран «Герои» и «⋯» в списке «Кто пишет»): выбрать, ответить «ваше ли», «Добавить».
+// o: { upload(имя, фото) → Promise(имя файла), done(имя файла), say(текст), urls – адреса, которые потом отпустить, label – слова кнопки }
+export function photoAdd(name, o) {
+  const pd = { pic: null, label: o.label }, box = h('div', { className: 'ns-photo' });
+  const draw = () => {
+    clear(box).append(...photoPart(pd, draw, o.say));
+    if (!pd.pic) return;
+    if (!o.urls.includes(pd.pic.url)) o.urls.push(pd.pic.url);
+    const ok = h('button', { className: 'tb', type: 'button', 'data-act': 'pp-photo-ok', text: NT.addHeroBtn, onClick: async () => {
+      const no = photoProblem(name, pd.pic);
+      if (no) { o.say(no); return; }
+      ok.disabled = true;
+      try { o.done(await o.upload(name, pd.pic)); } catch (e) { ok.disabled = false; o.say((e && e.message) || ''); }
+    } });
+    box.append(ok, h('span', { className: 'pp-notyet', 'data-act': 'pp-photo-notyet', text: NT.photoNotYet }));
+  };
+  draw();
+  return box;
 }
 // Фото без ответа «ваше ли» – что сказать, или ''
 const photoProblem = (name, pic) => (!pic ? '' : !pic.source ? NT.needWhose(name) : pic.source === 'allowed' && !pic.from.trim() ? NT.needFrom(name) : '');
@@ -109,6 +128,19 @@ export function drawNewStory(host, p) {
   const epIn = textIn('ns-episode', st.episode, NT.episodeDef, 80, (v) => { st.episode = v; });
   const meIn = textIn('ns-me', st.me, NT.mePh, 30, (v) => { st.me = v; });
   let chatIn = null;
+  // имя похоже на слова автора – спрашиваем там же, где его написали; ответ помним, пока имя то же
+  const heroes = new Set(), meAsk = h('div', { className: 'pp-ask', role: 'alert', 'data-act': 'ns-ask' });
+  meAsk.hidden = true;
+  const doubt = (name) => likeAuthor(name) && !heroes.has(name.trim());
+  // yes() – это имя героя; no() – слова автора: героя не нужно
+  function askIn(box, name, yes, no) {
+    box.hidden = false;
+    clear(box).append(h('p', { text: NT.askAuthor(name.trim()) }), h('div', { className: 'pp-row' },
+      h('button', { className: 'tb', type: 'button', 'data-act': 'ns-is-author', text: NT.isAuthor, onClick: () => { no(); note(NT.authorLater); } }),
+      h('button', { className: 'tb', type: 'button', 'data-act': 'ns-is-hero', text: NT.isHero, onClick: () => { heroes.add(name.trim()); box.hidden = true; note(''); yes(); } })));
+  }
+  const askMe = () => { meAsk.hidden = !doubt(st.me); if (!meAsk.hidden) askIn(meAsk, st.me, () => meIn.focus(), () => { st.me = meIn.value = ''; meAsk.hidden = true; paintPreview(); meIn.focus(); }); return !meAsk.hidden; };
+  meIn.addEventListener('change', askMe); meIn.addEventListener('input', () => { meAsk.hidden = true; });
   const peopleBox = h('div', { className: 'ns-people' }), chatBox = h('div', { className: 'ns-chat' });
   const createBtn = h('button', { className: 'tb main ns-create', type: 'button', 'data-act': 'ns-create', text: NT.create });
   const cancelBtn = h('button', { className: 'md-link', type: 'button', 'data-act': 'ns-cancel', text: NT.cancel, onClick: () => p.onCancel() });
@@ -117,14 +149,18 @@ export function drawNewStory(host, p) {
   function drawPeople() {
     clear(peopleBox);
     st.people.forEach((pd, i) => {
-      const nameIn = textIn('ns-person', pd.name, NT.otherPh(i), 30, (v) => { pd.name = v; });
+      const ask = h('div', { className: 'pp-ask', role: 'alert', 'data-act': 'ns-ask' }), nameIn = textIn('ns-person', pd.name, NT.otherPh(i), 30, (v) => { pd.name = v; ask.hidden = true; });
+      ask.hidden = true;
+      const asks = () => { ask.hidden = !doubt(pd.name); if (!ask.hidden) askIn(ask, pd.name, () => nameIn.focus(), () => { if (st.people.length > 1) st.people.splice(st.people.indexOf(pd), 1); else pd.name = ''; autoType(); drawPeople(); drawChat(); paintPreview(); peopleBox.querySelector('[data-act="ns-person"]').focus(); }); };
+      nameIn.addEventListener('change', asks);
       const row = h('div', { className: 'ns-person', 'data-i': String(i) },
         face(pd.name, pd.color, pd.pic && pd.pic.url),
-        h('div', { className: 'ns-person-main' }, nameIn,
+        h('div', { className: 'ns-person-main' }, nameIn, ask,
           swatches(pd.color, (c) => { pd.color = c; drawPeople(); paintPreview(); }, NT.color(pd.name || '')),
           h('div', { className: 'ns-photo' }, photoPart(pd, () => { if (pd.pic && !urls.includes(pd.pic.url)) urls.push(pd.pic.url); st.err = ''; paintErr(); drawPeople(); paintPreview(); }, note))),
         st.people.length > 1 ? h('button', { className: 'md-x', type: 'button', 'data-act': 'ns-person-x', title: NT.removePerson, 'aria-label': NT.removePerson, text: '×', onClick: () => { st.people.splice(i, 1); autoType(); drawPeople(); drawChat(); paintPreview(); } }) : null);
       peopleBox.append(row);
+      if (doubt(pd.name)) asks(); // список собрали заново – вопрос остаётся
     });
     if (st.people.length < MAX_PEOPLE) {
       peopleBox.append(h('button', { className: 'ns-add', type: 'button', 'data-act': 'ns-add-person', text: '+ ' + NT.addPerson, onClick: () => {
@@ -166,6 +202,7 @@ export function drawNewStory(host, p) {
 
   async function create() {
     if (st.busy) return;
+    if (askMe() || st.people.some((x) => doubt(x.name))) { const b = host.querySelector('[data-act="ns-ask"]:not([hidden]) button'); if (b) { b.focus(); return; } }
     const form = { title: st.title.trim(), episode: st.episode.trim() || NT.episodeDef, me: st.me.trim(), meColor: st.meColor, people: st.people.map((x) => ({ name: x.name.trim(), color: x.color })), type: st.type, chat: (st.chat || st.title).trim() };
     if (form.type === 'private') form.chat = '';
     const bad = formProblem(form) || st.people.map((x) => photoProblem(x.name.trim(), x.pic)).find(Boolean) || '';
@@ -186,7 +223,7 @@ export function drawNewStory(host, p) {
     h('div', { className: 'ns-form' },
       h('div', { className: 'ns-head' }, h('h2', { text: NT.newStory }), h('span', { className: 'ns-sub', text: NT.sub })),
       h('section', { className: 'ns-card' }, field(NT.title, titleIn), field(NT.episode, epIn)),
-      h('section', { className: 'ns-card' }, h('h3', { text: NT.me }), h('p', { className: 'ns-sub', text: NT.meSub }), meIn),
+      h('section', { className: 'ns-card' }, h('h3', { text: NT.me }), h('p', { className: 'ns-sub', text: NT.meSub }), meIn, meAsk),
       h('section', { className: 'ns-card' }, h('h3', { text: NT.others }), h('p', { className: 'ns-sub', text: NT.othersSub }), peopleBox),
       h('section', { className: 'ns-card' }, h('h3', { text: NT.chat }), chatBox),
       h('div', { className: 'ns-foot' }, err, cancelBtn, createBtn)),

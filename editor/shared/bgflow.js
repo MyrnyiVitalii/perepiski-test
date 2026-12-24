@@ -138,12 +138,13 @@ function walk(C, from, P, use, full = false) {
 // Кусок – все места одного фона, что идут подряд сверху вниз (сцены, кнопки и стрелки между ними). На одной высоте разные
 // фоны (ветки) – куски стоят рядом, до BG_TRACKS полосок. ci – номер цвета (по порядку появления фона).
 // → { blocks: [{ id, file, ci, y1, y2, track, tracks, nodes: [id карточек], spans: [{ node, y1, y2 }],
-//      starts: [{ key, item, y, node, cond }] }] } – starts: где этот фон ставят (строка «фон»); cond – «если …», сработает не всегда
+//      starts: [{ key, item, y, node, cond }] }], starts: [все строки «фон»: ещё и file, '' – «без фона»] }
+//    – starts: где этот фон ставят (строка «фон»); cond – «если …», сработает не всегда
 export const BG_TRACKS = 3;
 export function bgBlocks(L, flow, story) {
   const parts = new Map(), gi = new Map(flow.files.map((f, i) => [f, i])); // файл → [{ y1, y2, node? }]
   const put = (f, y1, y2, node, x) => { if (!f || y2 <= y1) return; if (!parts.has(f)) parts.set(f, []); parts.get(f).push({ y1, y2, node: node || '', x: x || 0 }); };
-  const starts = new Map();
+  const starts = new Map(), all = [];
   const sceneOf = (n) => (!n ? null : n.id.startsWith('s:') ? n.key : n.owner ? sceneOf(L.byId.get(n.owner)) : n.vote || n.scene || null);
   for (const n of L.nodes) {
     const k = sceneOf(n), s = k ? flow.scenes.get(k) : null;
@@ -159,7 +160,8 @@ export function bgBlocks(L, flow, story) {
     for (const [i, f] of s.sets) {
       const node = story ? story.scenes[k].items[i] : null;
       if (!starts.has(f)) starts.set(f, []);
-      starts.get(f).push({ key: k, item: i, y: yAt(i), node: n.id, cond: !!node && node.t === 'cond' });
+      const s0 = { key: k, item: i, y: yAt(i), node: n.id, cond: !!node && node.t === 'cond', file: f };
+      starts.get(f).push(s0); all.push(s0);
     }
   }
   // стрелки: фон конца сцены идёт дальше, если он есть и в начале следующей. Стрелок бывают тысячи: у одинаковых пар
@@ -215,5 +217,46 @@ export function bgBlocks(L, flow, story) {
     i = j;
   }
   for (const b of blocks) delete b.done;
-  return { blocks };
+  return { blocks, starts: all };
+}
+// Чем кончается кусок b: строка «фон», что стоит ровно на его нижнем крае (другой фон или «без фона»); null – ничем
+export function bgNext(b, starts) {
+  const l = starts.filter((s) => s.file !== b.file && Math.abs(s.y - b.y2) < 1.5);
+  return l.find((s) => b.nodes.includes(s.node)) || l[0] || null;
+}
+
+// Край фона на одно сообщение выше или ниже (кнопки «Чуть выше», «Чуть ниже», стрелки на клавиатуре).
+// at – { key, item }: где край сейчас (item – строка «фон»; или место конца сцены, если строки ещё нет); dir – -1 или 1.
+// Переключения чата не считаются; через другой фон край не перескакивает. В соседнюю сцену – только если путь туда один:
+// у развилки «чуть ниже» поставило бы фон лишь одной ветке.
+// → { key, after } – после какого пункта встанет (как у переноса строки) | null – дальше некуда
+export function bgStep(story, at, dir) {
+  const sc = story.scenes[at.key];
+  if (!sc) return null;
+  const items = sc.items, t = (j) => { const x = inner(items[j]); return x ? x.t : ''; };
+  let j = at.item + dir;
+  while (items[j] && t(j) === 'room') j += dir;
+  if (dir < 0) {
+    if (j >= 0) return t(j) === 'bg' ? null : { key: at.key, after: j - 1 };
+    const k = lone(story, at.key, -1);
+    return k ? { key: k, after: sceneEnd(story.scenes[k]) - 1 } : null;
+  }
+  if (j < sceneEnd(sc)) return t(j) === 'bg' ? null : { key: at.key, after: j };
+  const k = lone(story, at.key, 1);
+  return k ? { key: k, after: -1 } : null;
+}
+// Номер пункта, на котором сцена кончается (кнопки, переход, конец) – сразу перед ним последнее место для фона
+export const sceneEnd = (sc) => { const i = sc.items.findIndex((n) => ['choice', 'jump', 'end'].includes(n.t) && !n.cond); return i < 0 ? sc.items.length : i; };
+// Единственный сосед: из key можно попасть только в него, и в него – только из key
+function lone(story, key, dir) {
+  const order = story.sceneOrder || [], outs = new Map(order.map((k, i) => {
+    const s = story.scenes[k], e = sceneEnd(s), to = new Set();
+    s.items.slice(0, e + 1).forEach((n) => { const x = inner(n); if (x && x.t === 'jump') to.add(x.target); if (x && x.t === 'choice') for (const o of x.options) to.add(o.target); });
+    if (e === s.items.length && order[i + 1]) to.add(order[i + 1]);
+    return [k, to];
+  }));
+  const into = (k) => order.filter((q) => outs.get(q).has(k));
+  if (dir > 0) { const [to] = outs.get(key); return outs.get(key).size === 1 && has(story.scenes, to) && to !== key && into(to).length === 1 ? to : null; }
+  const from = into(key);
+  return from.length === 1 && from[0] !== key && outs.get(from[0]).size === 1 && key !== order[0] ? from[0] : null;
 }

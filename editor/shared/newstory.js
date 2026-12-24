@@ -12,6 +12,8 @@ export const COLOR_NAMES = COLORS.map((c) => c.name);
 // главный герой – фиолетовый, остальные по кругу, без повторов, пока цветов хватает
 const OTHER_COLORS = COLOR_NAMES.filter((c) => c !== 'фиолетовый');
 export const autoColor = (i) => OTHER_COLORS[i % OTHER_COLORS.length];
+// Имя нового героя похоже на слова автора: спрашиваем, что это, – героя могут звать и так
+export const likeAuthor = (name) => /^(автор|рассказчик|слова автора)$/i.test(String(name).trim().replace(/\s+/g, ' '));
 export const MAX_PEOPLE = 12, MAX_NAME = 30, MAX_TITLE = 80;
 export const SAMPLE = 'Привет! Ты здесь?';
 export const FIRST_SCENE = 'начало';

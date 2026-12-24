@@ -5,6 +5,7 @@
 // Чистый модуль: без страницы и без node:*.
 import { kindOf, innerNode } from './kinds.js';
 import { addKinds, addIdOf } from './addkinds.js';
+import { chapterRef } from './chapterwords.js';
 
 const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k);
 const TIME_RE = /^\d{1,2}:\d{2}$/;
@@ -99,7 +100,7 @@ export function rowActions(story, key, L, i, clip, itemsOf) {
         if (!L2) continue;
         let after = L2.items.length - 1;
         while (after >= -1 && !placeOk(L2, after)) after--;
-        if (after >= -1) moves.push({ act: 'to-scene', label: `В сцену «${name}»`, op: rowOps.move(L, scene, i, after, name, L2) });
+        if (after >= -1) moves.push({ act: 'to-scene', label: `В главу ${chapterRef(story, k2)}`, op: rowOps.move(L, scene, i, after, name, L2) });
       }
     }
     if (moves.length) place.push({ act: 'move', label: 'Передвинуть', key: 'Alt + ↑ ↓', list: moves });

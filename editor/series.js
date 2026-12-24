@@ -96,8 +96,8 @@ export function drawSeries(host, ser, { onEpisode, counts } = {}) {
         d.pocket.chain.slice(0, 6).forEach((k, j, all) => g.append(s('circle', { class: 'dot small', cx: cx + (x2 - cx) * (j + 1) / (all.length + 1), cy: sy - hgt + 1, r: 3.5, title: k })));
       }
       if (d.pocket && d.pocket.kind === 'fork') drawFork(g, d.pocket, cx, sy);
-      if (d.kind === 'vote') g.append(s('path', { class: 'dot vote', d: `M${cx},${sy - 9} L${cx + 9},${sy} L${cx},${sy + 9} L${cx - 9},${sy} z`, title: d.name }));
-      else g.append(s('circle', { class: 'dot' + (d.dead.length ? ' dead' : '') + (i === 0 && d.pocket && d.pocket.replay ? ' replay' : ''), cx, cy: sy, r: 6.5, title: d.name }));
+      if (d.kind === 'vote') g.append(s('path', { class: 'dot vote', d: `M${cx},${sy - 9} L${cx + 9},${sy} L${cx},${sy + 9} L${cx - 9},${sy} z`, title: d.full }));
+      else g.append(s('circle', { class: 'dot' + (d.dead.length ? ' dead' : '') + (i === 0 && d.pocket && d.pocket.replay ? ' replay' : ''), cx, cy: sy, r: 6.5, title: d.full }));
       if (d.dead.length) g.append(s('text', { class: 'dead-mark', x: cx, y: sy - 15, text: '✝', title: d.dead.map((w) => T.died(w)).join(', ') }));
       g.append(s('text', { class: 'dot-name', x: cx + 3, y: sy + 16, transform: `rotate(40 ${cx + 3} ${sy + 16})`, text: cut(d.name, 14) }));
     });

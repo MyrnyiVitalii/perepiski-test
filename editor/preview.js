@@ -12,6 +12,7 @@
 //   preview.place()  – строка сообщения посередине экрана (после goTo и нажатия на сообщение – их строка) или null
 //   preview.marked()  – строка выбранного (обведённого) сообщения, если его сейчас видно, иначе null
 //   preview.on('pick' | 'place', fn)  – fn({ line, scene }): нажали на сообщение | человек перелистал. → функция «отписаться»
+//   preview.on('head', fn)  – нажали на шапку чата; fn вернула true – свой список участников не открываем
 //   preview.pause()  – чат спрятали: звонок и голосовое молчат. preview.close() – убрать переписку (перед другой серией)
 import { useMemory } from '../js/storage.js';
 
@@ -35,7 +36,7 @@ let spot = null;   // { id, top } – сообщение у середины э�
 let lastLine = null;
 let themed = false; // тема оформления уже поставлена
 let mark = null;   // { line, id } – выбранное сообщение: обведено, пока не выберут другое
-const subs = { pick: new Set(), place: new Set() };
+const subs = { pick: new Set(), place: new Set(), head: new Set() };
 
 // Действия – по очереди: правка, пока открывается чат, ждёт
 let queue = Promise.resolve();
@@ -204,7 +205,7 @@ const load = (given = {}) => inTurn(async () => {
     story = own.hush(own.calm(story), (n) => has.has(m.sounds.soundName(n)));
   }
   if (errors.length || !story.sceneOrder.length) {
-    const e = errors[0] || { line: 0, msg: 'В истории нет ни одной сцены' };
+    const e = errors[0] || { line: 0, msg: 'В истории нет ни одной главы' };
     return { ok: false, error: (e.line ? `Строка ${e.line}: ` : '') + e.msg, line: e.line || 0 };
   }
   const opts = { carry: g.carry, votes: g.votes }, limit = m.test.deadline(LOAD_MS);
@@ -269,7 +270,7 @@ const goTo = (line, { quiet = false } = {}) => inTurn(async () => {
   let run = cur.run, it = m.run.itemOf(run, target), atBtn = m.run.atChoice(run, target), row = rowFor(it, target), moved = false, exact = true;
   if (!row && !atBtn) {
     run = m.run.runTo(cur.run, target, m.test.deadline(GOTO_MS));
-    if (!run) return { ok: false, error: 'До этого места не дойти: к сцене нет стрелок или её закрывает условие «если …»' };
+    if (!run) return { ok: false, error: 'До этого места не дойти: к главе нет стрелок или её закрывает условие «если …»' };
     cur.run = run;
     exact = run.exact;
     chat.show(null, run.runner, null);
@@ -323,6 +324,7 @@ root.addEventListener('scroll', (e) => { if (e.target === feedEl()) { if (!laidO
 let downAt = 0;
 root.addEventListener('pointerdown', () => { downAt = performance.now(); }, { capture: true, passive: true });
 root.addEventListener('click', (e) => {
+  if (e.target.closest('.top-titles') && [...subs.head].some((fn) => fn())) { e.stopPropagation(); return; }
   placeSoon();
   const row = e.target.closest('.feed-list > [data-item]');
   if (!cur || !row || !e.target.closest('.bubble, .sticker, .sys, .outvoice, .endcard') || e.target.closest('.ava, .end-btns')) return;

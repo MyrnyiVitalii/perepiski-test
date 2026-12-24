@@ -13,7 +13,7 @@ export const pathColor = (i) => shared(i + 1);
 const isMsg = (r) => !!r && (r.t === 'item' || r.t === 'opt') && r.look === 'msg';
 const same = (a, b) => isMsg(a) && isMsg(b) && a.who === b.who && a.lane === b.lane && a.room === b.room;
 
-// on – действия: file(имя) – фото или звук из телефона, face(герой) – его картинка, tap(id), play(id), slot(место), way(id, n), pen(id, n), addWay(id), dropPick(id), join(id), endHere(id), morePick(id), edInput, edKey
+// on – действия: file(имя) – фото или звук из телефона, face(герой) – его картинка, tap(id), play(id), slot(место), way(id, n), pen(id, n), addWay(id), dropPick(id), join(id), endHere(id), morePick(id), toEnd(), edInput, edKey
 export function makeFeedView(box, on) {
   const kept = new Map(); // ключ → { el, sig, edit }
   let ed = null;          // поле в сообщении, которое правят
@@ -89,7 +89,7 @@ export function makeFeedView(box, on) {
   }
   function finEl(r, empty) {
     const l = r.lane, b = (label, cls, fn) => h('button', { type: 'button', class: 'o-btn ' + cls, onclick: () => fn(r.id) }, label);
-    return h('section', { class: 'o-fin' }, h('b', {}, empty ? T.finEmpty : T.finTitle(l.fresh ? T.way(l.opt + 1) : l.label)),
+    return h('section', { class: 'o-fin' }, h('b', {}, empty ? T.finEmpty(l.fresh ? '' : l.label) : T.finTitle(l.fresh ? T.way(l.opt + 1) : l.label)),
       h('div', { class: 'two' }, b(T.join, 'pri', on.join), b(T.endHere, '', on.endHere), b(T.morePick, 'txt', on.morePick)));
   }
 
@@ -106,7 +106,7 @@ export function makeFeedView(box, on) {
       room = rows[j - 1] && rows[j - 1].room === r.room ? r.room : '';
       slot(j, laneHere);
       room = placeAt(feed, S.mark).room;
-      if (j === at && r.t !== 'fin' && S.mark) push('mark', '', () => h('div', { class: 'o-mark' }, T.mark), feed.laneOf.get(S.mark.scene));
+      if (j === at && r.t !== 'fin' && S.mark) push('mark', '', () => h('div', { class: 'o-mark' }, h('span', {}, T.mark), h('button', { type: 'button', onclick: () => on.toEnd() }, T.markHere)), feed.laneOf.get(S.mark.scene));
       room = r.room || '';
       const f = { sel: S.sel === r.id, edit: S.edit === r.id, moving: S.move === r.id };
       if (isMsg(r)) { f.first = !same(rows[j - 1], r); f.last = !same(r, rows[j + 1]); }
@@ -116,12 +116,13 @@ export function makeFeedView(box, on) {
       else if (r.t === 'room') add(r.room, () => h('div', { class: 'o-room' }, ic('one', 21), h('span', {}, T.privateOf(story.me, r.room))));
       else if (r.t === 'end') add(r.title, () => endEl(r, f));
       else if (r.t === 'pick') add(JSON.stringify([r.locked, r.call, r.options.map((o) => [o.label, o.fresh, o.count, o.empty, o.on, o.trust])]), () => pickEl(r, f));
-      else if (r.t === 'fin') { const prev = rows[j - 1], empty = !prev || prev.t === 'pick'; add(`${r.lane.label}|${r.lane.opt}|${empty}`, () => finEl(r, empty)); }
+      else if (r.t === 'fin') { const prev = rows[j - 1], empty = !prev || prev.t === 'pick' || prev.t === 'opt'; add(`${r.lane.label}|${r.lane.opt}|${empty}`, () => finEl(r, empty)); }
       else if (r.t === 'meet') add('', () => { const s = ic('fork', 20); s.setAttribute('class', 'dn'); return h('div', { class: 'o-meet' }, s, h('span', {}, T.meet)); });
       else if (r.t === 'loop') add('', () => h('div', { class: 'o-meet' }, ic('again', 20), h('span', {}, T.loop)));
     });
-    room = '';
+    room = rows.length ? rows[rows.length - 1].room : ''; // место под последним – в его чате
     slot(rows.length, null);
+    room = '';
     if (hint) push('hint', JSON.stringify(hint), () => h('div', { class: 'o-hintrow' }, hint.map((x) => h('span', {}, x))), null);
 
     const now = new Set();

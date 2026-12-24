@@ -32,20 +32,20 @@ const quote = (list) => list.map((x) => `«${x}»`).join(', ');
 export const TM = {
   few: 'У выбора должно остаться хотя бы два варианта',
   full: 'Больше четырёх вариантов нельзя',
-  noChoice: 'В этой сцене нет выбора',
-  first: 'Первую сцену удалить нельзя: с неё начинается серия',
-  optArrow: 'Стрелку кнопки отдельно не убрать: кнопка всегда ведёт в сцену. Удалите вариант или поведите стрелку в другое место',
+  noChoice: 'В этой главе нет выбора',
+  first: 'Первую главу удалить нельзя: с неё начинается серия',
+  optArrow: 'Стрелку кнопки отдельно не убрать: кнопка всегда ведёт в главу. Удалите вариант или поведите стрелку в другое место',
   endArrow: 'У конца серии нет стрелки',
   inside: 'Ветку нельзя перенести внутрь неё самой',
-  broken: 'Стрелка никуда не ведёт – сначала поведите её в сцену',
-  toVote: 'В сцену после голосования стрелки не ведут: на ней серия кончается',
-  into: 'Выберите, куда поведут стрелки, которые вели в эту сцену',
-  place: 'Не нашёл места для новой сцены: в серии нет сцены, которая кончается переходом или концом',
+  broken: 'Стрелка никуда не ведёт – сначала поведите её в главу',
+  toVote: 'В главу после голосования стрелки не ведут: на ней серия кончается',
+  into: 'Выберите, куда поведут стрелки, которые вели в эту главу',
+  place: 'Не нашёл места для новой главы: в серии нет главы, которая кончается переходом или концом',
   noHero: 'В серии нет героев – сначала добавьте героя',
-  dup: 'В файле две сцены с одним именем – исправьте в VS Code',
-  cr: 'В сцене есть одиночный знак конца строки – исправьте в VS Code',
+  dup: 'В файле две главы с одним именем – исправьте в VS Code',
+  cr: 'В главе есть одиночный знак конца строки – исправьте в VS Code',
   parse: (ln) => `Не нашёл в строке ${ln}, куда она ведёт – исправьте в VS Code`,
-  outside: (a, b) => `В сцену «${a}» ведёт ещё и «${b}» – сначала поведите ту стрелку в другое место`,
+  outside: (a, b) => `В главу «${a}» ведёт ещё и «${b}» – сначала поведите ту стрелку в другое место`,
   loop: (names) => `Получится круг без выхода к концу серии: ${quote(names)}`,
   error: (msg) => `После правки в серии появится ошибка: ${msg}`,
 };
@@ -390,7 +390,7 @@ const ACTS = {
       if (s.line != null) { T.touch(s.scene); T.setLine(s.line, T.indent(s.line) + '[конец]'); } else T.appendLine(s.scene, '[конец]');
       return s.scene;
     }
-    if (!T.real(op.to)) no('to', 'Такой сцены в серии нет');
+    if (!T.real(op.to)) no('to', 'Такой главы в серии нет');
     T.read(op.to);
     if (H.afterVote(T.st, op.to)) no('dead', TM.toVote);
     if (op.to === s.target && !op.src.broken) return s.scene; // и так ведёт сюда
@@ -404,7 +404,7 @@ const ACTS = {
     if (!Array.isArray(op.from) || !op.from.length || op.from.length > 50 || !WHAT.includes(op.what)) no('op', 'Непонятная правка');
     const from = op.from.map(T.srcAt), to = op.to;
     if (to == null) return T.atEnd(from, op.what); // стрелка в «Конец серии»
-    if (!T.real(to)) no('to', 'Такой сцены в серии нет');
+    if (!T.real(to)) no('to', 'Такой главы в серии нет');
     T.read(to);
     if (H.afterVote(T.st, to)) no('dead', TM.toVote);
     for (const s of from) if (s.target !== to) T.STALE();
@@ -607,7 +607,7 @@ export function treeGuard(engine, oldParsed, newParsed, step, X) {
   const removed = new Set(info.removed), added = new Set(info.added);
   const keep = a.sceneOrder.filter((k) => !removed.has(k)), now = b.sceneOrder.filter((k) => !added.has(k));
   if (X.stable(keep) !== X.stable(now) || b.sceneOrder.filter((k) => added.has(k)).length !== added.size || [...removed].some((k) => own(b.scenes, k))) {
-    problems.push({ code: 'scenes', msg: 'Правка добавила или убрала не те сцены' });
+    problems.push({ code: 'scenes', msg: 'Правка добавила или убрала не те главы' });
   } else {
     const exp = X.remapLines(a, X.fwd);
     for (const k of removed) delete exp.scenes[k];

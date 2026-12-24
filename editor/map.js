@@ -5,6 +5,9 @@ import { wrap, cut } from './shared/mapmodel.js';
 import { s, tspans, arrowDefs } from './svg.js';
 import { h, clear } from './dom.js';
 import { T } from './texts.js';
+import { chapterFull, chapterRef } from './shared/chapterwords.js';
+
+let st = null; // история, чья схема рисуется
 
 // Значки изменений одной строкой: зелёный – рост, красный – спад, серый – «= число», «своя реплика»
 function badgeParts(row, budget) {
@@ -24,11 +27,11 @@ const voteTag = (row) => (row.vote ? (row.vote.canon ? T.canon : T.notCanon) : '
 
 // Куда ведёт строка кармана, если не туда, где сходятся кнопки: назад, в другую ветку, конец серии, нет сцены
 function rowNote(r, p, direct) {
-  if (r.link) return { text: r.back ? T.backTo(r.link) : T.goesTo(r.link), cls: 'b-link' };
+  if (r.link) return { text: r.back ? T.backTo(chapterFull(st, r.link)) : T.goesTo(chapterFull(st, r.link)), cls: 'b-link' };
   if (r.end) return { text: T.endHere, cls: 'b-own' };
-  if (r.broken) return { text: T.noSuchScene(r.target), cls: 'b-down' };
+  if (r.broken) return { text: T.noSuchScene(chapterRef(st, r.target)), cls: 'b-down' };
   if (r.noTarget) return { text: T.noTarget, cls: 'b-down' };
-  if (direct && r.target === p.to) return { text: T.straightTo(r.target), cls: 'b-own' };
+  if (direct && r.target === p.to) return { text: T.straightTo(chapterFull(st, r.target)), cls: 'b-own' };
   return null;
 }
 
@@ -37,7 +40,7 @@ function rowNote(r, p, direct) {
 function cardIcons(g, el, cnt) {
   const c = el.card, y = el.row ? 37 : 21;
   for (const x of g.querySelectorAll('.c-err, .c-err-n, .c-warn, .c-if')) x.remove();
-  const name = s('text', { class: 'c-name', x: 12, y, text: cut(c.name, c.hasCond || cnt.E || cnt.W ? 17 : 22) });
+  const name = s('text', { class: 'c-name', x: 12, y, text: cut(chapterFull(st, c.key), c.hasCond || cnt.E || cnt.W ? 17 : 22) });
   const old = g.querySelector('.c-name');
   if (old) old.replaceWith(name); else g.append(name);
   let ix = el.w - 10;
@@ -54,7 +57,7 @@ function drawCard(el, sel, onScene, counts) {
   const g = s('g', { class: `card k-${el.kind}${sel === el.key ? ' sel' : ''}`, 'data-key': el.key, transform: `translate(${el.x},${el.y})`, tabindex: '0', role: 'button',
     onClick: () => onScene(el.key) });
   g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onScene(el.key); } });
-  const tip = [c.name, c.first, c.vars, c.deaths.map((d) => T.died(d.who)).join(', ')].filter(Boolean).join('\n');
+  const tip = [chapterFull(st, c.key), c.first, c.vars, c.deaths.map((d) => T.died(d.who)).join(', ')].filter(Boolean).join('\n');
   g.append(s('rect', { class: 'card-bg', width: el.w, height: el.h, rx: 10, title: tip }));
   let y = 21;
   if (el.row) {
@@ -81,8 +84,8 @@ function drawVote(el, model, sel, onScene) {
   const g = s('g', { class: `card k-vote${sel === el.key ? ' sel' : ''}`, 'data-key': el.key, transform: `translate(${el.x},${el.y})`, tabindex: '0', role: 'button',
     onClick: () => onScene(el.key) });
   g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onScene(el.key); } });
-  g.append(s('rect', { class: 'card-bg', width: el.w, height: el.h, rx: 10, title: v ? `${T.vote(v.id)}\n${v.question}\n` + v.options.map((o) => `${o.n}. ${o.full}`).join('\n') : el.card.name }));
-  g.append(s('text', { class: 'c-vote', x: 12, y: 21, text: v ? T.vote(v.id) : el.card.name }));
+  g.append(s('rect', { class: 'card-bg', width: el.w, height: el.h, rx: 10, title: v ? `${T.vote(v.id)}\n${v.question}\n` + v.options.map((o) => `${o.n}. ${o.full}`).join('\n') : chapterFull(st, el.card.key) }));
+  g.append(s('text', { class: 'c-vote', x: 12, y: 21, text: v ? T.vote(v.id) : chapterFull(st, el.card.key) }));
   if (!v) return g;
   wrap(v.question, 25, 2).forEach((t, i) => g.append(s('text', { class: 'c-msg', x: 12, y: 41 + i * 16, text: t })));
   v.options.slice(0, 4).forEach((o, i) => g.append(s('text', { class: 'c-vopt', x: 12, y: 86 + i * 18, text: cut(`${o.n}. ${o.full}`, 25) })));
@@ -141,6 +144,7 @@ function pickCols(model, story, avail) {
 const layoutSig = (lay) => [lay.width, lay.height, ...lay.cards.map((c) => `${c.key}:${c.x},${c.y}`), ...lay.chips.map((c) => `${c.x},${c.y}`)].join('|');
 
 export function drawEpisode(host, model, story, { onScene, selected, counts } = {}) {
+  st = story;
   clear(host);
   const { lay } = pickCols(model, story, host.clientWidth);
   const svg = s('svg', { class: 'map', width: lay.width, height: lay.height, viewBox: `0 0 ${lay.width} ${lay.height}`, role: 'img', 'aria-label': T.mapLabel });

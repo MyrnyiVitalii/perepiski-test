@@ -3,7 +3,7 @@ import { bidiShow } from './shared/bidi.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 // только эти атрибуты: никаких href, xlink:href, on…, style (замечания безопасности к E3, пункт 4)
-const ATTRS = /^(class|id|x|y|x1|y1|x2|y2|cx|cy|r|rx|ry|width|height|viewBox|d|transform|tabindex|role|aria-label|data-[a-z]+|marker-end|refX|refY|markerWidth|markerHeight|orient)$/;
+const ATTRS = /^(class|id|x|y|x1|y1|x2|y2|cx|cy|r|rx|ry|width|height|viewBox|d|transform|tabindex|role|aria-label|data-[a-z]+|marker-end|refX|refY|markerWidth|markerHeight|markerUnits|orient)$/;
 
 // s('rect', { x: 1, class: 'a' }, …дети); onClick – обработчик; title – подсказка (<title>)
 // Текст и подсказки – с метками вместо невидимых знаков направления (⟨RLO⟩)

@@ -5,7 +5,7 @@ import { storyInfo, NO_TITLE } from './info.js';
 import { makeEdit } from './edit.js';
 import { hasPhotos, findHoles } from './holes.js';
 import { WARN_FILE, MAX_FILE, checkText } from './copyfile.js';
-import { screen, h, ic, pageHead, note, field, toggle, btn, go, back, cameFrom, onLeave, toast, toastNext, alive } from './ui.js';
+import { screen, h, ic, pageHead, note, field, toggle, btn, go, back, cameFrom, onLeave, toast, hideToast, toastNext, alive } from './ui.js';
 import { pic } from './file.js';
 import { T, countLine } from './texts.js';
 import { handOver, appUrl, wordsToo } from './download.js';
@@ -27,7 +27,8 @@ export async function openSend(root, store, id) {
     try { await navigator.clipboard.writeText(words()); toast(T.shareCopied); } catch (e) { const r = document.createRange(); r.selectNodeContents(wordsP); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast(T.shareCopyNo); }
   } }, T.shareCopy);
   const send = btn(T.sendGo, 'pri', async () => {
-    if (!file || send.disabled) return;
+    if (!ok) { toast(T.sendFirst); return; }
+    if (!file) return;
     const r = await handOver(file, true, words());
     if (r === 'stop') return;
     if (!r) { toast(T.copyFail); return; }
@@ -35,7 +36,7 @@ export async function openSend(root, store, id) {
     await store.copied(id).catch(() => {});
   }, 'share');
   const word = send.lastChild; // надпись на кнопке – последней строкой
-  const paint = () => { send.disabled = !ok || !file; word.textContent = busy && ok ? T.sendWait : T.sendGo; };
+  const paint = () => { send.disabled = ok && !file; send.setAttribute('aria-disabled', String(!ok || !file)); word.textContent = busy && ok ? T.sendWait : T.sendGo; };
   async function pack() {
     const me = ++turn;
     file = null; stale = false; busy = true; paint();
@@ -82,7 +83,8 @@ export async function openSend(root, store, id) {
   const me = screen(root, pageHead(T.toFriend, async () => { flush(); await line; back(cameFrom('#own/w/' + id)); }), h('main', { class: 'o-body' },
     h('div', { class: 'o-card' }, face, h('span', { class: 'm' }, card, h('small', {}, countLine(rec)), h('small', { class: 'o-fict' }, T.fict))), name ? name.el : null, holes,
     warn('one', T.sendReal), photos ? warn('photo', T.sendPhoto) : null,
-    toggle(photos ? T.sendOk : T.sendOkNo, '', ok, (v) => { ok = v; flush(); paint(); store.setFriendOk(id, v).catch(() => {}); }).el, note(T.sendText), say, h('p', { class: 'o-grp' }, wordsToo() ? T.shareWith : T.shareAlone), wordsP, copyB), h('div', { class: 'o-foot pad' }, send));
+    note(T.sendText), say, h('p', { class: 'o-grp' }, wordsToo() ? T.shareWith : T.shareAlone), wordsP, copyB), h('div', { class: 'o-foot pad' },
+    toggle(photos ? T.sendOk : T.sendOkNo, '', ok, (v) => { ok = v; if (v) hideToast(); flush(); paint(); store.setFriendOk(id, v).catch(() => {}); }).el, send));
   await begin();
   await new Promise((r) => setTimeout(r, 60));
   if (alive(me) && findHoles(parsed, rec.text, media).bad.length) holes.replaceChildren(h('div', { class: 'o-li' }, h('span', { class: 'o-amb' }, ic('warn')), h('span', { class: 'm' }, T.sendHoles), h('button', { type: 'button', class: 'o-lk', onclick: async () => { flush(); await line; go('#own/c/' + id, true); } }, T.sendSee)));

@@ -13,8 +13,8 @@ const AT_ONCE = 4;
 const FIRST_ROWS = 6;     // серию только открыли – столько первых сообщений уже пришло: видно, что это за переписка
 const SAY_MS = 9000;      // «до этого места не дойти» – прочитали и убрали
 
-// app – сетка окна; deps: onPick({ line, scene }), onKeys(событие клавиши в рамке)
-export function makeLive(app, { onPick, onKeys }) {
+// app – сетка окна; deps: onPick({ line, scene }), onHead() – нажали на шапку чата, true – занято нами, onKeys(событие клавиши в рамке)
+export function makeLive(app, { onPick, onHead, onKeys }) {
   let frame = null, win = null, ready = null;
   let src = null;      // что показать: { id, text, story, why, media, sound, own, carry, quiet } – от окна
   let shown = null;    // что показано: { id, text, files } (files – какой по счёту набор файлов)
@@ -55,6 +55,7 @@ export function makeLive(app, { onPick, onKeys }) {
         try { win = frame.contentWindow; p = win.preview; } catch { /* вместо страницы – ошибка браузера */ }
         if (!p) { win = null; resolve(null); return; }
         p.on('pick', (e) => onPick(e));
+        p.on('head', () => onHead());
         // клавиши и нажатия в рамке до окна не доходят: Ctrl + Z, Ctrl + S – сюда, открытые меню закрыть
         win.addEventListener('keydown', (e) => onKeys(e), true);
         win.addEventListener('pointerdown', () => el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })), true);

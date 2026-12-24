@@ -3,6 +3,8 @@
 import { badge } from './shared/mapmodel.js';
 import { eventWords } from './shared/chatview.js';
 import { condWords as lockWords, sayCond } from './shared/condwords.js';
+import { chapterFull, chapterRef } from './shared/chapterwords.js';
+import { colorClass } from './shared/treecards.js';
 import { h, clear, srcSpan } from './dom.js';
 import { T } from './texts.js';
 
@@ -19,6 +21,9 @@ export const colorOf = (story, who) => {
   return own(COLORS, name) ? COLORS[name] : '#6f6a63';
 };
 
+// цвет имени – светлый вариант того же цвета: на тёмном его видно (style.css)
+export const nameColor = (story, who) => `var(--${colorClass(story, who)})`;
+
 const badgeEl = (b) => h('span', { className: 'bdg b-' + b.tone, text: b.text });
 
 function msgEl(story, n, tag) {
@@ -26,7 +31,7 @@ function msgEl(story, n, tag) {
   const body = n.text || '';
   const media = n.file ? (n.kind === 'voice' ? T.voice(n.file) : T.photo(n.file)) : '';
   const who = h('span', { className: 'who', text: me ? story.me || n.who : n.who });
-  if (!me) who.style.color = colorOf(story, n.who); // CSSOM, не атрибут style – CSP разрешает
+  if (!me) who.style.color = nameColor(story, n.who); // CSSOM, не атрибут style – CSP разрешает
   return h('div', { className: 'bubble ' + (me ? 'me' : 'them') },
     tag ? h('span', { className: 'if-tag', text: T.ifTag(tag) }) : null,
     who,
@@ -116,7 +121,7 @@ export function drawScene(panel, { story, key, lines, span, vote, hl, onClose, o
   const sc = story.scenes[key];
   if (!sc) { panel.append(h('p', { className: 'msg', text: T.noScene })); return null; }
   const head = h('div', { className: 'panel-head' },
-    h('h3', { text: vote ? T.vote(vote.id) : sc.name }),
+    h('h3', { text: vote ? T.vote(vote.id) : chapterFull(story, key) }),
     span ? h('span', { className: 'panel-lines', text: T.linesRange(span.start, span.end) }) : null,
     h('button', { className: 'panel-close', type: 'button', title: T.close, onClick: onClose, text: '×' }));
   const act = h('div', { className: 'panel-act' },
@@ -138,7 +143,7 @@ export function drawScene(panel, { story, key, lines, span, vote, hl, onClose, o
   const box = h('div', { className: 'src-box' }, src);
   panel.append(head, act);
   if (lock) panel.append(lock);
-  if (vote) panel.append(voteEl(vote), h('h4', { text: T.afterVote(sc.name) }));
+  if (vote) panel.append(voteEl(vote), h('h4', { text: T.afterVote(chapterRef(story, key)) }));
   else panel.append(h('h4', { text: T.asChat }));
   panel.append(chat, h('h4', { text: T.sceneText }), box);
   if (!edit) panel.append(h('p', { className: 'panel-note', text: T.readOnlyNote }));
